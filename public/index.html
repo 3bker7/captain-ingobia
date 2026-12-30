@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4f7f6">
+  <script>(function(){try{var t=localStorage.getItem('ingobia_theme');if(t!=='light'&&t!=='dark'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=t==='dark'?'#101816':'#f4f7f6';var c=document.querySelector('meta[name="color-scheme"]');if(c)c.content=t;}catch(e){document.documentElement.dataset.theme='light';}})();</script>
+  <meta name="description" content="انجوبيا — اشتريلي، وصّل حاجة، أو اطلب مشوار، واختار عرض الكابتن المناسب.">
+  <title>انجوبيا | اشتريلي، وصّل حاجة، اطلب مشوار</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" aria-live="polite"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="/api-config.js" defer></script>
+  <script src="/firebase-config.js" defer></script>
+  <script type="module" src="/google-auth.js"></script>
+  <script src="/app.js" defer></script>
+</body>
+</html>
+
+<!-- deploy trigger 2026-12-30 -->
