@@ -1,0 +1,19 @@
+name: Deploy Firebase Hosting
+on:
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Deploy static PWA and locked rules to Firebase
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+        run: |
+          test -n "$FIREBASE_TOKEN"
+          test -n "$FIREBASE_PROJECT_ID"
+          npx --yes firebase-tools@latest deploy --only hosting,firestore:rules,storage --project "$FIREBASE_PROJECT_ID" --non-interactive
