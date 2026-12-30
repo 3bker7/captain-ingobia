@@ -49,7 +49,9 @@ npm start
 public/                 واجهة عربية RTL + PWA
 src/domain.js           قواعد الرسوم والنقاط والترتيب والتحقق
 src/server.js           REST API + SQLite محلي + معاملات وسجل تدقيق
-tests/                  اختبارات منطق وتكامل
+worker/src/index.js     API إنتاجي على Cloudflare Workers + D1
+worker/schema.sql       مخطط D1 الإنتاجي
+tests/                  اختبارات منطق وتكامل وWorker
 db/schema.sql           مخطط PostgreSQL للإنتاج
 wrangler.toml           Cloudflare Pages
 firebase.json           Firebase Hosting + قواعد Firestore/Storage المغلقة
@@ -73,8 +75,9 @@ npx cap open android
 
 ## حدود صريحة قبل الإطلاق التجاري
 
-- الـ API الحالي Node.js + SQLite مناسب للتشغيل الفعلي الأول على خادم واحد مع نسخ احتياطي، لكنه ليس بعد Workers+D1 ولا PostgreSQL موصولًا فعليًا؛ مخطط PostgreSQL جاهز للنقل.
-- Cloudflare Pages وFirebase Hosting ينشرا الواجهة/PWA. لا يدّعي هذا المستودع أن Pages/Hosting وحدهما يشغّلا API الحالي.
+- الواجهة الإنتاجية على `https://ingobia.pages.dev`، والـ API الإنتاجي على Cloudflare Workers + D1 في `https://captain-ingobia-api.a7med3bker.workers.dev`.
+- نسخة Node.js + SQLite ما زالت متاحة للتشغيل المحلي/الخادم الواحد، ومخطط PostgreSQL جاهز كخيار نقل مستقبلي.
+- Firebase project `captain-ingobia` مُنشأ ومربوط الإعدادات، لكن Firebase Hosting نفسه لم يُنشر بعد؛ يحتاج Firebase CLI login/deploy.
 - بوابة الدفع، التحقق من الهاتف/الهوية بمزود خارجي، FCM، وGoogle Places تحتاج حسابات ومفاتيح وتراخيص فعلية.
 - شراء النقاط يُسجل `pending` ولا تُضاف النقاط قبل تأكيد الدفع/الإدارة.
 - لا نقل أشخاص في الإطلاق، ولا متاجر/مطاعم متعاقدة أو قوائم منتجات.

@@ -5,7 +5,8 @@
 - **GitHub**: مصدر الكود وCI.
 - **Cloudflare Pages**: نشر واجهة الويب/PWA من `public/`.
 - **Firebase Hosting**: نسخة واجهة بديلة/مرآة، مع قواعد Firestore وStorage مغلقة افتراضيًا.
-- **API الحالي**: Node.js + SQLite؛ يحتاج خادمًا دائمًا وقرصًا دائمًا ونسخًا احتياطيًا، أو نقلًا مستقبليًا إلى Cloudflare Workers + D1 أو PostgreSQL.
+- **API الإنتاجي**: Cloudflare Worker `captain-ingobia-api` + D1 `captain-ingobia` على `https://captain-ingobia-api.a7med3bker.workers.dev`.
+- **API المحلي**: Node.js + SQLite للتشغيل والتطوير على جهاز/خادم واحد.
 - لا تضع أي Token أو كلمة مرور أو مفتاح خدمة داخل Git.
 
 ## GitHub
@@ -28,7 +29,7 @@ CI يعمل تلقائيًا من `.github/workflows/ci.yml` ويشغّل الا
 - `CLOUDFLARE_API_TOKEN` بصلاحية Cloudflare Pages Edit فقط قدر الإمكان.
 - `CLOUDFLARE_ACCOUNT_ID`
 
-بعد نشر API على عنوان عام، اضبط عنوانه داخل التطبيق من صفحة الحساب أو في نسخة البناء. الواجهة وحدها على Pages لا تشغّل API الحالي.
+الواجهة على `ingobia.pages.dev` تستخدم عنوان API الإنتاجي من `public/api-config.js`. كود Worker في `worker/src/index.js` ومخطط D1 في `worker/schema.sql` وإعداداته في `worker/wrangler.toml`. لا تضع `ADMIN_PASSWORD` في Git؛ اضبطه كـ Worker secret عند إنشاء حساب الإدارة.
 
 ## Firebase
 

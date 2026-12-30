@@ -1,0 +1,14 @@
+name = "captain-ingobia-api"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+[vars]
+APP_NAME = "انجوبيا"
+ADMIN_EMAIL = "a7med3bker@gmail.com"
+# ADMIN_PASSWORD must be set as a Worker secret, never committed here.
+
+[[d1_databases]]
+binding = "DB"
+database_name = "captain-ingobia"
+database_id = "8af61ed0-0232-4622-8490-4e00991a8e12"

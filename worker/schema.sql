@@ -1,0 +1,127 @@
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK(role IN ('customer','captain','admin')),
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL UNIQUE,
+  email TEXT UNIQUE,
+  password_hash TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  verification_status TEXT NOT NULL DEFAULT 'not_required',
+  vehicle_type TEXT,
+  vehicle_plate TEXT,
+  referral_code TEXT UNIQUE,
+  referred_by TEXT REFERENCES users(id),
+  fee_exempt_orders INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS orders (
+  id TEXT PRIMARY KEY,
+  customer_id TEXT NOT NULL REFERENCES users(id),
+  captain_id TEXT REFERENCES users(id),
+  type TEXT NOT NULL CHECK(type IN ('purchase','pickup_delivery')),
+  place_name TEXT NOT NULL,
+  pickup_address TEXT NOT NULL,
+  dropoff_address TEXT NOT NULL,
+  pickup_lat REAL, pickup_lng REAL, dropoff_lat REAL, dropoff_lng REAL,
+  details TEXT NOT NULL, quantity TEXT, notes TEXT,
+  purchase_estimate REAL NOT NULL, proposed_fare REAL NOT NULL, final_fare REAL,
+  actual_purchase_amount REAL, invoice_data TEXT, substitute_text TEXT,
+  price_approval_status TEXT NOT NULL DEFAULT 'not_needed',
+  status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,
+  platform_fee REAL, standard_platform_fee REAL,
+  fee_exempt_applied INTEGER NOT NULL DEFAULT 0,
+  cancelled_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS offers (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES orders(id),
+  captain_id TEXT NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL CHECK(kind IN ('accept','negotiate')),
+  fare REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  idempotency_key TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS negotiation_usage (
+  captain_id TEXT NOT NULL REFERENCES users(id),
+  date_key TEXT NOT NULL,
+  free_used INTEGER NOT NULL DEFAULT 0,
+  paid_used INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(captain_id, date_key)
+);
+CREATE TABLE IF NOT EXISTS point_wallets (
+  captain_id TEXT PRIMARY KEY REFERENCES users(id),
+  balance INTEGER NOT NULL DEFAULT 0 CHECK(balance >= 0)
+);
+CREATE TABLE IF NOT EXISTS point_purchases (
+  id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id),
+  points INTEGER NOT NULL, amount REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', payment_reference TEXT, confirmed_by TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ledger (
+  id TEXT PRIMARY KEY, user_id TEXT, order_id TEXT, type TEXT NOT NULL,
+  amount REAL NOT NULL, reference TEXT NOT NULL UNIQUE, metadata TEXT, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+  id TEXT PRIMARY KEY, actor_id TEXT, entity TEXT NOT NULL, entity_id TEXT NOT NULL,
+  action TEXT NOT NULL, metadata TEXT, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+  order_id TEXT, is_read INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ratings (
+  id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id),
+  rater_id TEXT NOT NULL, ratee_id TEXT NOT NULL,
+  stars INTEGER NOT NULL CHECK(stars BETWEEN 1 AND 5), tags TEXT, comment TEXT,
+  created_at TEXT NOT NULL, UNIQUE(order_id, rater_id)
+);
+CREATE TABLE IF NOT EXISTS complaints (
+  id TEXT PRIMARY KEY, order_id TEXT, reporter_id TEXT NOT NULL, against_id TEXT,
+  category TEXT NOT NULL, details TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fee_tiers (
+  id TEXT PRIMARY KEY, min_fare REAL NOT NULL, max_fare REAL, fee REAL NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1, created_by TEXT, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS referral_rewards (
+  id TEXT PRIMARY KEY, referrer_id TEXT NOT NULL, referred_id TEXT NOT NULL UNIQUE,
+  exempt_orders INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'granted', created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fraud_flags (
+  id TEXT PRIMARY KEY, user_id TEXT, order_id TEXT, reason TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'medium', status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_role_status ON users(role, status);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders(customer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_captain_created ON orders(captain_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_offers_order_created ON offers(order_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_offers_captain_created ON offers(captain_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_offers_one_pending ON offers(order_id, captain_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_point_purchases_captain ON point_purchases(captain_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ledger_user_created ON ledger(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ledger_order ON ledger(order_id);
+CREATE INDEX IF NOT EXISTS idx_audit_entity_created ON audit_log(entity, entity_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ratings_ratee ON ratings(ratee_id);
+CREATE INDEX IF NOT EXISTS idx_complaints_status_created ON complaints(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_fee_tiers_active_min ON fee_tiers(active, min_fare);
+CREATE INDEX IF NOT EXISTS idx_fraud_flags_status_created ON fraud_flags(status, created_at DESC);
+
+INSERT OR IGNORE INTO fee_tiers(id,min_fare,max_fare,fee,active,created_by,created_at) VALUES
+  ('tier_default_30_49',30,49,0,1,'system','1970-01-01T00:00:00.000Z'),
+  ('tier_default_50_100',50,100,10,1,'system','1970-01-01T00:00:00.000Z'),
+  ('tier_default_101_200',101,200,15,1,'system','1970-01-01T00:00:00.000Z');

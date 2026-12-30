@@ -2,7 +2,7 @@
 
 const state = {
   token: localStorage.getItem('ingobia_token') || '',
-  apiBase: localStorage.getItem('ingobia_api_base') || '',
+  apiBase: localStorage.getItem('ingobia_api_base') || window.CAPTAIN_INGOBIA_API_BASE || '',
   user: null, points: null, notifications: [], config: null,
   view: 'home', authMode: 'login', registerRole: 'customer',
   myOrders: [], openOrders: [], rankings: [], admin: null, places: [],
