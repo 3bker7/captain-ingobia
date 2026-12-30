@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS orders (
   purchase_estimate REAL NOT NULL, proposed_fare REAL NOT NULL, final_fare REAL,
   passenger_count INTEGER, vehicle_preference TEXT, ride_vehicle_type TEXT, stops TEXT,
   preferred_captain_gender TEXT NOT NULL DEFAULT 'any' CHECK (preferred_captain_gender IN ('any','male','female')),
+  passenger_gender TEXT CHECK(passenger_gender IS NULL OR passenger_gender IN ('male','female')),
+  passenger_relationship TEXT CHECK(passenger_relationship IS NULL OR passenger_relationship IN ('self','son','daughter','husband','wife','relative','other')),
+  passenger_name TEXT, passenger_phone TEXT, recipient_name TEXT, recipient_phone TEXT,
   actual_purchase_amount REAL, invoice_data TEXT, substitute_text TEXT,
   price_approval_status TEXT NOT NULL DEFAULT 'not_needed',
   status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,
@@ -57,6 +60,15 @@ CREATE TABLE IF NOT EXISTS orders (
   fee_exempt_applied INTEGER NOT NULL DEFAULT 0,
   cancelled_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS saved_passengers (
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id),
+  name TEXT NOT NULL,
+  relationship TEXT NOT NULL CHECK(relationship IN ('self','son','daughter','husband','wife','relative','other')),
+  gender TEXT NOT NULL CHECK(gender IN ('male','female')), phone TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_saved_passengers_owner ON saved_passengers(owner_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS offers (
   id TEXT PRIMARY KEY,
   order_id TEXT NOT NULL REFERENCES orders(id),

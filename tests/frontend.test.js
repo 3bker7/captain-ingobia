@@ -89,11 +89,11 @@ test('design tokens, touch targets, safe area, and cache version are present', (
   assert.match(css, /min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.match(sw, /ingobia-v5/);
+  assert.match(sw, /ingobia-v6/);
 });
 
 test('passenger ride is a primary service with 3-step creation and safety copy', () => {
-  for (const copy of ['وصلني', 'تاكسي وعربية وميكروباص وموتسيكل', 'منين؟ لفين؟', 'أجرة وصلني اللي تقترحها', 'تأكيد وصلني', 'عربية ملاكي', 'ميكروباص', 'موتسيكل', 'ركوب عميلة على موتسيكل يكون مع كابتن أنثى فقط',
+  for (const copy of ['وصلني', 'تاكسي وعربية وميكروباص وموتسيكل', 'منين؟ لفين؟', 'أجرة وصلني اللي تقترحها', 'تأكيد وصلني', 'عربية ملاكي', 'ميكروباص', 'موتسيكل', 'الموتسيكل لنفس النوع فقط: الراكب مع كابتن راجل، والراكبة مع كابتن ست', 'مين اللي هيركب؟', 'ابني', 'بنتي', 'زوجي', 'زوجتي', 'قريب', 'شخص آخر', 'ركاب محفوظين', 'اسم المستلم', 'الراكب الفعلي',
     'عدد الركاب', 'راجع رقم لوحة السيارة', 'start-ride', "type: 'ride'"]) {
     assert.ok(app.includes(copy), `missing ride copy ${copy}`);
   }

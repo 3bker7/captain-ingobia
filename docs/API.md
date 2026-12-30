@@ -19,12 +19,13 @@
 - `GET /api/me`
 - `POST|PATCH /api/me/phone` — `{ phone }` لإكمال رقم الهاتف بعد تسجيل Google قبل نشر طلب أو إرسال تحقق كابتن.
 - `POST /api/me/verification` — كابتن فقط.
+- `GET|POST /api/me/passengers` و`DELETE /api/me/passengers/:id` — ركاب محفوظون لصاحب الحساب فقط (والإدارة للاطلاع): `{ name, relationship: self|son|daughter|husband|wife|relative|other, gender: male|female, phone? }`.
 
 ## الطلبات والمزاد
 
 - `POST /api/orders` — عميل فقط.
-  - شراء/توصيل: `type: purchase|pickup_delivery`, `placeName`, `pickupAddress`, `dropoffAddress`, `details`, `purchaseEstimate`, `proposedFare`.
-  - مشوار: `type: ride`, `pickupAddress` (الركوب), `dropoffAddress` (الوجهة), `passengerCount` من 1 إلى 8, `vehiclePreference: standard|comfort|family`, `stops?`, `proposedFare`. قيمة المشتريات تُتجاهل وتُحفظ صفرًا؛ الإجمالي هو الأجرة فقط.
+  - شراء/توصيل: `type: purchase|pickup_delivery`, `placeName`, `pickupAddress`, `dropoffAddress`, `details`, `purchaseEstimate`, `proposedFare`, واختياريًا `recipientName`, `recipientPhone` عند الحجز لشخص آخر دون قاعدة نوع.
+  - مشوار: `type: ride`, `pickupAddress` (الركوب), `dropoffAddress` (الوجهة), `vehicleType: taxi|private_car|microbus|motorcycle`, `passengerCount` ضمن سعة المركبة, `vehiclePreference: standard|comfort|family`, `stops?`, `proposedFare`. يمكن إعلان الراكب الفعلي بـ`passengerGender`, `passengerRelationship`, `passengerName?`, `passengerPhone?` أو اختيار `savedPassengerId`. الموتسيكل راكب واحد ويتطلب `passengerGender` صريحًا، ويكون لنفس النوع فقط في الاتجاهين ويتجاوز `preferredCaptainGender`. قيمة المشتريات تُتجاهل وتُحفظ صفرًا؛ الإجمالي هو الأجرة فقط.
   - الخادم يرفض أجرة أقل من 30 ويتجاهل أي رسوم/أجرة نهائية يرسلها العميل.
 - `GET /api/orders/mine`
 - `GET /api/orders/open?lat=&lng=` — كابتن موثق فقط. المشاوير لا تظهر إلا لكابتن لديه نوع سيارة ورقم لوحة مسجلان.

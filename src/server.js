@@ -62,9 +62,13 @@ function initDb(dbPath) {
       actual_purchase_amount REAL, invoice_data TEXT, substitute_text TEXT,
       price_approval_status TEXT NOT NULL DEFAULT 'not_needed',
       status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,
-      passenger_count INTEGER, vehicle_preference TEXT, ride_vehicle_type TEXT, preferred_captain_gender TEXT DEFAULT 'any', stops TEXT,
+      passenger_count INTEGER, vehicle_preference TEXT, ride_vehicle_type TEXT, preferred_captain_gender TEXT DEFAULT 'any', passenger_gender TEXT, passenger_relationship TEXT, passenger_name TEXT, passenger_phone TEXT, recipient_name TEXT, recipient_phone TEXT, stops TEXT,
       platform_fee REAL, standard_platform_fee REAL, fee_exempt_applied INTEGER NOT NULL DEFAULT 0,
       cancelled_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS saved_passengers (
+      id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
+      relationship TEXT NOT NULL, gender TEXT NOT NULL, phone TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS offers (
       id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), captain_id TEXT NOT NULL REFERENCES users(id),
@@ -126,7 +130,7 @@ function initDb(dbPath) {
 
   const orderColumns = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   for (const [name, definition] of [
-    ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['ride_vehicle_type', 'TEXT'], ['preferred_captain_gender', "TEXT DEFAULT 'any'"], ['stops', 'TEXT'],
+    ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['ride_vehicle_type', 'TEXT'], ['preferred_captain_gender', "TEXT DEFAULT 'any'"], ['passenger_gender','TEXT'], ['passenger_relationship','TEXT'], ['passenger_name','TEXT'], ['passenger_phone','TEXT'], ['recipient_name','TEXT'], ['recipient_phone','TEXT'], ['stops', 'TEXT'],
   ]) {
     if (!orderColumns.includes(name)) db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
   }
@@ -214,12 +218,28 @@ function createApp(options = {}) {
     if (/ملاكي|عربية|سيارة|private|car/.test(text)) return 'private_car';
     return null;
   };
-  const isProhibitedMotorcycleRide = (order, customer, captain) => order?.type === 'ride'
-    && (order.ride_vehicle_type || 'taxi') === 'motorcycle'
-    && customer?.gender === 'female' && captain?.gender === 'male';
+  const passengerGenderOf = (order, customer) => validGender(order?.passenger_gender || order?.passengerGender) || validGender(customer?.gender);
+  const isProhibitedMotorcycleRide = (order, customer, captain) => {
+    const passengerGender = passengerGenderOf(order, customer);
+    return order?.type === 'ride'
+      && (order.ride_vehicle_type || order.vehicleType || 'taxi') === 'motorcycle'
+      && passengerGender && validGender(captain?.gender) && captain.gender !== passengerGender;
+  };
   const effectivePreferredGender = (order, customer) => (
-    order?.type === 'ride' && (order.ride_vehicle_type || order.vehicleType || 'taxi') === 'motorcycle' && customer?.gender === 'female'
-      ? 'female' : (order?.preferred_captain_gender || order?.preferredCaptainGender || 'any'));
+    order?.type === 'ride' && (order.ride_vehicle_type || order.vehicleType || 'taxi') === 'motorcycle' && passengerGenderOf(order, customer)
+      ? passengerGenderOf(order, customer) : (order?.preferred_captain_gender || order?.preferredCaptainGender || 'any'));
+  const savedPassengerView = (row) => row ? { id: row.id, name: row.name, relationship: row.relationship, gender: row.gender, phone: row.phone || '', createdAt: row.created_at, updatedAt: row.updated_at } : null;
+  const validateSavedPassenger = (body) => {
+    const name = String(body.name || '').trim();
+    const relationship = String(body.relationship || 'other').trim();
+    const gender = validGender(body.gender);
+    const phone = String(body.phone || '').replace(/[\s-]/g, '') || null;
+    if (name.length < 2 || name.length > 80) throw httpError(422, 'اكتب اسم الراكب');
+    if (!['self','son','daughter','husband','wife','relative','other'].includes(relationship)) throw httpError(422, 'صلة الراكب غير صحيحة');
+    if (!gender) throw httpError(422, 'اختر نوع الراكب: راجل أو ست');
+    if (phone && !/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم هاتف الراكب غير صحيح');
+    return { name, relationship, gender, phone };
+  };
   const captainMatchesPreference = (order, customer, captain) => {
     const pref = effectivePreferredGender(order, customer);
     return pref === 'any' || captain?.gender === pref;
@@ -286,6 +306,8 @@ function createApp(options = {}) {
     const captain = order.captain_id ? one('SELECT * FROM users WHERE id=?', order.captain_id) : null;
     const offers = all('SELECT * FROM offers WHERE order_id=? ORDER BY created_at', order.id).map(offerView);
     const distanceKm = domain.haversineKm(order.pickup_lat, order.pickup_lng, order.dropoff_lat, order.dropoff_lng);
+    const canSeePassengerDetails = viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin');
+    const passengerGender = passengerGenderOf(order, customer);
     return {
       id: order.id, type: order.type, status: order.status,
       customer: customer ? { id: customer.id, name: customer.name, phone: viewer && (viewer.id === customer.id || viewer.id === order.captain_id || viewer.role === 'admin') ? (String(customer.phone||'').startsWith('google:') ? '' : customer.phone) : undefined, stats: userStats(customer.id) } : null,
@@ -293,7 +315,13 @@ function createApp(options = {}) {
       placeName: order.place_name, pickupAddress: order.pickup_address, dropoffAddress: order.dropoff_address,
       pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng,
       distanceKm, details: order.details, quantity: order.quantity, notes: order.notes,
-      passengerCount: order.passenger_count, vehiclePreference: order.vehicle_preference, vehicleType: order.ride_vehicle_type || (order.type === 'ride' ? 'taxi' : null), preferredCaptainGender: order.preferred_captain_gender || 'any', stops: order.stops,
+      passengerCount: order.passenger_count, vehiclePreference: order.vehicle_preference, vehicleType: order.ride_vehicle_type || (order.type === 'ride' ? 'taxi' : null), preferredCaptainGender: order.preferred_captain_gender || 'any',
+      passengerGender: order.type === 'ride' && ((order.ride_vehicle_type || 'taxi') === 'motorcycle' || canSeePassengerDetails) ? passengerGender : null,
+      passengerRelationship: canSeePassengerDetails ? order.passenger_relationship : null,
+      passengerName: canSeePassengerDetails ? order.passenger_name : null,
+      passengerPhone: canSeePassengerDetails ? order.passenger_phone : null,
+      recipientName: canSeePassengerDetails ? order.recipient_name : null,
+      recipientPhone: canSeePassengerDetails ? order.recipient_phone : null, stops: order.stops,
       purchaseEstimate: order.purchase_estimate, proposedFare: order.proposed_fare, finalFare: order.final_fare,
       actualPurchaseAmount: order.actual_purchase_amount, invoiceData: order.invoice_data,
       substituteText: order.substitute_text, priceApprovalStatus: order.price_approval_status,
@@ -339,7 +367,7 @@ function createApp(options = {}) {
   async function handleApi(req, res, url) {
     const method = req.method;
     const pathname = url.pathname;
-    const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readJson(req) : {};
+    let body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readJson(req) : {};
     const user = authenticate(req);
 
     if (method === 'GET' && pathname === '/api/health') {
@@ -483,6 +511,28 @@ function createApp(options = {}) {
         notifications: all('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 30', user.id),
       });
     }
+    if (pathname === '/api/me/passengers' && method === 'GET') {
+      requireRole(user, ['customer', 'admin']);
+      const rows = user.role === 'admin' ? all('SELECT * FROM saved_passengers ORDER BY created_at DESC LIMIT 200') : all('SELECT * FROM saved_passengers WHERE owner_id=? ORDER BY created_at DESC', user.id);
+      return sendJson(res, 200, { passengers: rows.map(savedPassengerView) });
+    }
+    if (pathname === '/api/me/passengers' && method === 'POST') {
+      requireRole(user, ['customer']);
+      const data = validateSavedPassenger(body);
+      const passengerId = id('pas');
+      run('INSERT INTO saved_passengers VALUES(?,?,?,?,?,?,?,?)', passengerId, user.id, data.name, data.relationship, data.gender, data.phone, nowIso(), nowIso());
+      audit(user.id, 'saved_passenger', passengerId, 'created', { relationship: data.relationship });
+      return sendJson(res, 201, { passenger: savedPassengerView(one('SELECT * FROM saved_passengers WHERE id=?', passengerId)) });
+    }
+    const savedPassengerMatch = pathname.match(/^\/api\/me\/passengers\/([^/]+)$/);
+    if (savedPassengerMatch && method === 'DELETE') {
+      requireRole(user, ['customer', 'admin']);
+      const row = one('SELECT * FROM saved_passengers WHERE id=?', savedPassengerMatch[1]);
+      if (!row || (user.role !== 'admin' && row.owner_id !== user.id)) throw httpError(404, 'الراكب المحفوظ غير موجود');
+      run('DELETE FROM saved_passengers WHERE id=?', row.id);
+      audit(user.id, 'saved_passenger', row.id, 'deleted', {});
+      return sendJson(res, 200, { ok: true });
+    }
     if (method === 'POST' && pathname === '/api/me/verification') {
       requireRole(user, ['captain']);
       if (body.phone) {
@@ -505,7 +555,11 @@ function createApp(options = {}) {
     if (method === 'POST' && pathname === '/api/orders') {
       requireRole(user, ['customer']);
       if (String(user.phone || '').startsWith('google:')) throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
-      if (body.type === 'ride' && !validGender(user.gender)) throw httpError(422, 'أكمل النوع في حسابك قبل طلب وصلني');
+      if (body.type === 'ride' && body.savedPassengerId) {
+        const saved = one('SELECT * FROM saved_passengers WHERE id=? AND owner_id=?', body.savedPassengerId, user.id);
+        if (!saved) throw httpError(404, 'الراكب المحفوظ غير موجود');
+        body = { ...body, passengerGender: body.passengerGender || saved.gender, passengerRelationship: body.passengerRelationship || saved.relationship, passengerName: body.passengerName || saved.name, passengerPhone: body.passengerPhone || saved.phone || '' };
+      }
       const validation = domain.validateOrderInput(body);
       if (!validation.ok) throw httpError(422, validation.errors.join('، '));
       const prohibited = /(سلاح|مخدر|حشيش|هيروين|كوكايين|خمر|كحول|weapon|drug|cocaine|heroin|alcohol)/i;
@@ -514,15 +568,15 @@ function createApp(options = {}) {
       const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
       tx(() => {
         const isRide = body.type === 'ride';
-        run(`INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,details,quantity,notes,purchase_estimate,proposed_fare,passenger_count,vehicle_preference,ride_vehicle_type,preferred_captain_gender,stops,status,promised_minutes,created_at,updated_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, orderId, user.id, body.type,
+        run(`INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,details,quantity,notes,purchase_estimate,proposed_fare,passenger_count,vehicle_preference,ride_vehicle_type,preferred_captain_gender,passenger_gender,passenger_relationship,passenger_name,passenger_phone,recipient_name,recipient_phone,stops,status,promised_minutes,created_at,updated_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, orderId, user.id, body.type,
           isRide ? String(body.placeName || body.pickupAddress).trim() : String(body.placeName).trim(),
           String(body.pickupAddress).trim(), String(body.dropoffAddress).trim(), num(body.pickupLat), num(body.pickupLng),
           num(body.dropoffLat), num(body.dropoffLng),
           isRide ? String(body.details || `وصلني · ${validation.passengerCount} راكب`).trim() : String(body.details).trim(),
           isRide ? null : body.quantity || null, body.notes || null,
           validation.purchaseEstimate, validation.proposedFare,
-          validation.passengerCount, validation.vehiclePreference, validation.vehicleType, validation.preferredCaptainGender, validation.stops, 'published',
+          validation.passengerCount, validation.vehiclePreference, validation.vehicleType, validation.preferredCaptainGender, validation.passengerGender, validation.passengerRelationship, validation.passengerName, validation.passengerPhone, validation.recipientName, validation.recipientPhone, validation.stops, 'published',
           body.promisedMinutes ? Math.max(1, Number(body.promisedMinutes)) : null, nowIso(), nowIso());
         audit(user.id, 'order', orderId, 'created', { proposedFare: validation.proposedFare, purchaseEstimate: validation.purchaseEstimate });
         const recent = one("SELECT COUNT(*) c FROM orders WHERE customer_id=? AND created_at>=datetime('now','-1 hour')", user.id).c;
@@ -556,9 +610,9 @@ function createApp(options = {}) {
       if (!user.vehicle_type || !user.vehicle_plate || !validGender(user.gender)) orders = orders.filter((o) => o.type !== 'ride');
       orders = orders.filter((o) => {
         const customer = one('SELECT gender FROM users WHERE id=?', o.customer.id);
-        if (!captainMatchesPreference({ type: o.type, ride_vehicle_type: o.vehicleType, preferredCaptainGender: o.preferredCaptainGender }, customer, user)) return false;
+        if (!captainMatchesPreference({ type: o.type, ride_vehicle_type: o.vehicleType, preferredCaptainGender: o.preferredCaptainGender, passengerGender: o.passengerGender }, customer, user)) return false;
         if (o.type !== 'ride') return true;
-        if (isProhibitedMotorcycleRide({ type: o.type, ride_vehicle_type: o.vehicleType }, customer, user)) return false;
+        if (isProhibitedMotorcycleRide({ type: o.type, ride_vehicle_type: o.vehicleType, passengerGender: o.passengerGender }, customer, user)) return false;
         const captainVehicle = normalizeCaptainVehicle(user.vehicle_type);
         return !captainVehicle || captainVehicle === o.vehicleType;
       });

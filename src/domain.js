@@ -6,7 +6,7 @@ const EXTRA_NEGOTIATION_PRICE = 5;
 const REFERRAL_EXEMPT_ORDERS = 15;
 const RANKING_MIN_COMPLETED = 50;
 const RIDE_VEHICLE_CAPACITY = { taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 };
-const WASLNY_SAFETY_REASON = 'ممنوع ركوب عميلة مع كابتن ذكر على موتسيكل في خدمة وصلني';
+const WASLNY_SAFETY_REASON = 'الموتسيكل في وصلني لنفس النوع فقط: الراكب مع كابتن راجل والراكبة مع كابتن ست';
 
 const DEFAULT_FEE_TIERS = [
   { minFare: 30, maxFare: 49, fee: 0 },
@@ -53,6 +53,15 @@ function validateOrderInput(input = {}) {
   let vehiclePreference = null;
   let vehicleType = null;
   let stops = null;
+  let passengerGender = null;
+  let passengerRelationship = null;
+  let passengerName = null;
+  let passengerPhone = null;
+  let recipientName = String(input.recipientName || '').trim() || null;
+  let recipientPhone = String(input.recipientPhone || '').replace(/[\s-]/g, '') || null;
+  if (recipientName && recipientName.length > 80) errors.push('اسم المستلم طويل جدًا');
+  if (recipientPhone && !/^\+?\d{10,15}$/.test(recipientPhone)) errors.push('رقم هاتف المستلم غير صحيح');
+  if (isRide) { recipientName = null; recipientPhone = null; }
   if (isRide) {
     vehicleType = String(input.vehicleType || input.rideVehicleType || 'taxi').trim();
     if (!Object.hasOwn(RIDE_VEHICLE_CAPACITY, vehicleType)) errors.push('نوع المركبة غير صحيح');
@@ -67,6 +76,15 @@ function validateOrderInput(input = {}) {
     }
     stops = String(input.stops || '').trim() || null;
     if (stops && stops.length > 300) errors.push('محطات التوقف طويلة جدًا');
+    passengerGender = ['male','female'].includes(input.passengerGender) ? input.passengerGender : null;
+    if (input.passengerGender && !passengerGender) errors.push('اختر مين اللي هيركب: راجل أو ست');
+    if (vehicleType === 'motorcycle' && !passengerGender) errors.push('مين اللي هيركب؟ اختر راجل أو ست للموتسيكل');
+    passengerRelationship = String(input.passengerRelationship || '').trim() || null;
+    if (passengerRelationship && !['self','son','daughter','husband','wife','relative','other'].includes(passengerRelationship)) errors.push('صلة الراكب غير صحيحة');
+    passengerName = String(input.passengerName || '').trim() || null;
+    if (passengerName && passengerName.length > 80) errors.push('اسم الراكب طويل جدًا');
+    passengerPhone = String(input.passengerPhone || '').replace(/[\s-]/g, '') || null;
+    if (passengerPhone && !/^\+?\d{10,15}$/.test(passengerPhone)) errors.push('رقم هاتف الراكب غير صحيح');
   }
   for (const key of ['pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng']) {
     if (input[key] !== undefined && input[key] !== null && input[key] !== '' && !Number.isFinite(Number(input[key]))) {
@@ -74,7 +92,7 @@ function validateOrderInput(input = {}) {
       break;
     }
   }
-  return { ok: errors.length === 0, errors, purchaseEstimate, proposedFare, passengerCount, vehiclePreference, vehicleType, stops, preferredCaptainGender: ['any','male','female'].includes(input.preferredCaptainGender) ? input.preferredCaptainGender : 'any' };
+  return { ok: errors.length === 0, errors, purchaseEstimate, proposedFare, passengerCount, vehiclePreference, vehicleType, stops, passengerGender, passengerRelationship, passengerName, passengerPhone, recipientName, recipientPhone, preferredCaptainGender: ['any','male','female'].includes(input.preferredCaptainGender) ? input.preferredCaptainGender : 'any' };
 }
 
 function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {

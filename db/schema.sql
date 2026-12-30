@@ -63,6 +63,9 @@ CREATE TABLE IF NOT EXISTS orders (
   vehicle_preference TEXT,
   ride_vehicle_type TEXT CHECK (ride_vehicle_type IS NULL OR ride_vehicle_type IN ('taxi','private_car','microbus','motorcycle')),
   preferred_captain_gender TEXT NOT NULL DEFAULT 'any' CHECK (preferred_captain_gender IN ('any','male','female')),
+  passenger_gender TEXT CHECK(passenger_gender IS NULL OR passenger_gender IN ('male','female')),
+  passenger_relationship TEXT CHECK(passenger_relationship IS NULL OR passenger_relationship IN ('self','son','daughter','husband','wife','relative','other')),
+  passenger_name TEXT, passenger_phone TEXT, recipient_name TEXT, recipient_phone TEXT,
   stops TEXT,
   actual_purchase_amount NUMERIC(12,2),
   invoice_object_key TEXT,
@@ -81,6 +84,15 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE INDEX IF NOT EXISTS orders_status_created_idx ON orders(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS orders_customer_idx ON orders(customer_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS orders_captain_idx ON orders(captain_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS saved_passengers (
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  relationship TEXT NOT NULL CHECK(relationship IN ('self','son','daughter','husband','wife','relative','other')),
+  gender TEXT NOT NULL CHECK(gender IN ('male','female')), phone TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_saved_passengers_owner ON saved_passengers(owner_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS offers (
   id TEXT PRIMARY KEY,

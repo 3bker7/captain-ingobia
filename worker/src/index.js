@@ -8,7 +8,7 @@ export const EXTRA_NEGOTIATION_PRICE = 5;
 export const REFERRAL_EXEMPT_ORDERS = 15;
 export const RANKING_MIN_COMPLETED = 50;
 export const RIDE_VEHICLE_CAPACITY = { taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 };
-export const WASLNY_SAFETY_REASON = 'ممنوع ركوب عميلة مع كابتن ذكر على موتسيكل في خدمة وصلني';
+export const WASLNY_SAFETY_REASON = 'الموتسيكل في وصلني لنفس النوع فقط: الراكب مع كابتن راجل والراكبة مع كابتن ست';
 export const DEFAULT_FEE_TIERS = [
   { minFare: 30, maxFare: 49, fee: 0 },
   { minFare: 50, maxFare: 100, fee: 10 },
@@ -48,6 +48,15 @@ export function validateOrderInput(input = {}) {
   let vehiclePreference = null;
   let vehicleType = null;
   let stops = null;
+  let passengerGender = null;
+  let passengerRelationship = null;
+  let passengerName = null;
+  let passengerPhone = null;
+  let recipientName = String(input.recipientName || '').trim() || null;
+  let recipientPhone = String(input.recipientPhone || '').replace(/[\s-]/g, '') || null;
+  if (recipientName && recipientName.length > 80) errors.push('اسم المستلم طويل جدًا');
+  if (recipientPhone && !/^\+?\d{10,15}$/.test(recipientPhone)) errors.push('رقم هاتف المستلم غير صحيح');
+  if (isRide) { recipientName = null; recipientPhone = null; }
   if (isRide) {
     vehicleType = String(input.vehicleType || input.rideVehicleType || 'taxi').trim();
     if (!Object.hasOwn(RIDE_VEHICLE_CAPACITY, vehicleType)) errors.push('نوع المركبة غير صحيح');
@@ -62,6 +71,15 @@ export function validateOrderInput(input = {}) {
     }
     stops = String(input.stops || '').trim() || null;
     if (stops && stops.length > 300) errors.push('محطات التوقف طويلة جدًا');
+    passengerGender = ['male','female'].includes(input.passengerGender) ? input.passengerGender : null;
+    if (input.passengerGender && !passengerGender) errors.push('اختر مين اللي هيركب: راجل أو ست');
+    if (vehicleType === 'motorcycle' && !passengerGender) errors.push('مين اللي هيركب؟ اختر راجل أو ست للموتسيكل');
+    passengerRelationship = String(input.passengerRelationship || '').trim() || null;
+    if (passengerRelationship && !['self','son','daughter','husband','wife','relative','other'].includes(passengerRelationship)) errors.push('صلة الراكب غير صحيحة');
+    passengerName = String(input.passengerName || '').trim() || null;
+    if (passengerName && passengerName.length > 80) errors.push('اسم الراكب طويل جدًا');
+    passengerPhone = String(input.passengerPhone || '').replace(/[\s-]/g, '') || null;
+    if (passengerPhone && !/^\+?\d{10,15}$/.test(passengerPhone)) errors.push('رقم هاتف الراكب غير صحيح');
   }
   for (const key of ['pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng']) {
     if (input[key] !== undefined && input[key] !== null && input[key] !== ''
@@ -72,7 +90,7 @@ export function validateOrderInput(input = {}) {
   }
   return {
     ok: errors.length === 0, errors, purchaseEstimate, proposedFare,
-    passengerCount, vehiclePreference, vehicleType, stops,
+    passengerCount, vehiclePreference, vehicleType, stops, passengerGender, passengerRelationship, passengerName, passengerPhone, recipientName, recipientPhone,
     preferredCaptainGender: ['any','male','female'].includes(input.preferredCaptainGender) ? input.preferredCaptainGender : 'any',
   };
 }
@@ -277,10 +295,14 @@ async function ensureSeedData(db, env) {
     id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id), order_id TEXT REFERENCES orders(id),
     type TEXT NOT NULL, reason TEXT NOT NULL, suspended_until TEXT NOT NULL, created_at TEXT NOT NULL
   )`);
+  await db.run(`CREATE TABLE IF NOT EXISTS saved_passengers (
+    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
+    relationship TEXT NOT NULL, gender TEXT NOT NULL, phone TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  )`);
   for (const [table, column, definition] of [
     ['users', 'gender', 'TEXT'], ['users', 'order_suspended_until', 'TEXT'],
     ['users', 'suspension_reason', 'TEXT'], ['orders', 'ride_vehicle_type', 'TEXT'],
-    ['orders', 'preferred_captain_gender', "TEXT DEFAULT 'any'"],
+    ['orders', 'preferred_captain_gender', "TEXT DEFAULT 'any'"], ['orders','passenger_gender','TEXT'], ['orders','passenger_relationship','TEXT'], ['orders','passenger_name','TEXT'], ['orders','passenger_phone','TEXT'], ['orders','recipient_name','TEXT'], ['orders','recipient_phone','TEXT'],
   ]) {
     const columns = await db.all(`PRAGMA table_info(${table})`);
     if (!columns.some((c) => c.name === column)) {
@@ -441,13 +463,31 @@ class ApiContext {
     if (/ملاكي|عربية|سيارة|private|car/.test(text)) return 'private_car';
     return null;
   }
+  passengerGenderOf(order, customer) {
+    return this.validGender(order?.passenger_gender || order?.passengerGender) || this.validGender(customer?.gender);
+  }
   isProhibitedMotorcycleRide(order, customer, captain) {
-    return order?.type === 'ride' && (order.ride_vehicle_type || 'taxi') === 'motorcycle'
-      && customer?.gender === 'female' && captain?.gender === 'male';
+    const passengerGender = this.passengerGenderOf(order, customer);
+    return order?.type === 'ride' && (order.ride_vehicle_type || order.vehicleType || 'taxi') === 'motorcycle'
+      && passengerGender && this.validGender(captain?.gender) && captain.gender !== passengerGender;
   }
   effectivePreferredGender(order, customer) {
-    return order?.type === 'ride' && (order.ride_vehicle_type || order.vehicleType || 'taxi') === 'motorcycle' && customer?.gender === 'female'
-      ? 'female' : (order?.preferred_captain_gender || order?.preferredCaptainGender || 'any');
+    return order?.type === 'ride' && (order.ride_vehicle_type || order.vehicleType || 'taxi') === 'motorcycle' && this.passengerGenderOf(order, customer)
+      ? this.passengerGenderOf(order, customer) : (order?.preferred_captain_gender || order?.preferredCaptainGender || 'any');
+  }
+  savedPassengerView(row) {
+    return row ? { id: row.id, name: row.name, relationship: row.relationship, gender: row.gender, phone: row.phone || '', createdAt: row.created_at, updatedAt: row.updated_at } : null;
+  }
+  validateSavedPassenger(body) {
+    const name = String(body.name || '').trim();
+    const relationship = String(body.relationship || 'other').trim();
+    const gender = this.validGender(body.gender);
+    const phone = String(body.phone || '').replace(/[\s-]/g, '') || null;
+    if (name.length < 2 || name.length > 80) throw httpError(422, 'اكتب اسم الراكب');
+    if (!['self','son','daughter','husband','wife','relative','other'].includes(relationship)) throw httpError(422, 'صلة الراكب غير صحيحة');
+    if (!gender) throw httpError(422, 'اختر نوع الراكب: راجل أو ست');
+    if (phone && !/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم هاتف الراكب غير صحيح');
+    return { name, relationship, gender, phone };
   }
   captainMatchesPreference(order, customer, captain) {
     const pref = this.effectivePreferredGender(order, customer);
@@ -553,6 +593,12 @@ class ApiContext {
       details: order.details, quantity: order.quantity, notes: order.notes,
       passengerCount: order.passenger_count, vehiclePreference: order.vehicle_preference,
       vehicleType: order.ride_vehicle_type || (order.type === 'ride' ? 'taxi' : null), preferredCaptainGender: order.preferred_captain_gender || 'any',
+      passengerGender: order.type === 'ride' && ((order.ride_vehicle_type || 'taxi') === 'motorcycle' || (viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin'))) ? this.passengerGenderOf(order, customer) : null,
+      passengerRelationship: viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin') ? order.passenger_relationship : null,
+      passengerName: viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin') ? order.passenger_name : null,
+      passengerPhone: viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin') ? order.passenger_phone : null,
+      recipientName: viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin') ? order.recipient_name : null,
+      recipientPhone: viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin') ? order.recipient_phone : null,
       stops: order.stops,
       purchaseEstimate: order.purchase_estimate, proposedFare: order.proposed_fare, finalFare: order.final_fare,
       actualPurchaseAmount: order.actual_purchase_amount, invoiceData: order.invoice_data,
@@ -646,7 +692,7 @@ export async function handleRequest(request, env = {}) {
 
   const ctx = new ApiContext(request, env);
   await ensureSeedData(ctx.db, ctx.env);
-  const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readJson(request) : {};
+  let body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readJson(request) : {};
   await ctx.authenticate();
   const user = ctx.user;
 
@@ -830,6 +876,30 @@ export async function handleRequest(request, env = {}) {
       ),
     });
   }
+  if (pathname === '/api/me/passengers' && method === 'GET') {
+    ctx.requireRole(['customer', 'admin']);
+    const rows = user.role === 'admin'
+      ? await ctx.db.all('SELECT * FROM saved_passengers ORDER BY created_at DESC LIMIT 200')
+      : await ctx.db.all('SELECT * FROM saved_passengers WHERE owner_id=? ORDER BY created_at DESC', user.id);
+    return json(request, 200, { passengers: rows.map((row) => ctx.savedPassengerView(row)) });
+  }
+  if (pathname === '/api/me/passengers' && method === 'POST') {
+    ctx.requireRole(['customer']);
+    const data = ctx.validateSavedPassenger(body);
+    const passengerId = newId('pas');
+    await ctx.db.run('INSERT INTO saved_passengers VALUES(?,?,?,?,?,?,?,?)', passengerId, user.id, data.name, data.relationship, data.gender, data.phone, nowIso(), nowIso());
+    await ctx.audit(user.id, 'saved_passenger', passengerId, 'created', { relationship: data.relationship });
+    return json(request, 201, { passenger: ctx.savedPassengerView(await ctx.db.one('SELECT * FROM saved_passengers WHERE id=?', passengerId)) });
+  }
+  const savedPassengerMatch = pathname.match(/^\/api\/me\/passengers\/([^/]+)$/);
+  if (savedPassengerMatch && method === 'DELETE') {
+    ctx.requireRole(['customer', 'admin']);
+    const row = await ctx.db.one('SELECT * FROM saved_passengers WHERE id=?', savedPassengerMatch[1]);
+    if (!row || (user.role !== 'admin' && row.owner_id !== user.id)) throw httpError(404, 'الراكب المحفوظ غير موجود');
+    await ctx.db.run('DELETE FROM saved_passengers WHERE id=?', row.id);
+    await ctx.audit(user.id, 'saved_passenger', row.id, 'deleted', {});
+    return json(request, 200, { ok: true });
+  }
   if (method === 'POST' && pathname === '/api/me/verification') {
     ctx.requireRole(['captain']);
     if (body.phone) {
@@ -863,7 +933,11 @@ export async function handleRequest(request, env = {}) {
     if (String(user.phone || '').startsWith('google:')) {
       throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
     }
-    if (body.type === 'ride' && !ctx.validGender(user.gender)) throw httpError(422, 'أكمل النوع في حسابك قبل طلب وصلني');
+    if (body.type === 'ride' && body.savedPassengerId) {
+      const saved = await ctx.db.one('SELECT * FROM saved_passengers WHERE id=? AND owner_id=?', body.savedPassengerId, user.id);
+      if (!saved) throw httpError(404, 'الراكب المحفوظ غير موجود');
+      body = { ...body, passengerGender: body.passengerGender || saved.gender, passengerRelationship: body.passengerRelationship || saved.relationship, passengerName: body.passengerName || saved.name, passengerPhone: body.passengerPhone || saved.phone || '' };
+    }
     const validation = validateOrderInput(body);
     if (!validation.ok) throw httpError(422, validation.errors.join('، '));
     const prohibited = /(سلاح|مخدر|حشيش|هيروين|كوكايين|خمر|كحول|weapon|drug|cocaine|heroin|alcohol)/i;
@@ -877,9 +951,9 @@ export async function handleRequest(request, env = {}) {
     await ctx.db.run(
       `INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,
         pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,details,quantity,notes,
-        purchase_estimate,proposed_fare,passenger_count,vehicle_preference,ride_vehicle_type,preferred_captain_gender,stops,
+        purchase_estimate,proposed_fare,passenger_count,vehicle_preference,ride_vehicle_type,preferred_captain_gender,passenger_gender,passenger_relationship,passenger_name,passenger_phone,recipient_name,recipient_phone,stops,
         status,promised_minutes,created_at,updated_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       orderId, user.id, body.type,
       isRide ? String(body.placeName || body.pickupAddress).trim() : String(body.placeName).trim(),
       String(body.pickupAddress).trim(), String(body.dropoffAddress).trim(),
@@ -889,7 +963,7 @@ export async function handleRequest(request, env = {}) {
         : String(body.details).trim(),
       isRide ? null : body.quantity || null, body.notes || null,
       validation.purchaseEstimate, validation.proposedFare,
-      validation.passengerCount, validation.vehiclePreference, validation.vehicleType, validation.preferredCaptainGender, validation.stops, 'published',
+      validation.passengerCount, validation.vehiclePreference, validation.vehicleType, validation.preferredCaptainGender, validation.passengerGender, validation.passengerRelationship, validation.passengerName, validation.passengerPhone, validation.recipientName, validation.recipientPhone, validation.stops, 'published',
       body.promisedMinutes ? Math.max(1, Number(body.promisedMinutes)) : null, stamp, stamp,
     );
     await ctx.audit(user.id, 'order', orderId, 'created', {
@@ -942,9 +1016,9 @@ export async function handleRequest(request, env = {}) {
     const filtered = [];
     for (const order of orders) {
       const customer = await ctx.db.one('SELECT gender FROM users WHERE id=?', order.customer.id);
-      if (!ctx.captainMatchesPreference({ type: order.type, ride_vehicle_type: order.vehicleType, preferredCaptainGender: order.preferredCaptainGender }, customer, user)) continue;
+      if (!ctx.captainMatchesPreference({ type: order.type, ride_vehicle_type: order.vehicleType, preferredCaptainGender: order.preferredCaptainGender, passengerGender: order.passengerGender }, customer, user)) continue;
       if (order.type !== 'ride') { filtered.push(order); continue; }
-      if (ctx.isProhibitedMotorcycleRide({ type: order.type, ride_vehicle_type: order.vehicleType }, customer, user)) continue;
+      if (ctx.isProhibitedMotorcycleRide({ type: order.type, ride_vehicle_type: order.vehicleType, passengerGender: order.passengerGender }, customer, user)) continue;
       const captainVehicle = ctx.normalizeCaptainVehicle(user.vehicle_type);
       if (!captainVehicle || captainVehicle === order.vehicleType) filtered.push(order);
     }

@@ -10,7 +10,7 @@ const emptyDraft = () => ({
   type: 'purchase', placeName: '', pickupAddress: '', pickupLat: '', pickupLng: '',
   dropoffAddress: savedLocation?.label || '', dropoffLat: savedLocation?.lat || '', dropoffLng: savedLocation?.lng || '',
   details: '', quantity: '', notes: '', purchaseEstimate: '', proposedFare: '50', promisedMinutes: '',
-  passengerCount: '1', vehiclePreference: 'standard', vehicleType: 'taxi', preferredCaptainGender: 'any', stops: '',
+  passengerCount: '1', vehiclePreference: 'standard', vehicleType: 'taxi', preferredCaptainGender: 'any', stops: '', passengerGender:'', passengerRelationship:'', passengerName:'', passengerPhone:'', savedPassengerId:'', savePassenger:'', recipientName:'', recipientPhone:'',
 });
 const state = {
   token: localStorage.getItem('ingobia_token') || '',
@@ -18,7 +18,7 @@ const state = {
   user: null, points: null, notifications: [], config: null,
   view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || 'home',
   authMode: 'login', registerRole: 'customer', registerGender: '', googleReferralCode: '',
-  myOrders: [], openOrders: [], rankings: [], admin: null, places: [],
+  myOrders: [], openOrders: [], savedPassengers: [], rankings: [], admin: null, places: [],
   createStep: 1, draft: { ...emptyDraft(), ...(savedDraft || {}) },
   pendingCreate: false, locationEdit: false, location: savedLocation,
   ordersFilter: 'active',
@@ -214,6 +214,7 @@ async function loadOrders() {
     const open = await api('/api/orders/open');
     state.openOrders = open.orders || []; state.points = open.points;
   } else state.openOrders = [];
+  if (state.user?.role === 'customer') state.savedPassengers = (await api('/api/me/passengers').catch(() => ({passengers:[]}))).passengers || [];
   if (state.user?.role === 'admin') state.admin = await api('/api/admin/dashboard');
 }
 async function loadRankings() {
@@ -449,11 +450,15 @@ function authView() {
   </section>`;
 }
 
+const passengerPresets = [['self','أنا'],['son','ابني'],['daughter','بنتي'],['husband','زوجي'],['wife','زوجتي'],['relative','قريب'],['other','شخص آخر']];
+const passengerRelationshipLabel = (v) => Object.fromEntries(passengerPresets)[v] || '';
+const passengerGenderLabel = (v) => v === 'male' ? 'راكب' : v === 'female' ? 'راكبة' : '';
 function reviewSummary(d) {
   const typeLabel = { purchase: 'شراء', pickup_delivery: 'استلام وتوصيل', ride: 'وصلني' }[d.type] || 'شراء';
   const rows = [['الخدمة', typeLabel]];
   if (d.type === 'ride') {
     rows.push(['من', d.pickupAddress || '—'], ['إلى', d.dropoffAddress || '—'], ['المركبة', ({ taxi: 'تاكسي', private_car: 'عربية ملاكي', microbus: 'ميكروباص', motorcycle: 'موتسيكل' })[d.vehicleType || 'taxi']], ['عدد الركاب', d.passengerCount || '1']);
+    if (d.passengerGender || d.passengerName || d.passengerRelationship) rows.push(['الراكب', [passengerRelationshipLabel(d.passengerRelationship), d.passengerName, passengerGenderLabel(d.passengerGender), d.passengerPhone].filter(Boolean).join(' · ')]);
     if (d.stops) rows.push(['محطة في الطريق', d.stops]);
     if (d.notes) rows.push(['ملاحظات', d.notes]);
   } else {
@@ -463,19 +468,20 @@ function reviewSummary(d) {
     rows.push([d.type === 'purchase' ? 'مكان الشراء' : 'مكان الاستلام', d.placeName || '—']);
     rows.push(['عنوان الاستلام', d.pickupAddress || '—']);
     rows.push(['عنوان التوصيل', d.dropoffAddress || '—']);
+    if (d.recipientName || d.recipientPhone) rows.push(['المستلم', [d.recipientName, d.recipientPhone].filter(Boolean).join(' · ')]);
   }
-  rows.push(['الكابتن المفضل', ({ any: 'أي كابتن', male: 'راجل', female: 'ست' })[d.preferredCaptainGender || 'any']]);
+  rows.push(['الكابتن المفضل', ({ any: 'أي كابتن', male: 'راجل', female: 'ست' })[d.type==='ride' && d.vehicleType==='motorcycle' && d.passengerGender ? d.passengerGender : (d.preferredCaptainGender || 'any')]]);
   return `<dl class="review-list">${rows.map(([key, value]) => `<div><dt>${key}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
 }
 function captainPreferenceChoice(d) {
-  const motoSafety = d.type === 'ride' && (d.vehicleType || 'taxi') === 'motorcycle' && state.user?.gender === 'female';
-  const current = motoSafety ? 'female' : (d.preferredCaptainGender || 'any');
+  const motoSafety = d.type === 'ride' && (d.vehicleType || 'taxi') === 'motorcycle' && d.passengerGender;
+  const current = motoSafety ? d.passengerGender : (d.preferredCaptainGender || 'any');
   return `<span class="field-label">تحب الكابتن يكون؟</span>
     <div class="gender-choice three" role="group" aria-label="نوع الكابتن المفضل">
-      ${[['any','أي كابتن'],['male','راجل'],['female','ست']].map(([value,label]) => `<button type="button" data-captain-preference="${value}" class="${current === value ? 'active' : ''}" aria-pressed="${current === value}" ${motoSafety && value !== 'female' ? 'disabled' : ''}><b>${label}</b></button>`).join('')}
+      ${[['any','أي كابتن'],['male','راجل'],['female','ست']].map(([value,label]) => `<button type="button" data-captain-preference="${value}" class="${current === value ? 'active' : ''}" aria-pressed="${current === value}" ${motoSafety && value !== d.passengerGender ? 'disabled' : ''}><b>${label}</b></button>`).join('')}
     </div>
     <input type="hidden" name="preferredCaptainGender" value="${esc(current)}">
-    ${motoSafety ? '<p class="one-line safety-note">للسلامة: ركوب عميلة على موتسيكل يكون مع كابتن ست فقط، حتى لو اخترت غير ذلك.</p>' : ''}`;
+    ${motoSafety ? '<p class="one-line safety-note">الموتسيكل لنفس النوع فقط: الراكب مع كابتن راجل، والراكبة مع كابتن ست.</p>' : ''}`;
 }
 function createOrderView() {
   if (state.user && state.user.role !== 'customer') {
@@ -495,8 +501,7 @@ function createOrderView() {
         <p class="one-line" id="fare-hint">${fare < 30 ? 'أقل أجرة 30 ج.' : isRide ? 'الكابتن يقبل أجرتك أو يفاوض، وأنت تختار.' : 'تمن الحاجة لوحده، وأجرة الكابتن لوحدها.'}</p>`;
   const phoneField = `${state.user?.needsPhone ? `<label for="customer-phone">رقم هاتفك</label>
           <input id="customer-phone" name="customerPhone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">` : ''}
-        ${isRide && state.user?.needsGender ? `<label for="customer-gender">النوع</label>
-          <select id="customer-gender" name="customerGender" required><option value="">اختر النوع</option><option value="female">أنثى</option><option value="male">ذكر</option></select>` : ''}`;
+`;
   return `<section class="create-wrap">
     <div class="create-head"><button class="icon-btn" data-action="create-back" aria-label="رجوع">${icon('chevronBack')}</button>
       <div><small>${isRide ? 'وصلني جديد' : 'طلب جديد'} · ${step} من 3</small><h1>${titles[step - 1]}</h1></div></div>
@@ -524,7 +529,15 @@ function createOrderView() {
           ${[['taxi','تاكسي','حتى 4 ركاب'],['private_car','عربية ملاكي','حتى 4 ركاب'],['microbus','ميكروباص','حتى 14 راكبًا'],['motorcycle','موتسيكل','راكب واحد']].map(([value,label,sub]) => `<button type="button" data-vehicle-type="${value}" class="${(d.vehicleType || 'taxi') === value ? 'active' : ''}" aria-pressed="${(d.vehicleType || 'taxi') === value}"><b>${label}</b><small>${sub}</small></button>`).join('')}
         </div>
         <input type="hidden" name="vehicleType" value="${esc(d.vehicleType || 'taxi')}">
-        ${(d.vehicleType || 'taxi') === 'motorcycle' ? '<p class="one-line safety-note">للسلامة: ركوب عميلة على موتسيكل يكون مع كابتن أنثى فقط.</p>' : ''}
+        ${(d.vehicleType || 'taxi') === 'motorcycle' ? '<p class="one-line safety-note">الموتسيكل لنفس النوع فقط: الراكب مع كابتن راجل، والراكبة مع كابتن ست.</p>' : ''}
+        <span class="field-label">مين اللي هيركب؟</span>
+        ${state.savedPassengers.length ? `<label for="saved-passenger">راكب محفوظ</label><select id="saved-passenger" name="savedPassengerId"><option value="">اختيار سريع…</option>${state.savedPassengers.map((passenger) => `<option value="${esc(passenger.id)}" ${String(d.savedPassengerId)===String(passenger.id)?'selected':''}>${esc(passenger.name)} · ${esc(passengerRelationshipLabel(passenger.relationship)||'راكب')} · ${esc(passengerGenderLabel(passenger.gender))}</option>`).join('')}</select>` : ''}
+        <div class="gender-choice passenger-presets" role="group" aria-label="مين اللي هيركب؟">${passengerPresets.map(([value,label]) => `<button type="button" data-passenger-preset="${value}" class="${d.passengerRelationship===value?'active':''}" aria-pressed="${d.passengerRelationship===value}"><b>${label}</b></button>`).join('')}</div>
+        <div class="gender-choice" role="group" aria-label="نوع الراكب">${[['male','راجل'],['female','ست']].map(([value,label]) => `<button type="button" data-passenger-gender="${value}" class="${d.passengerGender===value?'active':''}" aria-pressed="${d.passengerGender===value}"><b>${label}</b></button>`).join('')}</div>
+        <input type="hidden" name="passengerGender" value="${esc(d.passengerGender)}"><input type="hidden" name="passengerRelationship" value="${esc(d.passengerRelationship)}">
+        <div class="two-cols"><div><label for="passenger-name">اسم الراكب <small>(اختياري)</small></label><input id="passenger-name" name="passengerName" value="${esc(d.passengerName)}" maxlength="80"></div>
+        <div><label for="passenger-phone">رقم الراكب <small>(اختياري)</small></label><input id="passenger-phone" name="passengerPhone" value="${esc(d.passengerPhone)}" inputmode="tel" maxlength="20"></div></div>
+        ${state.user ? `<label class="check-row"><input type="checkbox" name="savePassenger" value="1" ${d.savePassenger?'checked':''}> احفظ الراكب لطلبات جاية</label>` : ''}
         <div class="two-cols">
           <div><label for="passenger-count">عدد الركاب</label>
             <input id="passenger-count" name="passengerCount" type="number" min="1" max="${({ taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 })[d.vehicleType || 'taxi']}" step="1" required value="${esc(d.passengerCount || 1)}" inputmode="numeric"></div>
@@ -567,7 +580,9 @@ function createOrderView() {
         <input id="dropoff-address" name="dropoffAddress" required value="${esc(d.dropoffAddress)}" placeholder="عنوان التوصيل">
         <input type="hidden" name="dropoffLat" id="dropoff-lat" value="${esc(d.dropoffLat)}">
         <input type="hidden" name="dropoffLng" id="dropoff-lng" value="${esc(d.dropoffLng)}">
-        <button type="button" class="ghost wide" data-action="geo-dropoff">${icon('pin')} موقعي للتوصيل</button>`}
+        <button type="button" class="ghost wide" data-action="geo-dropoff">${icon('pin')} موقعي للتوصيل</button>
+        <div class="two-cols"><div><label for="recipient-name">اسم المستلم <small>(اختياري)</small></label><input id="recipient-name" name="recipientName" value="${esc(d.recipientName)}" maxlength="80"></div>
+        <div><label for="recipient-phone">رقم المستلم <small>(اختياري)</small></label><input id="recipient-phone" name="recipientPhone" value="${esc(d.recipientPhone)}" inputmode="tel" maxlength="20"></div></div>`}
       </section>
       <section class="form-card step-panel ${step === 3 ? '' : 'hidden'}" data-step="3">
         ${isRide ? `
@@ -632,6 +647,11 @@ function validateStep(step) {
       : invalid.validity.typeMismatch ? 'تحقق من صيغة هذا الحقل.'
       : 'تحقق من هذا الحقل.';
     showFieldError(invalid, message);
+    return false;
+  }
+  if (step === 1 && state.draft.type === 'ride' && state.draft.vehicleType === 'motorcycle' && !state.draft.passengerGender) {
+    toast('مين اللي هيركب؟ اختر راجل أو ست');
+    document.querySelector('[data-passenger-gender="male"]')?.focus();
     return false;
   }
   if ((step === 3 || (step === 2 && state.draft.type === 'ride')) && Number(state.draft.proposedFare) < 30) {
@@ -746,6 +766,7 @@ function orderCard(order, context = 'mine') {
       <div>${icon('pin')}<span><small>${order.type === 'ride' ? 'الركوب من' : order.type === 'purchase' ? 'من' : 'استلام من'}</small><b>${esc(order.type === 'ride' ? order.pickupAddress : order.placeName)}</b>${order.type === 'ride' ? `<small>${order.passengerCount || 1} راكب${order.stops ? ` · توقف: ${esc(order.stops)}` : ''}</small>` : `<small>${esc(order.pickupAddress)}</small>`}</span></div>
       <div>${icon('home')}<span><small>${order.type === 'ride' ? 'الوجهة' : 'توصيل إلى'}</small><b>${esc(order.dropoffAddress)}</b>${order.distanceKm !== null && order.distanceKm !== undefined ? `<small>${order.distanceKm} كم</small>` : ''}${order.distanceFromCaptainKm !== null && order.distanceFromCaptainKm !== undefined ? `<small>يبعد عنك ${order.distanceFromCaptainKm} كم</small>` : ''}</span></div>
     </div>
+    ${order.type==='ride' && order.vehicleType==='motorcycle' && order.passengerGender ? `<p class="order-note">${esc(passengerGenderLabel(order.passengerGender))} · الموتسيكل لنفس النوع فقط</p>` : ''}${order.passengerName || order.passengerRelationship ? `<p class="order-note">الراكب: ${esc([passengerRelationshipLabel(order.passengerRelationship),order.passengerName,order.passengerPhone].filter(Boolean).join(' · '))}</p>` : ''}${order.recipientName || order.recipientPhone ? `<p class="order-note">المستلم: ${esc([order.recipientName,order.recipientPhone].filter(Boolean).join(' · '))}</p>` : ''}
     ${order.quantity || order.notes ? `<p class="order-note">${order.quantity ? `الكمية: ${esc(order.quantity)}` : ''}${order.quantity && order.notes ? ' · ' : ''}${order.notes ? esc(order.notes) : ''}</p>` : ''}
     ${order.type === 'ride' ? `<div class="money-split">
       <div><small>أجرة وصلني</small><b>${egp(order.finalFare || order.proposedFare)}</b><small>${order.finalFare ? 'نهائية' : 'مقترحة'}</small></div>
@@ -874,6 +895,14 @@ function profileView() {
         <button class="btn light wide">ابعت للإدارة</button></form>
       <div class="copy-line"><span>كود دعوتك <b>${esc(state.user.referralCode || '')}</b></span><button class="ghost" data-action="copy-referral">انسخ</button></div>
     </section>` : ''}
+    ${state.user.role === 'customer' ? `<section class="form-card"><h2>ركاب محفوظين</h2>
+      ${state.savedPassengers.length ? state.savedPassengers.map((passenger) => `<div class="admin-line"><span><b>${esc(passenger.name)}</b> · ${esc(passengerRelationshipLabel(passenger.relationship)||'راكب')} · ${esc(passengerGenderLabel(passenger.gender))}${passenger.phone?` · ${esc(passenger.phone)}`:''}</span><button class="btn danger small-btn" data-action="delete-passenger" data-id="${esc(passenger.id)}">حذف</button></div>`).join('') : '<p class="one-line">احفظ ابنك أو قريبك عشان تختاره بسرعة في وصلني.</p>'}
+      <form id="saved-passenger-form">
+        <label>الاسم<input name="name" required maxlength="80"></label>
+        <div class="two-cols"><div><label>صلة القرابة<select name="relationship">${passengerPresets.map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label></div>
+        <div><label>النوع<select name="gender" required><option value="">اختر</option><option value="male">راجل</option><option value="female">ست</option></select></label></div></div>
+        <label>رقم الهاتف <small>(اختياري)</small><input name="phone" inputmode="tel" maxlength="20"></label>
+        <button class="btn light wide">احفظ الراكب</button></form></section>` : ''}
     <section class="form-card"><h2>الإشعارات</h2>
       ${state.notifications.length ? state.notifications.slice(0, 10).map((n) => `<div class="notice-line"><b>${esc(n.title)}</b><small>${esc(n.body)}</small></div>`).join('') : '<p class="one-line">مفيش إشعارات لسه.</p>'}
     </section>
@@ -961,7 +990,7 @@ function privacyView() {
       <li>إرسال إشعارات مرتبطة بالحساب والطلب، وتحسين جودة الخدمة وأمانها.</li>
     </ul>
     <h2>بيانات النوع وسلامة وصلني</h2>
-    <p>تجمع انجوبيا النوع المسجل للعميل والكابتن لتشغيل قاعدة سلامة وصلني فقط: يُحظر ركوب عميلة مع كابتن ذكر على موتسيكل، ولا يظهر طلب الموتسيكل لهذا الكابتن ولا يقبل النظام قبوله أو تفاوضه عليه. لا تُستخدم هذه القاعدة في طلبات شراء أو استلام وتوصيل الأشياء المادية. إذا اكتشف النظام محاولة مخالفة، يُوقف الكابتن عن استقبال جميع الطلبات لمدة أسبوع كامل، وتُحفظ المخالفة وسبب الإيقاف ومدته لسجلات السلامة والإدارة.</p>
+    <p>تجمع انجوبيا نوع الكابتن ونوع الراكب الفعلي الذي يعلنه العميل عند طلب وصلني، وقد يكون الراكب العميل نفسه أو ابنه أو قريبه أو شخصًا آخر، ولا تعتمد القاعدة على نوع صاحب الحساب وحده. في الموتسيكل يكون الركوب لنفس النوع فقط: الراكب مع كابتن رجل والراكبة مع كابتن أنثى، ولا يظهر الطلب للكابتن المخالف ولا يقبل النظام قبوله أو تفاوضه. يمكن حفظ ركاب في الحساب بالاسم وصلة القرابة والنوع ورقم هاتف اختياري لاختيارهم بسرعة، ولا يراهم إلا صاحب الحساب والإدارة. لا يرى الكابتن اسم الراكب أو صلة قرابته أو رقمه قبل اختياره، وقد يرى راكب/راكبة في طلب الموتسيكل المتاح لمعرفة أهليته. في طلبات الأشياء يمكن إضافة اسم المستلم ورقمه اختياريًا دون أي قاعدة نوع. إذا اكتشف النظام محاولة مخالفة، يُوقف الكابتن عن استقبال جميع الطلبات لمدة أسبوع كامل، وتُحفظ المخالفة وسبب الإيقاف ومدته لسجلات السلامة والإدارة.</p>
     <h2>المشاركة بين العميل والكابتن</h2>
     <p>يرى الكابتن تفاصيل الطلب اللازمة لتقييمه وتنفيذه. وبعد ارتباط العميل والكابتن بطلب، يرى كل منهما الاسم ورقم الهاتف اللازمين للتواصل بشأن الطلب. لا تُعرض بيانات التحقق الخاصة بالكابتن للعميل.</p>
     <h2>مقدمو الخدمات</h2>
@@ -1002,9 +1031,9 @@ function customerTermsView() {
     <h2>الاستلام والتأكيد</h2>
     <p>يتحقق العميل من الغرض عند التسليم ثم يؤكد الاستلام داخل انجوبيا، ويؤكد الوصول بعد انتهاء المشوار. إذا وجدت مشكلة، يجب فتح شكوى أو نزاع من الطلب وبيان سببها بدقة.</p>
     <h2>اختيار نوع الكابتن</h2>
-    <p>في جميع الطلبات يستطيع العميل اختيار كابتن رجل أو كابتن أنثى أو أي كابتن، ويعرض النظام الطلب على الكباتن المطابقين للاختيار فقط. في وصلني على موتسيكل لعميلة تتقدم قاعدة السلامة على هذا الاختيار، فيكون التنفيذ بواسطة كابتن أنثى فقط حتى لو اختار العميل غير ذلك.</p>
+    <p>في جميع الطلبات يستطيع العميل اختيار كابتن رجل أو كابتن أنثى أو أي كابتن، ويعرض النظام الطلب على الكباتن المطابقين للاختيار فقط. في وصلني على موتسيكل تتقدم قاعدة السلامة على هذا الاختيار، فيكون التنفيذ لنفس نوع الراكب الفعلي فقط حتى لو اختار العميل غير ذلك.</p>
     <h2>سلامة وصلني على الموتسيكل</h2>
-    <p>في خدمة وصلني فقط، يُحظر إنشاء أو تنفيذ ركوب عميلة مع كابتن ذكر على موتسيكل. يمنع النظام عرض الطلب على الكابتن الذكر وقبول عرضه أو تفاوضه، ولا يكون التنفيذ إلا بواسطة كابتن أنثى. إذا اكتشف النظام محاولة مخالفة، يُوقف الكابتن عن استقبال جميع الطلبات لمدة أسبوع كامل. لا تنطبق هذه القاعدة على شراء أو استلام وتوصيل الأشياء المادية.</p>
+    <p>عند إنشاء وصلني يعلن العميل مين اللي هيركب فعليًا، ويمكنه اختيار أنا أو ابني أو بنتي أو زوجي أو زوجتي أو قريب أو شخص آخر، أو راكب محفوظ، مع الاسم والرقم اختياريًا. يتحمل العميل مسؤولية صحة إعلان نوع الراكب الفعلي، ولا تُبنى القاعدة على نوع صاحب الحساب وحده. في الموتسيكل، الذي يحمل راكبًا واحدًا، يكون الركوب لنفس النوع فقط: الراكب مع كابتن رجل والراكبة مع كابتن أنثى، ويمنع النظام عرض الطلب على الكابتن المخالف وقبول عرضه أو تفاوضه واختياره وتنفيذه. إذا اكتشف النظام محاولة مخالفة، يُوقف الكابتن عن استقبال جميع الطلبات لمدة أسبوع كامل. في المركبات الأخرى لا توجد قاعدة نفس النوع، ويبقى اختيار العميل لنوع الكابتن معمولًا به. لا تنطبق قاعدة الموتسيكل على شراء أو استلام وتوصيل الأشياء المادية، ويمكن في تلك الطلبات إضافة اسم المستلم ورقمه اختياريًا دون قاعدة نوع.</p>
     <h2>الإلغاء</h2>
     <p>تعتمد إمكانية الإلغاء وآثاره على مرحلة التنفيذ، وما إذا كان الكابتن قد اشترى الغرض أو استلمه أو بدأ التوجه لتنفيذ المشوار بناءً على تعليمات العميل وموافقته. لا يلغي العميل طلبًا بعد شراء معتمد لمجرد تغير رأيه دون تحمل الالتزامات الناشئة عن الشراء والتنفيذ وفق القانون ومراجعة انجوبيا للطلب.</p>
     <h2>النزاعات والشكاوى</h2>
@@ -1061,9 +1090,9 @@ function captainGuideView() {
     <h2>10. التقييم والترتيب</h2>
     <p>يقيّم العميل الكابتن بعد اكتمال الطلب، ويمكن للكابتن تقييم العميل. تبدأ أهلية ترتيب أفضل الكباتن عند 50 طلبًا مكتملًا موثقًا، ويعتمد الترتيب على الأداء والتقييم والالتزام والشكاوى المثبتة. لا يمكن شراء الترتيب أو التقييم.</p>
     <h2>اختيار العميل لنوع الكابتن</h2>
-    <p>قد يختار العميل في أي طلب كابتنًا رجلًا أو كابتن أنثى أو أي كابتن، ولا يظهر الطلب إلا للكباتن المطابقين لاختياره ولا يقبل النظام عرضًا مخالفًا. في وصلني على موتسيكل لعميلة تتقدم قاعدة السلامة على الاختيار، فيكون التنفيذ بواسطة كابتن أنثى فقط.</p>
+    <p>قد يختار العميل في أي طلب كابتنًا رجلًا أو كابتن أنثى أو أي كابتن، ولا يظهر الطلب إلا للكباتن المطابقين لاختياره ولا يقبل النظام عرضًا مخالفًا. في وصلني على موتسيكل تتقدم قاعدة السلامة على الاختيار، فيكون التنفيذ لنفس نوع الراكب الفعلي فقط.</p>
     <h2>حظر وصلني على الموتسيكل</h2>
-    <p>يُحظر على الكابتن الذكر قبول أو التفاوض على طلب وصلني بموتسيكل لعميلة، ويمنع النظام ظهور الطلب له وقبول عرضه أو تفاوضه. إذا اكتشف النظام محاولة مخالفة، يُوقف حساب الكابتن عن استقبال جميع الطلبات لمدة أسبوع كامل دون استقبال أي طلب، مع تسجيل المخالفة للإدارة. لا تنطبق هذه القاعدة على طلبات شراء أو استلام وتوصيل الأشياء المادية.</p>
+    <p>الموتسيكل في وصلني لنفس النوع فقط بناءً على الراكب الفعلي الذي أعلنه العميل، لا صاحب الحساب وحده: الراكب مع كابتن رجل والراكبة مع كابتن أنثى. يُحظر على الكابتن المخالف قبول الطلب أو التفاوض عليه، ويمنع النظام ظهوره له وقبول عرضه أو تفاوضه واختياره وتنفيذه. إذا اكتشف النظام محاولة مخالفة، يُوقف حساب الكابتن عن استقبال جميع الطلبات لمدة أسبوع كامل دون استقبال أي طلب، مع تسجيل المخالفة للإدارة. لا تنطبق هذه القاعدة على المركبات الأخرى أو طلبات شراء واستلام وتوصيل الأشياء المادية، مع بقاء اختيار العميل لنوع الكابتن معمولًا به فيها.</p>
     <h2>11. الشكاوى والسلوك</h2>
     <ul>
       <li>عامل العميل باحترام، وحافظ على الغرض وخصوصية بياناته.</li>
@@ -1144,6 +1173,15 @@ document.addEventListener('input', (event) => {
   }
 });
 
+document.addEventListener('change', (event) => {
+  if (event.target.id === 'saved-passenger') {
+    syncDraftFromForm();
+    const passenger = state.savedPassengers.find((item) => String(item.id) === event.target.value);
+    if (passenger) Object.assign(state.draft, { savedPassengerId: passenger.id, passengerGender: passenger.gender, passengerRelationship: passenger.relationship || '', passengerName: passenger.name, passengerPhone: passenger.phone || '' });
+    else state.draft.savedPassengerId = '';
+    saveDraft(); render();
+  }
+});
 document.addEventListener('click', async (event) => {
   const viewButton = event.target.closest('[data-view]');
   if (viewButton) { event.preventDefault(); setView(viewButton.dataset.view); return; }
@@ -1158,6 +1196,17 @@ document.addEventListener('click', async (event) => {
     syncDraftFromForm(); state.draft.preferredCaptainGender = preferenceButton.dataset.captainPreference;
     saveDraft(); render(); return;
   }
+  const passengerPreset = event.target.closest('[data-passenger-preset]');
+  if (passengerPreset) {
+    syncDraftFromForm(); const rel = passengerPreset.dataset.passengerPreset;
+    state.draft.passengerRelationship = rel; state.draft.savedPassengerId = '';
+    const auto = { son:'male', husband:'male', daughter:'female', wife:'female', self: state.user?.gender || '' }[rel];
+    if (auto) state.draft.passengerGender = auto;
+    if (rel === 'self' && state.user?.name) state.draft.passengerName = state.user.name;
+    saveDraft(); render(); return;
+  }
+  const passengerGenderButton = event.target.closest('[data-passenger-gender]');
+  if (passengerGenderButton) { syncDraftFromForm(); state.draft.passengerGender = passengerGenderButton.dataset.passengerGender; state.draft.savedPassengerId=''; saveDraft(); render(); return; }
   const vehicleButton = event.target.closest('[data-vehicle-type]');
   if (vehicleButton) {
     syncDraftFromForm(); state.draft.vehicleType = vehicleButton.dataset.vehicleType;
@@ -1214,7 +1263,7 @@ document.addEventListener('click', async (event) => {
         dropoffAddress: order.dropoffAddress, dropoffLat: order.dropoffLat || '', dropoffLng: order.dropoffLng || '',
         details: order.details, quantity: order.quantity || '', notes: order.notes || '',
         purchaseEstimate: String(order.purchaseEstimate), proposedFare: String(order.finalFare || order.proposedFare), promisedMinutes: '',
-        passengerCount: String(order.passengerCount || 1), vehiclePreference: order.vehiclePreference || 'standard', vehicleType: order.vehicleType || 'taxi', preferredCaptainGender: order.preferredCaptainGender || 'any', stops: order.stops || '',
+        passengerCount: String(order.passengerCount || 1), vehiclePreference: order.vehiclePreference || 'standard', vehicleType: order.vehicleType || 'taxi', preferredCaptainGender: order.preferredCaptainGender || 'any', stops: order.stops || '', passengerGender: order.passengerGender || '', passengerRelationship: order.passengerRelationship || '', passengerName: order.passengerName || '', passengerPhone: order.passengerPhone || '', savedPassengerId:'', savePassenger:'', recipientName: order.recipientName || '', recipientPhone: order.recipientPhone || '',
       }, 3);
       return;
     }
@@ -1312,6 +1361,7 @@ document.addEventListener('click', async (event) => {
       await api(`/api/orders/${button.dataset.order}/dispute`, { method: 'POST', body: { reason } });
       await refresh('فتحنا النزاع للإدارة');
     }
+    if (action === 'delete-passenger') { await api(`/api/me/passengers/${button.dataset.id}`, { method: 'DELETE' }); await refresh('اتحذف الراكب المحفوظ'); }
     if (action === 'admin-verify') { await api(`/api/admin/users/${button.dataset.user}/verify`, { method: 'POST', body: {} }); await refresh('اعتمدنا الكابتن'); }
     if (action === 'admin-suspend') { await api(`/api/admin/users/${button.dataset.user}/suspend`, { method: 'POST', body: {} }); await refresh('وقفنا الحساب'); }
     if (action === 'admin-activate') { await api(`/api/admin/users/${button.dataset.user}/activate`, { method: 'POST', body: {} }); await refresh('فعّلنا الحساب'); }
@@ -1350,6 +1400,9 @@ document.addEventListener('submit', async (event) => {
       toast(`أهلًا ${result.user.name}`);
       return;
     }
+    if (form.id === 'saved-passenger-form') {
+      await api('/api/me/passengers', { method:'POST', body:data }); await refresh('اتحفظ الراكب'); return;
+    }
     if (form.id === 'phone-form') {
       const updated = await api('/api/me/profile', { method: 'POST', body: data });
       state.user = updated.user; render(); toast('اتحفظت بيانات الحساب'); return;
@@ -1360,16 +1413,17 @@ document.addEventListener('submit', async (event) => {
         state.pendingCreate = true; state.authMode = 'register'; setView('auth');
         toast('سجّل عشان تبعت طلبك'); return;
       }
-      if (state.user.needsPhone || (state.draft.type === 'ride' && state.user.needsGender)) {
+      if (state.user.needsPhone) {
         const phone = document.getElementById('customer-phone')?.value?.trim();
-        const gender = document.getElementById('customer-gender')?.value?.trim();
-        if (state.user.needsPhone && !phone) { toast('أضف رقم هاتفك'); return; }
-        if (state.draft.type === 'ride' && state.user.needsGender && !gender) { toast('اختر النوع قبل طلب وصلني'); return; }
-        const updated = await api('/api/me/profile', { method: 'POST', body: { ...(phone ? { phone } : {}), ...(gender ? { gender } : {}) } });
+        if (!phone) { toast('أضف رقم هاتفك'); return; }
+        const updated = await api('/api/me/profile', { method: 'POST', body: { phone } });
         state.user = updated.user;
       }
-      const { customerPhone, customerGender, ...orderDraft } = state.draft;
+      const { customerPhone, savePassenger, ...orderDraft } = state.draft;
       await api('/api/orders', { method: 'POST', body: orderDraft });
+      if (savePassenger && orderDraft.type === 'ride' && orderDraft.passengerName && orderDraft.passengerGender && !orderDraft.savedPassengerId) {
+        await api('/api/me/passengers', { method:'POST', body:{ name:orderDraft.passengerName, relationship:orderDraft.passengerRelationship || 'other', gender:orderDraft.passengerGender, phone:orderDraft.passengerPhone || '' } }).catch(() => {});
+      }
       state.draft = emptyDraft(); state.places = []; state.createStep = 1; saveDraft();
       state.ordersFilter = 'active'; state.view = 'orders';
       await refresh('وصل طلبك إلى الكباتن. الإلغاء مجاني قبل القبول.');

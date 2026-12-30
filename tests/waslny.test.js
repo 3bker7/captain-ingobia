@@ -32,7 +32,7 @@ async function verify(captain) {
 async function ride(customer, vehicleType = 'motorcycle', extra = {}) {
   const result = await req('/api/orders', { method: 'POST', token: customer.token, body: {
     type: 'ride', vehicleType, pickupAddress: 'الزقازيق', dropoffAddress: 'القاهرة',
-    passengerCount: 1, proposedFare: 60, ...extra,
+    passengerCount: 1, proposedFare: 60, passengerGender: customer.user.gender, passengerRelationship: 'self', ...extra,
   }});
   assert.equal(result.status, 201, JSON.stringify(result.data));
   return result.data.order;
@@ -48,7 +48,10 @@ test.after(() => server.close());
 
 test('وصلني vehicle validation and passenger bounds', () => {
   const baseRide = { type: 'ride', pickupAddress: 'أ', dropoffAddress: 'ب', proposedFare: 60, passengerCount: 1 };
-  assert.equal(domain.validateOrderInput({ ...baseRide, vehicleType: 'motorcycle', passengerCount: 2 }).ok, false);
+  assert.equal(domain.validateOrderInput({ ...baseRide, vehicleType: 'motorcycle', passengerCount: 2, passengerGender: 'female' }).ok, false);
+  assert.equal(domain.validateOrderInput({ ...baseRide, vehicleType: 'motorcycle' }).ok, false, 'motorcycle requires explicit actual passenger gender');
+  assert.equal(domain.validateOrderInput({ ...baseRide, vehicleType: 'motorcycle', passengerGender: 'male', passengerRelationship: 'son' }).ok, true);
+  assert.equal(domain.validateOrderInput({ ...baseRide, vehicleType: 'taxi' }).ok, true, 'other vehicles passenger gender optional');
   assert.equal(domain.validateOrderInput({ ...baseRide, vehicleType: 'taxi', passengerCount: 4 }).ok, true);
   assert.equal(domain.validateOrderInput({ ...baseRide, vehicleType: 'taxi', passengerCount: 5 }).ok, false);
   assert.equal(domain.validateOrderInput({ ...baseRide, vehicleType: 'microbus', passengerCount: 14 }).ok, true);
@@ -173,7 +176,7 @@ test('worker parity: prohibited attempt suspended, female captain allowed', asyn
   await wreq(`/api/admin/users/${male.data.user.id}/verify`, { method: 'POST', token: admin.data.token, body: {} });
   await wreq(`/api/admin/users/${female.data.user.id}/verify`, { method: 'POST', token: admin.data.token, body: {} });
   const created = await wreq('/api/orders', { method: 'POST', token: customer.data.token, body: {
-    type: 'ride', vehicleType: 'motorcycle', pickupAddress: 'أ', dropoffAddress: 'ب', passengerCount: 1, proposedFare: 60,
+    type: 'ride', vehicleType: 'motorcycle', pickupAddress: 'أ', dropoffAddress: 'ب', passengerCount: 1, proposedFare: 60, passengerGender: 'female', passengerRelationship: 'self',
   }});
   assert.equal(created.status, 201, JSON.stringify(created.data));
   const openMale = await wreq('/api/orders/open', { token: male.data.token });
@@ -186,6 +189,17 @@ test('worker parity: prohibited attempt suspended, female captain allowed', asyn
   const femaleOffer = await wreq(`/api/orders/${created.data.order.id}/offers`, { method: 'POST', token: female.data.token,
     body: { kind: 'accept', idempotencyKey: 'worker-waslny-2' } });
   assert.equal(femaleOffer.status, 201, JSON.stringify(femaleOffer.data));
+  const saved = await wreq('/api/me/passengers', { method: 'POST', token: customer.data.token, body: { name: 'ابنها', relationship: 'son', gender: 'male' } });
+  assert.equal(saved.status, 201, JSON.stringify(saved.data));
+  const savedList = await wreq('/api/me/passengers', { token: customer.data.token });
+  assert.equal(savedList.data.passengers.length, 1);
+  const sonOrder = await wreq('/api/orders', { method: 'POST', token: customer.data.token, body: {
+    type: 'ride', vehicleType: 'motorcycle', pickupAddress: 'أ', dropoffAddress: 'ب', passengerCount: 1, proposedFare: 60, savedPassengerId: saved.data.passenger.id,
+  }});
+  assert.equal(sonOrder.status, 201, JSON.stringify(sonOrder.data));
+  assert.equal(sonOrder.data.order.passengerGender, 'male');
+  const deleted = await wreq(`/api/me/passengers/${saved.data.passenger.id}`, { method: 'DELETE', token: customer.data.token });
+  assert.equal(deleted.status, 200);
   sqlite.close();
 });
 
@@ -229,4 +243,66 @@ test('captain gender preference filters purchase, pickup and وصلني; safety 
   assert.equal(maleAttempt.status, 403);
   assert.equal(maleAttempt.data.code, 'waslny_motorcycle_prohibited');
   assert.ok(maleAttempt.data.orderSuspension.until, 'safety attempt still suspends');
+});
+
+
+test('actual passenger: female account booking son allows male captain, blocks/suspends female captain; preference overridden', async () => {
+  const mother = await register('customer', 'female');
+  const maleCaptain = await register('captain', 'male', { vehicleType: 'motorcycle', vehiclePlate: 'م 30' });
+  const femaleCaptain = await register('captain', 'female', { vehicleType: 'motorcycle', vehiclePlate: 'م 31' });
+  await verify(maleCaptain); await verify(femaleCaptain);
+  const order = await ride(mother, 'motorcycle', {
+    passengerGender: 'male', passengerRelationship: 'son', passengerName: 'ابنها', passengerPhone: '01012345678',
+    preferredCaptainGender: 'female',
+  });
+  assert.equal(order.passengerGender, 'male');
+  assert.equal(order.passengerRelationship, 'son');
+  const openMale = await req('/api/orders/open', { token: maleCaptain.token });
+  const seen = openMale.data.orders.find((o) => o.id === order.id);
+  assert.ok(seen, 'male captain sees son ride despite female account/preference');
+  assert.equal(seen.passengerGender, 'male');
+  assert.ok(!seen.passengerName, 'name hidden before selection');
+  assert.ok(!seen.passengerRelationship, 'relationship hidden before selection');
+  const openFemale = await req('/api/orders/open', { token: femaleCaptain.token });
+  assert.ok(!openFemale.data.orders.some((o) => o.id === order.id));
+  const femaleAttempt = await req(`/api/orders/${order.id}/offers`, { method: 'POST', token: femaleCaptain.token,
+    body: { kind: 'accept', idempotencyKey: `son-female-${order.id}` } });
+  assert.equal(femaleAttempt.status, 403);
+  assert.equal(femaleAttempt.data.code, 'waslny_motorcycle_prohibited');
+  assert.ok(femaleAttempt.data.orderSuspension.until, 'either-direction safety mismatch suspends');
+  const maleOffer = await req(`/api/orders/${order.id}/offers`, { method: 'POST', token: maleCaptain.token,
+    body: { kind: 'accept', idempotencyKey: `son-male-${order.id}` } });
+  assert.equal(maleOffer.status, 201, JSON.stringify(maleOffer.data));
+  const accepted = await req(`/api/orders/${order.id}/accept-offer`, { method: 'POST', token: mother.token, body: { offerId: maleOffer.data.offer.id } });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  const captainMine = await req('/api/orders/mine', { token: maleCaptain.token });
+  const assigned = captainMine.data.orders.find((o) => o.id === order.id);
+  assert.equal(assigned.passengerName, 'ابنها');
+  assert.equal(assigned.passengerRelationship, 'son');
+});
+
+test('saved passengers CRUD/privacy/reuse and recipient for material orders', async () => {
+  const customer = await register('customer', 'female');
+  const other = await register('customer', 'male');
+  const saved = await req('/api/me/passengers', { method: 'POST', token: customer.token,
+    body: { name: 'ابنها', relationship: 'son', gender: 'male', phone: '01012345678' } });
+  assert.equal(saved.status, 201, JSON.stringify(saved.data));
+  const list = await req('/api/me/passengers', { token: customer.token });
+  assert.equal(list.data.passengers.length, 1);
+  const otherList = await req('/api/me/passengers', { token: other.token });
+  assert.equal(otherList.data.passengers.length, 0);
+  const otherDelete = await req(`/api/me/passengers/${saved.data.passenger.id}`, { method: 'DELETE', token: other.token });
+  assert.equal(otherDelete.status, 404);
+  const order = await ride(customer, 'motorcycle', { passengerGender: '', passengerRelationship: '', savedPassengerId: saved.data.passenger.id });
+  assert.equal(order.passengerGender, 'male');
+  assert.equal(order.passengerName, 'ابنها');
+  const material = await req('/api/orders', { method: 'POST', token: customer.token, body: {
+    type: 'pickup_delivery', placeName: 'شخص', pickupAddress: 'أ', dropoffAddress: 'ب', details: 'ظرف',
+    purchaseEstimate: 0, proposedFare: 50, recipientName: 'قريبها', recipientPhone: '01087654321',
+  }});
+  assert.equal(material.status, 201, JSON.stringify(material.data));
+  assert.equal(material.data.order.recipientName, 'قريبها');
+  const deleted = await req(`/api/me/passengers/${saved.data.passenger.id}`, { method: 'DELETE', token: customer.token });
+  assert.equal(deleted.status, 200);
+  assert.equal((await req('/api/me/passengers', { token: customer.token })).data.passengers.length, 0);
 });
