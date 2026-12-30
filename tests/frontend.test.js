@@ -72,7 +72,7 @@ test('no fake trust, ETA, nearby-count, or featured-offer claims', () => {
 test('all existing API-backed actions remain wired', () => {
   const endpoints = [
     '/api/config', '/api/me', '/api/orders/mine', '/api/orders/open', '/api/rankings/captains',
-    '/api/auth/login', '/api/auth/register', '/api/auth/google', '/api/auth/logout', '/api/me/phone', '/api/orders',
+    '/api/auth/login', '/api/auth/register', '/api/auth/google', '/api/auth/logout', '/api/me/profile', '/api/orders',
     '/offers', '/accept-offer', '/reject-offer', '/transition', '/purchase',
     '/price-approval', '/confirm-receipt', '/cancel', '/dispute', '/rating', '/complaint',
     '/api/captain/points/purchase', '/api/me/verification', '/api/places/search',
@@ -89,11 +89,11 @@ test('design tokens, touch targets, safe area, and cache version are present', (
   assert.match(css, /min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.match(sw, /ingobia-v4/);
+  assert.match(sw, /ingobia-v5/);
 });
 
 test('passenger ride is a primary service with 3-step creation and safety copy', () => {
-  for (const copy of ['اطلب مشوار', 'منين؟ لفين؟', 'أجرة المشوار اللي تقترحها', 'تأكيد المشوار',
+  for (const copy of ['وصلني', 'تاكسي وعربية وميكروباص وموتسيكل', 'منين؟ لفين؟', 'أجرة وصلني اللي تقترحها', 'تأكيد وصلني', 'عربية ملاكي', 'ميكروباص', 'موتسيكل', 'ركوب عميلة على موتسيكل يكون مع كابتن أنثى فقط',
     'عدد الركاب', 'راجع رقم لوحة السيارة', 'start-ride', "type: 'ride'"]) {
     assert.ok(app.includes(copy), `missing ride copy ${copy}`);
   }

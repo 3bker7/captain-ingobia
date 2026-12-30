@@ -40,7 +40,7 @@ function initDb(dbPath) {
       name TEXT NOT NULL, phone TEXT NOT NULL UNIQUE, email TEXT UNIQUE,
       password_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
       verification_status TEXT NOT NULL DEFAULT 'not_required',
-      vehicle_type TEXT, vehicle_plate TEXT, referral_code TEXT UNIQUE, referred_by TEXT,
+      vehicle_type TEXT, vehicle_plate TEXT, gender TEXT, order_suspended_until TEXT, suspension_reason TEXT, referral_code TEXT UNIQUE, referred_by TEXT,
       fee_exempt_orders INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS auth_identities (
@@ -62,7 +62,7 @@ function initDb(dbPath) {
       actual_purchase_amount REAL, invoice_data TEXT, substitute_text TEXT,
       price_approval_status TEXT NOT NULL DEFAULT 'not_needed',
       status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,
-      passenger_count INTEGER, vehicle_preference TEXT, stops TEXT,
+      passenger_count INTEGER, vehicle_preference TEXT, ride_vehicle_type TEXT, preferred_captain_gender TEXT DEFAULT 'any', stops TEXT,
       platform_fee REAL, standard_platform_fee REAL, fee_exempt_applied INTEGER NOT NULL DEFAULT 0,
       cancelled_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
     );
@@ -71,6 +71,10 @@ function initDb(dbPath) {
       kind TEXT NOT NULL CHECK(kind IN ('accept','negotiate')), fare REAL NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending', idempotency_key TEXT NOT NULL UNIQUE,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS safety_violations (
+      id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id), order_id TEXT REFERENCES orders(id),
+      type TEXT NOT NULL, reason TEXT NOT NULL, suspended_until TEXT NOT NULL, created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS negotiation_usage (
       captain_id TEXT NOT NULL, date_key TEXT NOT NULL, free_used INTEGER NOT NULL DEFAULT 0,
@@ -122,9 +126,15 @@ function initDb(dbPath) {
 
   const orderColumns = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   for (const [name, definition] of [
-    ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['stops', 'TEXT'],
+    ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['ride_vehicle_type', 'TEXT'], ['preferred_captain_gender', "TEXT DEFAULT 'any'"], ['stops', 'TEXT'],
   ]) {
     if (!orderColumns.includes(name)) db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
+  }
+  const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  for (const [name, definition] of [
+    ['gender', 'TEXT'], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'],
+  ]) {
+    if (!userColumns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
   }
   const tierCount = db.prepare('SELECT COUNT(*) AS c FROM fee_tiers WHERE active=1').get().c;
   if (!tierCount) {
@@ -191,6 +201,42 @@ function createApp(options = {}) {
       cancellationRate: assigned ? cancelled / assigned : 0, onTimeRate, provenComplaints,
     };
   }
+  const validGender = (value) => ['male', 'female'].includes(value) ? value : null;
+  const orderSuspension = (captain) => captain?.order_suspended_until
+    && new Date(captain.order_suspended_until) > new Date()
+    ? { until: captain.order_suspended_until, reason: captain.suspension_reason } : null;
+  const normalizeCaptainVehicle = (value) => {
+    const text = String(value || '').trim().toLowerCase();
+    if (Object.hasOwn(domain.RIDE_VEHICLE_CAPACITY, text)) return text;
+    if (/موتوسيكل|موتسيكل|motorcycle|bike/.test(text)) return 'motorcycle';
+    if (/ميكروباص|microbus|minibus/.test(text)) return 'microbus';
+    if (/تاكسي|taxi/.test(text)) return 'taxi';
+    if (/ملاكي|عربية|سيارة|private|car/.test(text)) return 'private_car';
+    return null;
+  };
+  const isProhibitedMotorcycleRide = (order, customer, captain) => order?.type === 'ride'
+    && (order.ride_vehicle_type || 'taxi') === 'motorcycle'
+    && customer?.gender === 'female' && captain?.gender === 'male';
+  const effectivePreferredGender = (order, customer) => (
+    order?.type === 'ride' && (order.ride_vehicle_type || order.vehicleType || 'taxi') === 'motorcycle' && customer?.gender === 'female'
+      ? 'female' : (order?.preferred_captain_gender || order?.preferredCaptainGender || 'any'));
+  const captainMatchesPreference = (order, customer, captain) => {
+    const pref = effectivePreferredGender(order, customer);
+    return pref === 'any' || captain?.gender === pref;
+  };
+  function recordSafetyViolation(captain, order, action) {
+    const existing = orderSuspension(captain);
+    if (existing) return existing;
+    const until = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const reason = domain.WASLNY_SAFETY_REASON;
+    run('INSERT INTO safety_violations VALUES(?,?,?,?,?,?,?)', id('vio'), captain.id, order?.id || null,
+      'waslny_motorcycle_gender', reason, until, nowIso());
+    run('UPDATE users SET order_suspended_until=?, suspension_reason=? WHERE id=?', until, reason, captain.id);
+    audit(captain.id, 'safety_violation', order?.id || captain.id, action, { reason, suspendedUntil: until });
+    flag(captain.id, order?.id || null, reason, 'high');
+    notify(captain.id, 'إيقاف استقبال الطلبات أسبوعًا', `${reason}. لن تستقبل أو تقبل أي طلب حتى ${until}.`, order?.id || null);
+    return { until, reason };
+  }
   function publicUser(user) {
     if (!user) return null;
     const stats = userStats(user.id);
@@ -202,6 +248,8 @@ function createApp(options = {}) {
       email: user.email,
       status: user.status, verificationStatus: user.verification_status,
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
+      gender: user.gender || null, needsGender: !validGender(user.gender),
+      orderSuspension: orderSuspension(user),
       referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders,
       createdAt: user.created_at, stats,
       rankingScore: user.role === 'captain' ? domain.captainScore(stats) : domain.customerScore(stats),
@@ -245,7 +293,7 @@ function createApp(options = {}) {
       placeName: order.place_name, pickupAddress: order.pickup_address, dropoffAddress: order.dropoff_address,
       pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng,
       distanceKm, details: order.details, quantity: order.quantity, notes: order.notes,
-      passengerCount: order.passenger_count, vehiclePreference: order.vehicle_preference, stops: order.stops,
+      passengerCount: order.passenger_count, vehiclePreference: order.vehicle_preference, vehicleType: order.ride_vehicle_type || (order.type === 'ride' ? 'taxi' : null), preferredCaptainGender: order.preferred_captain_gender || 'any', stops: order.stops,
       purchaseEstimate: order.purchase_estimate, proposedFare: order.proposed_fare, finalFare: order.final_fare,
       actualPurchaseAmount: order.actual_purchase_amount, invoiceData: order.invoice_data,
       substituteText: order.substitute_text, priceApprovalStatus: order.price_approval_status,
@@ -320,6 +368,8 @@ function createApp(options = {}) {
       if (name.length < 2) throw httpError(422, 'الاسم مطلوب');
       if (!/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم الهاتف غير صحيح');
       if (String(body.password || '').length < 8) throw httpError(422, 'كلمة المرور 8 أحرف على الأقل');
+      const gender = validGender(body.gender);
+      if (!gender) throw httpError(422, 'اختر النوع لإتمام التسجيل');
       if (one('SELECT id FROM users WHERE phone=? OR (? IS NOT NULL AND email=?)', phone, email, email)) {
         throw httpError(409, 'رقم الهاتف أو البريد مسجل بالفعل');
       }
@@ -331,9 +381,9 @@ function createApp(options = {}) {
       }
       const userId = id('usr');
       tx(() => {
-        run(`INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,vehicle_type,vehicle_plate,referral_code,referred_by,created_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, userId, role, name, phone, email, hashPassword(body.password), 'active',
-          role === 'captain' ? 'pending' : 'not_required', body.vehicleType || null, body.vehiclePlate || null,
+        run(`INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,vehicle_type,vehicle_plate,gender,referral_code,referred_by,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, userId, role, name, phone, email, hashPassword(body.password), 'active',
+          role === 'captain' ? 'pending' : 'not_required', body.vehicleType || null, body.vehiclePlate || null, gender,
           referralCode(), referredBy, nowIso());
         if (role === 'captain') run('INSERT INTO point_wallets VALUES(?,0)', userId);
         audit(userId, 'user', userId, 'registered', { role, referredBy });
@@ -393,12 +443,12 @@ function createApp(options = {}) {
       const userId = id('usr');
       const name = identity.name.length >= 2 ? identity.name : identity.email.split('@')[0];
       tx(() => {
-        run(`INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,vehicle_type,vehicle_plate,referral_code,referred_by,created_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, userId, role, name,
+        run(`INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,vehicle_type,vehicle_plate,gender,referral_code,referred_by,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, userId, role, name,
           `google:${sha256(identity.subject)}`, identity.email,
           `google-only:${crypto.randomBytes(24).toString('hex')}`, 'active',
           role === 'captain' ? 'pending' : 'not_required',
-          body.vehicleType || null, body.vehiclePlate || null, referralCode(), referredBy, nowIso());
+          body.vehicleType || null, body.vehiclePlate || null, validGender(body.gender), referralCode(), referredBy, nowIso());
         run('INSERT INTO auth_identities VALUES(?,?,?,?,?,?)',
           'google', identity.subject, userId, identity.email, nowIso(), nowIso());
         if (role === 'captain') run('INSERT INTO point_wallets VALUES(?,0)', userId);
@@ -406,14 +456,16 @@ function createApp(options = {}) {
       });
       return sendAuth(res, one('SELECT * FROM users WHERE id=?', userId), 201);
     }
-    if ((method === 'PATCH' || method === 'POST') && pathname === '/api/me/phone') {
+    if ((method === 'PATCH' || method === 'POST') && ['/api/me/phone', '/api/me/profile'].includes(pathname)) {
       requireRole(user, ['customer', 'captain', 'admin']);
-      const phone = String(body.phone || '').replace(/[\s-]/g, '');
-      if (!/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم الهاتف غير صحيح');
-      if (one('SELECT id FROM users WHERE phone=? AND id<>?', phone, user.id)) {
+      const phone = body.phone ? String(body.phone).replace(/[\s-]/g, '') : user.phone;
+      if (body.phone && !/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم الهاتف غير صحيح');
+      if (body.phone && one('SELECT id FROM users WHERE phone=? AND id<>?', phone, user.id)) {
         throw httpError(409, 'رقم الهاتف مسجل بالفعل');
       }
-      run('UPDATE users SET phone=? WHERE id=?', phone, user.id);
+      const gender = body.gender === undefined ? user.gender : validGender(body.gender);
+      if (body.gender !== undefined && !gender) throw httpError(422, 'اختر النوع');
+      run('UPDATE users SET phone=?, gender=? WHERE id=?', phone, gender, user.id);
       audit(user.id, 'user', user.id, 'phone_updated', {});
       return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', user.id)) });
     }
@@ -442,8 +494,10 @@ function createApp(options = {}) {
       if (String(one('SELECT phone FROM users WHERE id=?', user.id).phone).startsWith('google:')) {
         throw httpError(422, 'أضف رقم هاتفك لإتمام التحقق');
       }
-      run('UPDATE users SET vehicle_type=COALESCE(?,vehicle_type), vehicle_plate=COALESCE(?,vehicle_plate), verification_status=? WHERE id=?',
-        body.vehicleType || null, body.vehiclePlate || null, 'pending', user.id);
+      const gender = body.gender === undefined ? user.gender : validGender(body.gender);
+      if (!gender) throw httpError(422, 'اختر النوع لإتمام التحقق');
+      run('UPDATE users SET vehicle_type=COALESCE(?,vehicle_type), vehicle_plate=COALESCE(?,vehicle_plate), gender=?, verification_status=? WHERE id=?',
+        body.vehicleType || null, body.vehiclePlate || null, gender, 'pending', user.id);
       audit(user.id, 'user', user.id, 'verification_submitted', { hasDocumentReference: Boolean(body.documentReference) });
       return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', user.id)), message: 'تم إرسال طلب التحقق للإدارة' });
     }
@@ -451,6 +505,7 @@ function createApp(options = {}) {
     if (method === 'POST' && pathname === '/api/orders') {
       requireRole(user, ['customer']);
       if (String(user.phone || '').startsWith('google:')) throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
+      if (body.type === 'ride' && !validGender(user.gender)) throw httpError(422, 'أكمل النوع في حسابك قبل طلب وصلني');
       const validation = domain.validateOrderInput(body);
       if (!validation.ok) throw httpError(422, validation.errors.join('، '));
       const prohibited = /(سلاح|مخدر|حشيش|هيروين|كوكايين|خمر|كحول|weapon|drug|cocaine|heroin|alcohol)/i;
@@ -459,15 +514,15 @@ function createApp(options = {}) {
       const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
       tx(() => {
         const isRide = body.type === 'ride';
-        run(`INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,details,quantity,notes,purchase_estimate,proposed_fare,passenger_count,vehicle_preference,stops,status,promised_minutes,created_at,updated_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, orderId, user.id, body.type,
+        run(`INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,details,quantity,notes,purchase_estimate,proposed_fare,passenger_count,vehicle_preference,ride_vehicle_type,preferred_captain_gender,stops,status,promised_minutes,created_at,updated_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, orderId, user.id, body.type,
           isRide ? String(body.placeName || body.pickupAddress).trim() : String(body.placeName).trim(),
           String(body.pickupAddress).trim(), String(body.dropoffAddress).trim(), num(body.pickupLat), num(body.pickupLng),
           num(body.dropoffLat), num(body.dropoffLng),
-          isRide ? String(body.details || `مشوار · ${validation.passengerCount} راكب`).trim() : String(body.details).trim(),
+          isRide ? String(body.details || `وصلني · ${validation.passengerCount} راكب`).trim() : String(body.details).trim(),
           isRide ? null : body.quantity || null, body.notes || null,
           validation.purchaseEstimate, validation.proposedFare,
-          validation.passengerCount, validation.vehiclePreference, validation.stops, 'published',
+          validation.passengerCount, validation.vehiclePreference, validation.vehicleType, validation.preferredCaptainGender, validation.stops, 'published',
           body.promisedMinutes ? Math.max(1, Number(body.promisedMinutes)) : null, nowIso(), nowIso());
         audit(user.id, 'order', orderId, 'created', { proposedFare: validation.proposedFare, purchaseEstimate: validation.purchaseEstimate });
         const recent = one("SELECT COUNT(*) c FROM orders WHERE customer_id=? AND created_at>=datetime('now','-1 hour')", user.id).c;
@@ -489,6 +544,8 @@ function createApp(options = {}) {
     if (method === 'GET' && pathname === '/api/orders/open') {
       requireRole(user, ['captain']);
       if (user.verification_status !== 'verified') throw httpError(403, 'حساب الكابتن بانتظار التحقق من الهوية');
+      const suspension = orderSuspension(user);
+      if (suspension) return sendJson(res, 200, { orders: [], points: pointState(user.id), orderSuspension: suspension });
       const lat = url.searchParams.get('lat'); const lng = url.searchParams.get('lng');
       let orders = all(`SELECT * FROM orders WHERE status IN ('published','offers_available','negotiating')
         AND customer_id<>? ORDER BY created_at DESC LIMIT 100`, user.id).map((o) => {
@@ -496,7 +553,15 @@ function createApp(options = {}) {
           view.distanceFromCaptainKm = domain.haversineKm(lat, lng, o.pickup_lat, o.pickup_lng);
           return view;
         });
-      if (!user.vehicle_type || !user.vehicle_plate) orders = orders.filter((o) => o.type !== 'ride');
+      if (!user.vehicle_type || !user.vehicle_plate || !validGender(user.gender)) orders = orders.filter((o) => o.type !== 'ride');
+      orders = orders.filter((o) => {
+        const customer = one('SELECT gender FROM users WHERE id=?', o.customer.id);
+        if (!captainMatchesPreference({ type: o.type, ride_vehicle_type: o.vehicleType, preferredCaptainGender: o.preferredCaptainGender }, customer, user)) return false;
+        if (o.type !== 'ride') return true;
+        if (isProhibitedMotorcycleRide({ type: o.type, ride_vehicle_type: o.vehicleType }, customer, user)) return false;
+        const captainVehicle = normalizeCaptainVehicle(user.vehicle_type);
+        return !captainVehicle || captainVehicle === o.vehicleType;
+      });
       if (lat && lng) orders.sort((a, b) => (a.distanceFromCaptainKm ?? 9999) - (b.distanceFromCaptainKm ?? 9999));
       return sendJson(res, 200, { orders, points: pointState(user.id) });
     }
@@ -525,12 +590,32 @@ function createApp(options = {}) {
           if (existing.captain_id !== user.id || existing.order_id !== orderId) throw httpError(409, 'مفتاح منع التكرار مستخدم في عملية أخرى');
           return sendJson(res, 200, { offer: offerView(existing), points: pointState(user.id), duplicatePrevented: true });
         }
+        const preOrder = getOrder(orderId);
+        const preCustomer = one('SELECT * FROM users WHERE id=?', preOrder.customer_id);
+        if (isProhibitedMotorcycleRide(preOrder, preCustomer, user)) {
+          const suspension = recordSafetyViolation(user, preOrder, 'prohibited_motorcycle_offer_attempt');
+          const error = httpError(403, `${domain.WASLNY_SAFETY_REASON}. تم إيقاف استقبال الطلبات أسبوعًا حتى ${suspension.until}.`);
+          error.code = 'waslny_motorcycle_prohibited'; error.orderSuspension = suspension; throw error;
+        }
+        const suspension = orderSuspension(user);
+        if (suspension) throw httpError(403, `حسابك موقوف عن استقبال الطلبات حتى ${suspension.until}. ${suspension.reason || ''}`);
+        if (!captainMatchesPreference(preOrder, preCustomer, user)) {
+          const error = httpError(403, 'العميل اختار نوع كابتن مختلف لهذا الطلب');
+          error.code = 'captain_gender_preference_mismatch'; throw error;
+        }
         const result = tx(() => {
           const order = getOrder(orderId);
           if (!['published', 'offers_available', 'negotiating'].includes(order.status)) throw httpError(409, 'الطلب لم يعد متاحًا للعروض');
           if (order.customer_id === user.id) throw httpError(422, 'لا يمكنك تقديم عرض على طلبك');
           if (order.type === 'ride' && (!user.vehicle_type || !user.vehicle_plate)) {
-            throw httpError(403, 'أضف بيانات سيارتك ورقم اللوحة قبل قبول المشاوير');
+            throw httpError(403, 'أضف بيانات مركبتك ورقم اللوحة قبل قبول وصلني');
+          }
+          if (order.type === 'ride' && !validGender(user.gender)) throw httpError(422, 'أكمل النوع في حسابك قبل قبول وصلني');
+          if (order.type === 'ride') {
+            const captainVehicle = normalizeCaptainVehicle(user.vehicle_type);
+            if (captainVehicle && captainVehicle !== (order.ride_vehicle_type || 'taxi')) {
+              throw httpError(403, 'نوع مركبتك لا يطابق نوع المركبة المطلوب في وصلني');
+            }
           }
           const pending = one("SELECT * FROM offers WHERE order_id=? AND captain_id=? AND status='pending'", orderId, user.id);
           if (pending) throw httpError(409, 'لديك عرض قائم على هذا الطلب بالفعل');
@@ -565,6 +650,22 @@ function createApp(options = {}) {
 
       if (method === 'POST' && action === 'accept-offer') {
         requireRole(user, ['customer']);
+        const preOrder = getOrder(orderId);
+        const preOffer = one("SELECT * FROM offers WHERE id=? AND order_id=? AND status='pending'", body.offerId, orderId);
+        if (preOrder.customer_id === user.id && preOffer) {
+          const preCaptain = one('SELECT * FROM users WHERE id=?', preOffer.captain_id);
+          if (isProhibitedMotorcycleRide(preOrder, user, preCaptain)) {
+            run("UPDATE offers SET status='rejected', updated_at=? WHERE id=?", nowIso(), preOffer.id);
+            recordSafetyViolation(preCaptain, preOrder, 'prohibited_motorcycle_offer_selected');
+            throw httpError(403, domain.WASLNY_SAFETY_REASON);
+          }
+          if (orderSuspension(preCaptain)) throw httpError(403, 'هذا الكابتن موقوف مؤقتًا عن استقبال الطلبات');
+          if (!captainMatchesPreference(preOrder, user, preCaptain)) {
+            run("UPDATE offers SET status='rejected', updated_at=? WHERE id=?", nowIso(), preOffer.id);
+            const error = httpError(403, 'هذا العرض لا يطابق نوع الكابتن الذي اخترته');
+            error.code = 'captain_gender_preference_mismatch'; throw error;
+          }
+        }
         const updated = tx(() => {
           const order = getOrder(orderId);
           if (order.customer_id !== user.id) throw httpError(403, 'هذا ليس طلبك');
@@ -607,6 +708,14 @@ function createApp(options = {}) {
         if (!transitions[next]) throw httpError(422, 'مرحلة غير صحيحة');
         const order = getOrder(orderId);
         if (order.captain_id !== user.id) throw httpError(403, 'هذا الطلب ليس مسندًا إليك');
+        const rideCustomer = one('SELECT * FROM users WHERE id=?', order.customer_id);
+        if (isProhibitedMotorcycleRide(order, rideCustomer, user)) {
+          recordSafetyViolation(user, order, 'prohibited_motorcycle_transition_attempt');
+          run("UPDATE orders SET status='cancelled', cancelled_by=?, updated_at=? WHERE id=?", user.id, nowIso(), orderId);
+          run("UPDATE offers SET status='rejected', updated_at=? WHERE order_id=? AND status='pending'", nowIso(), orderId);
+          audit(user.id, 'order', orderId, 'cancelled_waslny_safety', {});
+          throw httpError(403, domain.WASLNY_SAFETY_REASON);
+        }
         if (next === 'purchased_or_received' && order.type !== 'ride') throw httpError(422, 'مرحلة غير صحيحة');
         if (!transitions[next].includes(order.status)) throw httpError(409, 'لا يمكن الانتقال لهذه المرحلة الآن');
         const updated = setOrderStatus(order, next, user.id);
@@ -655,6 +764,15 @@ function createApp(options = {}) {
 
       if (method === 'POST' && action === 'confirm-receipt') {
         requireRole(user, ['customer']);
+        const preOrder = getOrder(orderId);
+        if (preOrder.customer_id === user.id && preOrder.status !== 'completed') {
+          const preCaptain = one('SELECT * FROM users WHERE id=?', preOrder.captain_id);
+          if (isProhibitedMotorcycleRide(preOrder, user, preCaptain)) {
+            recordSafetyViolation(preCaptain, preOrder, 'prohibited_motorcycle_completion_attempt');
+            run("UPDATE orders SET status='disputed', updated_at=? WHERE id=?", nowIso(), orderId);
+            throw httpError(403, domain.WASLNY_SAFETY_REASON);
+          }
+        }
         const updated = tx(() => {
           const order = getOrder(orderId);
           if (order.customer_id !== user.id) throw httpError(403, 'هذا ليس طلبك');
@@ -768,11 +886,11 @@ function createApp(options = {}) {
 
     if (method === 'GET' && pathname === '/api/rankings/captains') {
       const captains = all("SELECT * FROM users WHERE role='captain' AND status='active'").map(publicUser)
-        .filter((c) => c.rankingEligible).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
+        .map(({ gender, needsGender, orderSuspension, ...c }) => c).filter((c) => c.rankingEligible).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
       return sendJson(res, 200, { captains, minimumCompletedOrders: domain.RANKING_MIN_COMPLETED });
     }
     if (method === 'GET' && pathname === '/api/rankings/customers') {
-      const customers = all("SELECT * FROM users WHERE role='customer' AND status='active'").map(publicUser)
+      const customers = all("SELECT * FROM users WHERE role='customer' AND status='active'").map(publicUser).map(({ gender, needsGender, orderSuspension, ...c }) => c)
         .filter((c) => c.stats.customerCompletedOrders > 0).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
       return sendJson(res, 200, { customers });
     }
@@ -809,13 +927,14 @@ function createApp(options = {}) {
           orders: all('SELECT * FROM orders ORDER BY created_at DESC LIMIT 200').map((o) => orderView(o, user)),
           complaints: all('SELECT * FROM complaints ORDER BY created_at DESC LIMIT 100'),
           fraudFlags: all('SELECT * FROM fraud_flags ORDER BY created_at DESC LIMIT 100'),
+          safetyViolations: all('SELECT * FROM safety_violations ORDER BY created_at DESC LIMIT 100'),
           pointPurchases: all('SELECT * FROM point_purchases ORDER BY created_at DESC LIMIT 100'),
           feeTiers: feeTiers(),
           audit: all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100'),
           ledger: all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 100'),
         });
       }
-      const adminUser = pathname.match(/^\/api\/admin\/users\/([^/]+)\/(verify|suspend|activate)$/);
+      const adminUser = pathname.match(/^\/api\/admin\/users\/([^/]+)\/(verify|suspend|activate|lift-order-suspension)$/);
       if (method === 'POST' && adminUser) {
         const [, userId, action] = adminUser;
         if (action === 'verify') {
@@ -824,6 +943,7 @@ function createApp(options = {}) {
         }
         if (action === 'suspend') run("UPDATE users SET status='suspended' WHERE id=? AND role<>'admin'", userId);
         if (action === 'activate') run("UPDATE users SET status='active' WHERE id=?", userId);
+        if (action === 'lift-order-suspension') run('UPDATE users SET order_suspended_until=NULL, suspension_reason=NULL WHERE id=?', userId);
         audit(user.id, 'user', userId, `admin_${action}`, {});
         return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', userId)) });
       }
@@ -907,7 +1027,7 @@ function createApp(options = {}) {
     } catch (error) {
       const status = error.status || 500;
       if (status >= 500) console.error(error);
-      return sendJson(res, status, { error: error.message || 'حدث خطأ غير متوقع', ...(error.code ? { code: error.code } : {}) });
+      return sendJson(res, status, { error: error.message || 'حدث خطأ غير متوقع', ...(error.code ? { code: error.code } : {}), ...(error.orderSuspension ? { orderSuspension: error.orderSuspension } : {}) });
     }
   });
   server.db = db;

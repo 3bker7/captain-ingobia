@@ -122,7 +122,7 @@ test('existing email is not auto-linked; signed-in owner can link Google safely'
       method: 'POST',
       body: {
         role: 'customer', name: 'عميل حالي', phone: '01098765432',
-        email: 'customer@example.com', password: 'password123',
+        email: 'customer@example.com', password: 'password123', gender: 'female',
       },
     });
     assert.equal(existing.status, 201, JSON.stringify(existing.data));

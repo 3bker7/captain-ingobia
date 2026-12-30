@@ -356,3 +356,11 @@ html[data-theme="dark"] .hero-action.primary,html[data-theme="dark"] .active-car
 .fare-chips .fare-other{border-style:dashed;color:var(--primary-dark)}
 .hero-action:active,.shortcut:active,.btn:active,.ghost:active,.trust-row button:active,.hero-action,.btn,.ghost,.shortcut{transition:transform .12s ease,background .16s ease}
 .hero-action:active,.shortcut:active,.btn:active,.ghost:active,.trust-row button:active{transform:scale(.985)}
+
+.gender-choice,.vehicle-choice{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0 14px}
+.gender-choice button,.vehicle-choice button{min-height:58px;border:1.5px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:10px}
+.gender-choice button.active,.vehicle-choice button.active{border-color:var(--primary);background:var(--primary-soft);color:var(--primary-dark)}
+.safety-note{border:1px solid var(--line);border-radius:14px;padding:10px 12px;background:var(--primary-soft)}
+
+.gender-choice.three{grid-template-columns:repeat(3,1fr)}
+.gender-choice button:disabled{opacity:.45}

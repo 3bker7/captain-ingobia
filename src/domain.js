@@ -5,6 +5,8 @@ const FREE_NEGOTIATIONS_PER_DAY = 3;
 const EXTRA_NEGOTIATION_PRICE = 5;
 const REFERRAL_EXEMPT_ORDERS = 15;
 const RANKING_MIN_COMPLETED = 50;
+const RIDE_VEHICLE_CAPACITY = { taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 };
+const WASLNY_SAFETY_REASON = 'ممنوع ركوب عميلة مع كابتن ذكر على موتسيكل في خدمة وصلني';
 
 const DEFAULT_FEE_TIERS = [
   { minFare: 30, maxFare: 49, fee: 0 },
@@ -35,6 +37,7 @@ function validateOrderInput(input = {}) {
   const errors = [];
   const type = input.type;
   if (!['purchase', 'pickup_delivery', 'ride'].includes(type)) errors.push('نوع الطلب غير صحيح');
+  if (input.preferredCaptainGender !== undefined && !['any','male','female'].includes(input.preferredCaptainGender)) errors.push('اختيار نوع الكابتن غير صحيح');
   const isRide = type === 'ride';
   if (!isRide && !String(input.placeName || '').trim()) errors.push('اسم المكان مطلوب');
   if (!String(input.pickupAddress || '').trim()) errors.push(isRide ? 'مكان الركوب مطلوب' : 'عنوان الاستلام مطلوب');
@@ -48,11 +51,15 @@ function validateOrderInput(input = {}) {
   }
   let passengerCount = null;
   let vehiclePreference = null;
+  let vehicleType = null;
   let stops = null;
   if (isRide) {
+    vehicleType = String(input.vehicleType || input.rideVehicleType || 'taxi').trim();
+    if (!Object.hasOwn(RIDE_VEHICLE_CAPACITY, vehicleType)) errors.push('نوع المركبة غير صحيح');
     passengerCount = Number(input.passengerCount ?? 1);
-    if (!Number.isInteger(passengerCount) || passengerCount < 1 || passengerCount > 8) {
-      errors.push('عدد الركاب من 1 إلى 8');
+    const capacity = RIDE_VEHICLE_CAPACITY[vehicleType] || 4;
+    if (!Number.isInteger(passengerCount) || passengerCount < 1 || passengerCount > capacity) {
+      errors.push(vehicleType === 'motorcycle' ? 'الموتسيكل لراكب واحد فقط' : `عدد الركاب من 1 إلى ${capacity}`);
     }
     vehiclePreference = String(input.vehiclePreference || 'standard').trim();
     if (!['standard', 'comfort', 'family'].includes(vehiclePreference)) {
@@ -67,7 +74,7 @@ function validateOrderInput(input = {}) {
       break;
     }
   }
-  return { ok: errors.length === 0, errors, purchaseEstimate, proposedFare, passengerCount, vehiclePreference, stops };
+  return { ok: errors.length === 0, errors, purchaseEstimate, proposedFare, passengerCount, vehiclePreference, vehicleType, stops, preferredCaptainGender: ['any','male','female'].includes(input.preferredCaptainGender) ? input.preferredCaptainGender : 'any' };
 }
 
 function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {
@@ -121,6 +128,8 @@ module.exports = {
   EXTRA_NEGOTIATION_PRICE,
   REFERRAL_EXEMPT_ORDERS,
   RANKING_MIN_COMPLETED,
+  RIDE_VEHICLE_CAPACITY,
+  WASLNY_SAFETY_REASON,
   DEFAULT_FEE_TIERS,
   ORDER_STATUSES,
   cairoDateKey,

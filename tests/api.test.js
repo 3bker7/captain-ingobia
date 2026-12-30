@@ -17,7 +17,7 @@ async function req(path, { method = 'GET', token, body } = {}) {
 }
 async function register(role, extra = {}) {
   const result = await req('/api/auth/register', { method: 'POST', body: {
-    role, name: role === 'customer' ? 'عميل اختبار' : 'كابتن اختبار', phone: nextPhone(), password: 'password123', ...extra,
+    role, name: role === 'customer' ? 'عميل اختبار' : 'كابتن اختبار', phone: nextPhone(), password: 'password123', gender: 'male', ...extra,
   }});
   assert.equal(result.status, 201, JSON.stringify(result.data));
   return result.data;

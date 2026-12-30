@@ -11,6 +11,9 @@ CREATE TABLE IF NOT EXISTS users (
   verification_status TEXT NOT NULL DEFAULT 'not_required',
   vehicle_type TEXT,
   vehicle_plate TEXT,
+  gender TEXT CHECK(gender IS NULL OR gender IN ('male','female')),
+  order_suspended_until TEXT,
+  suspension_reason TEXT,
   referral_code TEXT UNIQUE,
   referred_by TEXT REFERENCES users(id),
   fee_exempt_orders INTEGER NOT NULL DEFAULT 0,
@@ -45,7 +48,8 @@ CREATE TABLE IF NOT EXISTS orders (
   pickup_lat REAL, pickup_lng REAL, dropoff_lat REAL, dropoff_lng REAL,
   details TEXT NOT NULL, quantity TEXT, notes TEXT,
   purchase_estimate REAL NOT NULL, proposed_fare REAL NOT NULL, final_fare REAL,
-  passenger_count INTEGER, vehicle_preference TEXT, stops TEXT,
+  passenger_count INTEGER, vehicle_preference TEXT, ride_vehicle_type TEXT, stops TEXT,
+  preferred_captain_gender TEXT NOT NULL DEFAULT 'any' CHECK (preferred_captain_gender IN ('any','male','female')),
   actual_purchase_amount REAL, invoice_data TEXT, substitute_text TEXT,
   price_approval_status TEXT NOT NULL DEFAULT 'not_needed',
   status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,
@@ -63,6 +67,12 @@ CREATE TABLE IF NOT EXISTS offers (
   idempotency_key TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS safety_violations (
+  id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id), order_id TEXT REFERENCES orders(id),
+  type TEXT NOT NULL, reason TEXT NOT NULL, suspended_until TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS negotiation_usage (
   captain_id TEXT NOT NULL REFERENCES users(id),
   date_key TEXT NOT NULL,

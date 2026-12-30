@@ -19,7 +19,7 @@ async function req(path, { method = 'GET', token, body } = {}) {
 async function register(role, extra = {}) {
   const result = await req('/api/auth/register', { method: 'POST', body: {
     role, name: role === 'customer' ? 'راكب اختبار' : 'سائق اختبار',
-    phone: nextPhone(), password: 'password123', ...extra,
+    phone: nextPhone(), password: 'password123', gender: 'male', ...extra,
   }});
   assert.equal(result.status, 201, JSON.stringify(result.data));
   return result.data;
@@ -31,7 +31,7 @@ async function verify(captain) {
 async function makeRide(customer, extra = {}) {
   const result = await req('/api/orders', { method: 'POST', token: customer.token, body: {
     type: 'ride', pickupAddress: 'محطة الزقازيق', dropoffAddress: 'جامعة الزقازيق',
-    passengerCount: 2, vehiclePreference: 'comfort', stops: 'وقفة قصيرة',
+    passengerCount: 2, vehicleType: 'private_car', vehiclePreference: 'comfort', stops: 'وقفة قصيرة',
     purchaseEstimate: 999, proposedFare: 60, ...extra,
   }});
   assert.equal(result.status, 201, JSON.stringify(result.data));

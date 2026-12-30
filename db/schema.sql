@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS users (
   verification_status TEXT NOT NULL DEFAULT 'not_required',
   vehicle_type TEXT,
   vehicle_plate TEXT,
+  gender TEXT CHECK(gender IS NULL OR gender IN ('male','female')),
+  order_suspended_until TIMESTAMPTZ,
+  suspension_reason TEXT,
   referral_code TEXT UNIQUE,
   referred_by TEXT REFERENCES users(id),
   fee_exempt_orders INTEGER NOT NULL DEFAULT 0 CHECK (fee_exempt_orders >= 0),
@@ -56,8 +59,10 @@ CREATE TABLE IF NOT EXISTS orders (
   purchase_estimate NUMERIC(12,2) NOT NULL CHECK (purchase_estimate >= 0),
   proposed_fare NUMERIC(12,2) NOT NULL CHECK (proposed_fare >= 30),
   final_fare NUMERIC(12,2) CHECK (final_fare IS NULL OR final_fare >= 30),
-  passenger_count INTEGER CHECK (passenger_count IS NULL OR passenger_count BETWEEN 1 AND 8),
+  passenger_count INTEGER CHECK (passenger_count IS NULL OR passenger_count BETWEEN 1 AND 14),
   vehicle_preference TEXT,
+  ride_vehicle_type TEXT CHECK (ride_vehicle_type IS NULL OR ride_vehicle_type IN ('taxi','private_car','microbus','motorcycle')),
+  preferred_captain_gender TEXT NOT NULL DEFAULT 'any' CHECK (preferred_captain_gender IN ('any','male','female')),
   stops TEXT,
   actual_purchase_amount NUMERIC(12,2),
   invoice_object_key TEXT,
@@ -90,6 +95,12 @@ CREATE TABLE IF NOT EXISTS offers (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_offer_per_captain_order
   ON offers(order_id, captain_id) WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS safety_violations (
+  id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id), order_id TEXT REFERENCES orders(id),
+  type TEXT NOT NULL, reason TEXT NOT NULL, suspended_until TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 CREATE TABLE IF NOT EXISTS negotiation_usage (
   captain_id TEXT NOT NULL REFERENCES users(id),

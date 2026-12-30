@@ -118,7 +118,7 @@ test('full fake-D1 flow: register, verify, direct accept, stages, completion and
   const customer = await req('/api/auth/register', {
     method: 'POST',
     body: {
-      role: 'customer', name: 'عميل Worker', phone: '01111111111', password: 'password123',
+      role: 'customer', name: 'عميل Worker', phone: '01111111111', password: 'password123', gender: 'male',
     },
   });
   assert.equal(customer.status, 201, JSON.stringify(customer.data));
@@ -126,7 +126,7 @@ test('full fake-D1 flow: register, verify, direct accept, stages, completion and
   const captain = await req('/api/auth/register', {
     method: 'POST',
     body: {
-      role: 'captain', name: 'كابتن Worker', phone: '01222222222',
+      role: 'captain', name: 'كابتن Worker', phone: '01222222222', gender: 'male',
       password: 'password123', vehicleType: 'موتوسيكل',
     },
   });
@@ -244,13 +244,13 @@ test('worker ride: purchase estimate ignored, vehicle gate, lifecycle and fee', 
   });
   const customer = await req('/api/auth/register', {
     method: 'POST',
-    body: { role: 'customer', name: 'راكب Worker', phone: '01333333333', password: 'password123' },
+    body: { role: 'customer', name: 'راكب Worker', phone: '01333333333', password: 'password123', gender: 'male' },
   });
   assert.equal(customer.status, 201, JSON.stringify(customer.data));
   const driver = await req('/api/auth/register', {
     method: 'POST',
     body: {
-      role: 'captain', name: 'سائق Worker', phone: '01444444444', password: 'password123',
+      role: 'captain', name: 'سائق Worker', phone: '01444444444', password: 'password123', gender: 'male',
       vehicleType: 'عربية', vehiclePlate: 'أ ب ج 123',
     },
   });
@@ -260,7 +260,7 @@ test('worker ride: purchase estimate ignored, vehicle gate, lifecycle and fee', 
   });
   const noVehicle = await req('/api/auth/register', {
     method: 'POST',
-    body: { role: 'captain', name: 'بدون سيارة', phone: '01555555555', password: 'password123' },
+    body: { role: 'captain', name: 'بدون سيارة', phone: '01555555555', password: 'password123', gender: 'male' },
   });
   await req(`/api/admin/users/${noVehicle.data.user.id}/verify`, {
     method: 'POST', token: admin.data.token, body: {},
@@ -269,7 +269,7 @@ test('worker ride: purchase estimate ignored, vehicle gate, lifecycle and fee', 
     method: 'POST', token: customer.data.token,
     body: {
       type: 'ride', pickupAddress: 'الزقازيق', dropoffAddress: 'القاهرة',
-      passengerCount: 2, vehiclePreference: 'standard', purchaseEstimate: 999, proposedFare: 60,
+      passengerCount: 2, vehicleType: 'private_car', vehiclePreference: 'standard', purchaseEstimate: 999, proposedFare: 60,
     },
   });
   assert.equal(created.status, 201, JSON.stringify(created.data));

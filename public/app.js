@@ -10,14 +10,14 @@ const emptyDraft = () => ({
   type: 'purchase', placeName: '', pickupAddress: '', pickupLat: '', pickupLng: '',
   dropoffAddress: savedLocation?.label || '', dropoffLat: savedLocation?.lat || '', dropoffLng: savedLocation?.lng || '',
   details: '', quantity: '', notes: '', purchaseEstimate: '', proposedFare: '50', promisedMinutes: '',
-  passengerCount: '1', vehiclePreference: 'standard', stops: '',
+  passengerCount: '1', vehiclePreference: 'standard', vehicleType: 'taxi', preferredCaptainGender: 'any', stops: '',
 });
 const state = {
   token: localStorage.getItem('ingobia_token') || '',
   apiBase: localStorage.getItem('ingobia_api_base') || window.CAPTAIN_INGOBIA_API_BASE || '',
   user: null, points: null, notifications: [], config: null,
   view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || 'home',
-  authMode: 'login', registerRole: 'customer', googleReferralCode: '',
+  authMode: 'login', registerRole: 'customer', registerGender: '', googleReferralCode: '',
   myOrders: [], openOrders: [], rankings: [], admin: null, places: [],
   createStep: 1, draft: { ...emptyDraft(), ...(savedDraft || {}) },
   pendingCreate: false, locationEdit: false, location: savedLocation,
@@ -150,7 +150,7 @@ async function finishGoogleSignIn(idToken, options = {}) {
   const referralCode = options.referralCode ?? document.getElementById('google-referral')?.value?.trim() ?? '';
   const result = await api('/api/auth/google', {
     method: 'POST',
-    body: { idToken, role, referralCode: role === 'captain' ? referralCode : '' },
+    body: { idToken, role, gender: options.gender || state.registerGender || '', referralCode: role === 'captain' ? referralCode : '' },
   });
   state.token = result.token; state.user = result.user; state.points = result.points;
   localStorage.setItem('ingobia_token', state.token);
@@ -174,7 +174,7 @@ async function consumeGoogleRedirect() {
     const idToken = await window.ingobiaGoogleRedirectToken();
     if (!idToken) { sessionStorage.removeItem('ingobia_google_pending'); return; }
     state.pendingCreate = Boolean(pending.pendingCreate);
-    state.registerRole = pending.role || 'customer';
+    state.registerRole = pending.role || 'customer'; state.registerGender = pending.gender || '';
     await finishGoogleSignIn(idToken, pending);
   } catch (error) {
     sessionStorage.removeItem('ingobia_google_pending');
@@ -284,11 +284,11 @@ function statusLabel(order) {
     captain_selected: 'اتختار الكابتن', en_route_pickup: 'الكابتن في الطريق إليك',
     arrived_pickup: 'الكابتن وصل', purchased_or_received: 'ركبت مع الكابتن',
     en_route_customer: 'في الطريق للوجهة', delivered: 'وصلت — أكّد الوصول',
-    completed: 'خلص المشوار', cancelled: 'اتلغى', disputed: 'في نزاع',
+    completed: 'خلص وصلني', cancelled: 'اتلغى', disputed: 'في نزاع',
   }[order.status] || order.status;
 }
 function orderTypeLabel(order) {
-  return order.type === 'ride' ? 'اطلب مشوار' : order.type === 'purchase' ? 'اشتريلي' : 'وصّل حاجة';
+  return order.type === 'ride' ? 'وصلني' : order.type === 'purchase' ? 'اشتريلي' : 'وصّل حاجة';
 }
 function activeOrderCard(order) {
   const offers = pendingOffers(order);
@@ -324,7 +324,7 @@ function homeCustomer() {
       <button class="btn small-btn">اطلب</button>
     </form>
     <section class="hero-actions three" aria-label="خدمات انجوبيا">
-      <button class="hero-action" data-action="start-ride">${icon('car')}<b>مشوار</b><small>تنقّل بالعربية</small></button>
+      <button class="hero-action" data-action="start-ride">${icon('car')}<b>وصلني</b><small>تاكسي وعربية وميكروباص وموتسيكل</small></button>
       <button class="hero-action" data-action="start-purchase">${icon('bag')}<b>اشتريلي</b><small>كابتن يشتري لك</small></button>
       <button class="hero-action" data-action="start-delivery">${icon('box')}<b>استلام وتوصيل</b><small>شحنة من مكان لمكان</small></button>
       ${completed.length ? `<button class="hero-action" data-action="reorder" data-order="${completed[0].id}">${icon('repeat')}<b>اطلب تاني</b><small>${esc(completed[0].details || 'طلبك السابق')}</small></button>`
@@ -351,6 +351,7 @@ function captainHome() {
       <div><small>أهلًا</small><h1>${esc(state.user.name)}</h1></div>
       <span class="badge ${state.user.verificationStatus === 'verified' ? '' : 'warn'}">${state.user.verificationStatus === 'verified' ? 'موثّق' : 'قيد المراجعة'}</span>
     </section>
+    ${state.user.orderSuspension ? `<article class="notice-card"><b>موقوف عن استقبال الطلبات</b><p>${esc(state.user.orderSuspension.reason || '')} حتى ${esc(new Date(state.user.orderSuspension.until).toLocaleString('ar-EG'))}.</p></article>` : ''}
     ${state.user.verificationStatus !== 'verified' ? `<article class="notice-card"><b>كمّل التحقق</b><p>سنراجع بياناتك، ثم تظهر لك الطلبات المتاحة.</p><button class="btn wide" data-view="profile">بيانات التحقق</button></article>` : ''}
     ${assigned.length ? `<section>${sectionHead('شغلك دلوقتي')}${assigned.map(activeOrderCard).join('')}</section>` : ''}
     <section class="stat-grid">
@@ -397,6 +398,13 @@ function roleChoice() {
       <button type="button" data-register-role="captain" class="${state.registerRole === 'captain' ? 'active' : ''}" aria-pressed="${state.registerRole === 'captain'}">${icon('box')}<b>كابتن</b><small>أنفذ وأكسب</small></button>
     </div>`;
 }
+function genderChoice(name = '') {
+  return `<span class="field-label">النوع</span>
+    <div class="gender-choice" role="group" aria-label="النوع">
+      <button type="button" data-register-gender="female" class="${state.registerGender === 'female' ? 'active' : ''}" aria-pressed="${state.registerGender === 'female'}"><b>أنثى</b></button>
+      <button type="button" data-register-gender="male" class="${state.registerGender === 'male' ? 'active' : ''}" aria-pressed="${state.registerGender === 'male'}"><b>ذكر</b></button>
+    </div>${name ? `<input type="hidden" name="${name}" value="${esc(state.registerGender)}">` : ''}`;
+}
 function googleButton(label = 'المتابعة باستخدام Google') {
   return `<button type="button" class="google-btn" data-action="google-sign-in">
     <span class="google-g" aria-hidden="true">G</span><span>${label}</span></button>`;
@@ -411,6 +419,7 @@ function authView() {
       <p>${state.pendingCreate ? 'سجّل دخولك عشان تبعت طلبك.' : 'اختر حسابك وابدأ.'}</p></div>
     <div class="form-card google-card">
       ${roleChoice()}
+      ${genderChoice()}
       ${state.registerRole === 'captain' ? `<label for="google-referral">كود دعوة <small>(اختياري)</small></label>
         <input id="google-referral" value="${esc(state.googleReferralCode)}" placeholder="ING-XXXXXXXX" autocomplete="off">` : ''}
       ${googleButton()}
@@ -427,12 +436,13 @@ function authView() {
       <button class="btn wide">دخول</button></form>`
     : `<form id="register-form" class="form-card">
       <input type="hidden" name="role" value="${state.registerRole}">
+      ${genderChoice('gender')}
       <label for="reg-name">الاسم</label><input id="reg-name" name="name" required autocomplete="name">
       <label for="reg-phone">رقم الهاتف</label><input id="reg-phone" name="phone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">
       <label for="reg-email">البريد <small>(اختياري)</small></label><input id="reg-email" name="email" type="email" autocomplete="email">
       <label for="reg-password">كلمة المرور</label><input id="reg-password" name="password" type="password" required minlength="8" autocomplete="new-password">
       ${state.registerRole === 'captain' ? `
-        <label for="reg-vehicle">وسيلة النقل</label><input id="reg-vehicle" name="vehicleType" placeholder="موتوسيكل / عربية / عجلة">
+        <label for="reg-vehicle">وسيلة النقل</label><select id="reg-vehicle" name="vehicleType"><option value="taxi">تاكسي</option><option value="private_car">عربية ملاكي</option><option value="microbus">ميكروباص</option><option value="motorcycle">موتسيكل</option></select>
         <label for="reg-plate">رقم اللوحة <small>(لو موجود)</small></label><input id="reg-plate" name="vehiclePlate">
         <label for="reg-referral">كود دعوة <small>(اختياري)</small></label><input id="reg-referral" name="referralCode" placeholder="ING-XXXXXXXX">` : ''}
       <button class="btn wide">اعمل الحساب</button></form>`}
@@ -440,10 +450,10 @@ function authView() {
 }
 
 function reviewSummary(d) {
-  const typeLabel = { purchase: 'شراء', pickup_delivery: 'استلام وتوصيل', ride: 'مشوار' }[d.type] || 'شراء';
+  const typeLabel = { purchase: 'شراء', pickup_delivery: 'استلام وتوصيل', ride: 'وصلني' }[d.type] || 'شراء';
   const rows = [['الخدمة', typeLabel]];
   if (d.type === 'ride') {
-    rows.push(['من', d.pickupAddress || '—'], ['إلى', d.dropoffAddress || '—'], ['عدد الركاب', d.passengerCount || '1']);
+    rows.push(['من', d.pickupAddress || '—'], ['إلى', d.dropoffAddress || '—'], ['المركبة', ({ taxi: 'تاكسي', private_car: 'عربية ملاكي', microbus: 'ميكروباص', motorcycle: 'موتسيكل' })[d.vehicleType || 'taxi']], ['عدد الركاب', d.passengerCount || '1']);
     if (d.stops) rows.push(['محطة في الطريق', d.stops]);
     if (d.notes) rows.push(['ملاحظات', d.notes]);
   } else {
@@ -454,7 +464,18 @@ function reviewSummary(d) {
     rows.push(['عنوان الاستلام', d.pickupAddress || '—']);
     rows.push(['عنوان التوصيل', d.dropoffAddress || '—']);
   }
+  rows.push(['الكابتن المفضل', ({ any: 'أي كابتن', male: 'راجل', female: 'ست' })[d.preferredCaptainGender || 'any']]);
   return `<dl class="review-list">${rows.map(([key, value]) => `<div><dt>${key}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
+}
+function captainPreferenceChoice(d) {
+  const motoSafety = d.type === 'ride' && (d.vehicleType || 'taxi') === 'motorcycle' && state.user?.gender === 'female';
+  const current = motoSafety ? 'female' : (d.preferredCaptainGender || 'any');
+  return `<span class="field-label">تحب الكابتن يكون؟</span>
+    <div class="gender-choice three" role="group" aria-label="نوع الكابتن المفضل">
+      ${[['any','أي كابتن'],['male','راجل'],['female','ست']].map(([value,label]) => `<button type="button" data-captain-preference="${value}" class="${current === value ? 'active' : ''}" aria-pressed="${current === value}" ${motoSafety && value !== 'female' ? 'disabled' : ''}><b>${label}</b></button>`).join('')}
+    </div>
+    <input type="hidden" name="preferredCaptainGender" value="${esc(current)}">
+    ${motoSafety ? '<p class="one-line safety-note">للسلامة: ركوب عميلة على موتسيكل يكون مع كابتن ست فقط، حتى لو اخترت غير ذلك.</p>' : ''}`;
 }
 function createOrderView() {
   if (state.user && state.user.role !== 'customer') {
@@ -465,25 +486,27 @@ function createOrderView() {
   const isRide = d.type === 'ride';
   const purchase = isRide ? 0 : Number(d.purchaseEstimate || 0);
   const fare = Number(d.proposedFare || 0);
-  const titles = isRide ? ['منين؟ لفين؟', 'الأجرة', 'تأكيد المشوار'] : ['عايز إيه؟', 'منين وفين؟', 'راجع المبلغ'];
+  const titles = isRide ? ['منين؟ لفين؟', 'الأجرة', 'تأكيد وصلني'] : ['عايز إيه؟', 'منين وفين؟', 'راجع المبلغ'];
   const fareField = `
-        <label for="proposed-fare">${isRide ? 'أجرة المشوار اللي تقترحها' : 'أجرة الكابتن'} <small>(ج.م)</small></label>
+        <label for="proposed-fare">${isRide ? 'أجرة وصلني اللي تقترحها' : 'أجرة الكابتن'} <small>(ج.م)</small></label>
         <input id="proposed-fare" name="proposedFare" type="number" min="30" step="0.01" required value="${esc(d.proposedFare)}" inputmode="decimal">
         <div class="fare-chips">${[30, 40, 50, 70, 100].map((value) => `<button type="button" data-fare-value="${value}" class="${fare === value ? 'active' : ''}">${value} ج</button>`).join('')}<button type="button" class="fare-other" data-fare-other>أكتر من 105</button></div>
         <p class="one-line">الشرائح اختيار سريع، ويمكنك كتابة أي مبلغ أكبر في الخانة.</p>
         <p class="one-line" id="fare-hint">${fare < 30 ? 'أقل أجرة 30 ج.' : isRide ? 'الكابتن يقبل أجرتك أو يفاوض، وأنت تختار.' : 'تمن الحاجة لوحده، وأجرة الكابتن لوحدها.'}</p>`;
-  const phoneField = state.user?.needsPhone ? `<label for="customer-phone">رقم هاتفك</label>
-          <input id="customer-phone" name="customerPhone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">` : '';
+  const phoneField = `${state.user?.needsPhone ? `<label for="customer-phone">رقم هاتفك</label>
+          <input id="customer-phone" name="customerPhone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">` : ''}
+        ${isRide && state.user?.needsGender ? `<label for="customer-gender">النوع</label>
+          <select id="customer-gender" name="customerGender" required><option value="">اختر النوع</option><option value="female">أنثى</option><option value="male">ذكر</option></select>` : ''}`;
   return `<section class="create-wrap">
     <div class="create-head"><button class="icon-btn" data-action="create-back" aria-label="رجوع">${icon('chevronBack')}</button>
-      <div><small>${isRide ? 'مشوار جديد' : 'طلب جديد'} · ${step} من 3</small><h1>${titles[step - 1]}</h1></div></div>
+      <div><small>${isRide ? 'وصلني جديد' : 'طلب جديد'} · ${step} من 3</small><h1>${titles[step - 1]}</h1></div></div>
     <div class="step-progress" aria-label="خطوة ${step} من 3">${[1, 2, 3].map((n) => `<span class="${n <= step ? 'done' : ''}"></span>`).join('')}</div>
     <form id="order-form" novalidate>
       <section class="form-card step-panel ${step === 1 ? '' : 'hidden'}" data-step="1">
         <div class="type-choice three">
           <button type="button" data-order-type="purchase" class="${d.type === 'purchase' ? 'active' : ''}">${icon('bag')}<b>اشتريلي</b></button>
           <button type="button" data-order-type="pickup_delivery" class="${d.type === 'pickup_delivery' ? 'active' : ''}">${icon('box')}<b>وصّل حاجة</b></button>
-          <button type="button" data-order-type="ride" class="${isRide ? 'active' : ''}">${icon('car')}<b>اطلب مشوار</b></button>
+          <button type="button" data-order-type="ride" class="${isRide ? 'active' : ''}">${icon('car')}<b>وصلني</b></button>
         </div>
         <input type="hidden" name="type" value="${esc(d.type)}">
         ${isRide ? `
@@ -496,10 +519,16 @@ function createOrderView() {
         <input id="dropoff-address" name="dropoffAddress" required value="${esc(d.dropoffAddress)}" placeholder="الوجهة" autocomplete="street-address">
         <input type="hidden" name="dropoffLat" id="dropoff-lat" value="${esc(d.dropoffLat)}">
         <input type="hidden" name="dropoffLng" id="dropoff-lng" value="${esc(d.dropoffLng)}">
+        <span class="field-label">هتركب إيه؟</span>
+        <div class="vehicle-choice" role="group" aria-label="نوع المركبة">
+          ${[['taxi','تاكسي','حتى 4 ركاب'],['private_car','عربية ملاكي','حتى 4 ركاب'],['microbus','ميكروباص','حتى 14 راكبًا'],['motorcycle','موتسيكل','راكب واحد']].map(([value,label,sub]) => `<button type="button" data-vehicle-type="${value}" class="${(d.vehicleType || 'taxi') === value ? 'active' : ''}" aria-pressed="${(d.vehicleType || 'taxi') === value}"><b>${label}</b><small>${sub}</small></button>`).join('')}
+        </div>
+        <input type="hidden" name="vehicleType" value="${esc(d.vehicleType || 'taxi')}">
+        ${(d.vehicleType || 'taxi') === 'motorcycle' ? '<p class="one-line safety-note">للسلامة: ركوب عميلة على موتسيكل يكون مع كابتن أنثى فقط.</p>' : ''}
         <div class="two-cols">
           <div><label for="passenger-count">عدد الركاب</label>
-            <input id="passenger-count" name="passengerCount" type="number" min="1" max="8" step="1" required value="${esc(d.passengerCount || 1)}" inputmode="numeric"></div>
-          <div><label for="vehicle-preference">السيارة</label>
+            <input id="passenger-count" name="passengerCount" type="number" min="1" max="${({ taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 })[d.vehicleType || 'taxi']}" step="1" required value="${esc(d.passengerCount || 1)}" inputmode="numeric"></div>
+          <div><label for="vehicle-preference">مستوى المركبة</label>
             <select id="vehicle-preference" name="vehiclePreference">
               <option value="standard" ${d.vehiclePreference === 'standard' ? 'selected' : ''}>عادية</option>
               <option value="comfort" ${d.vehiclePreference === 'comfort' ? 'selected' : ''}>مريحة</option>
@@ -543,10 +572,11 @@ function createOrderView() {
       <section class="form-card step-panel ${step === 3 ? '' : 'hidden'}" data-step="3">
         ${isRide ? `
         ${reviewSummary(d)}
-        <p class="one-line">${{ standard: 'سيارة عادية', comfort: 'سيارة مريحة', family: 'سيارة عائلية' }[d.vehiclePreference] || 'سيارة عادية'}</p>
-        <div class="total-box"><span>أجرة المشوار المقترحة</span><b id="order-total">${egp(fare)}</b></div>
+        <p class="one-line">${({ taxi: 'تاكسي', private_car: 'عربية ملاكي', microbus: 'ميكروباص', motorcycle: 'موتسيكل' })[d.vehicleType || 'taxi']} · ${{ standard: 'عادية', comfort: 'مريحة', family: 'عائلية' }[d.vehiclePreference] || 'عادية'}</p>
+        <div class="total-box"><span>أجرة وصلني المقترحة</span><b id="order-total">${egp(fare)}</b></div>
         <div class="assure">${icon('shield')}<span>الأجرة التي تحددها هي التي تدفعها. لا رسوم إضافية على العميل.</span></div>
         <p class="one-line">راجع رقم لوحة السيارة واسم الكابتن قبل الركوب.</p>
+        ${captainPreferenceChoice(d)}
         ${phoneField}`
         : `
         ${reviewSummary(d)}
@@ -556,6 +586,7 @@ function createOrderView() {
         <div class="total-box"><span>الإجمالي التقديري</span><b id="order-total">${egp(purchase + fare)}</b></div>
         <p class="one-line" id="total-note">${purchase > 0 ? 'المشتريات + أجرة الكابتن.' : 'أجرة الكابتن فقط حتى تُدخل قيمة المشتريات.'}</p>
         <div class="assure">${icon('shield')}<span>الأجرة التي تحددها هي التي تدفعها. الرسوم على الكابتن فقط، وتُحسب بعد اكتمال الطلب.</span></div>
+        ${captainPreferenceChoice(d)}
         ${phoneField}
         <details class="more-details"><summary>وقت الوصول المتوقع (اختياري)</summary>
           <label for="promised-minutes">بالدقائق <small>(اختياري)</small></label>
@@ -708,7 +739,7 @@ function orderCard(order, context = 'mine') {
   const waiting = isCustomer && ['published', 'offers_available', 'negotiating'].includes(order.status);
   const calc = netForFare(Number(order.proposedFare));
   return `<article class="order-card">
-    <div class="order-head"><div><span class="order-type">${orderTypeLabel(order)}</span>
+    <div class="order-head"><div><span class="order-type">${orderTypeLabel(order)}${order.preferredCaptainGender && order.preferredCaptainGender !== 'any' ? ` · كابتن ${order.preferredCaptainGender === 'female' ? 'ست' : 'راجل'}` : ''}</span>
       <h3>${esc(order.details)}</h3><small>${elapsed(order.createdAt)}</small></div>
       <span class="badge ${['cancelled', 'disputed'].includes(order.status) ? 'bad' : order.status === 'awaiting_price_approval' ? 'warn' : ''}">${statusLabel(order)}</span></div>
     <div class="route">
@@ -717,8 +748,8 @@ function orderCard(order, context = 'mine') {
     </div>
     ${order.quantity || order.notes ? `<p class="order-note">${order.quantity ? `الكمية: ${esc(order.quantity)}` : ''}${order.quantity && order.notes ? ' · ' : ''}${order.notes ? esc(order.notes) : ''}</p>` : ''}
     ${order.type === 'ride' ? `<div class="money-split">
-      <div><small>أجرة المشوار</small><b>${egp(order.finalFare || order.proposedFare)}</b><small>${order.finalFare ? 'نهائية' : 'مقترحة'}</small></div>
-      <div><small>الركاب</small><b>${order.passengerCount || 1}</b><small>${{ standard: 'عادية', comfort: 'مريحة', family: 'عائلية' }[order.vehiclePreference] || 'عادية'}</small></div>
+      <div><small>أجرة وصلني</small><b>${egp(order.finalFare || order.proposedFare)}</b><small>${order.finalFare ? 'نهائية' : 'مقترحة'}</small></div>
+      <div><small>الركاب</small><b>${order.passengerCount || 1}</b><small>${({ taxi: 'تاكسي', private_car: 'ملاكي', microbus: 'ميكروباص', motorcycle: 'موتسيكل' })[order.vehicleType || 'taxi']}</small></div>
       <div class="total"><small>الإجمالي</small><b>${egp(order.finalFare || order.proposedFare)}</b><small>أجرة فقط</small></div>
     </div>` : `<div class="money-split">
       <div><small>الحاجة</small><b>${egp(order.actualPurchaseAmount ?? order.purchaseEstimate)}</b>${order.actualPurchaseAmount !== null && order.actualPurchaseAmount !== undefined ? '<small>فعلي</small>' : '<small>متوقع</small>'}</div>
@@ -814,10 +845,12 @@ function profileView() {
   return `<section class="profile-head"><span class="avatar large">${esc(state.user.name.trim().charAt(0))}</span>
       <div><h1>${esc(state.user.name)}</h1><p>${roleLabel}${state.user.phone ? ` · ${esc(state.user.phone)}` : state.user.email ? ` · ${esc(state.user.email)}` : ''}</p>
       <small>${state.user.stats?.ratingsCount ? `${state.user.stats.averageRating} ★ · ${state.user.stats.ratingsCount} تقييم` : 'لسه مفيش تقييمات'}</small></div></section>
-    ${state.user.needsPhone ? `<section class="form-card"><h2>رقم هاتفك</h2>
-      <form id="phone-form" class="inline-form"><div><label for="profile-phone">رقم الهاتف</label>
-      <input id="profile-phone" name="phone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx"></div>
-      <button class="btn">حفظ</button></form></section>` : ''}
+    ${(state.user.needsPhone || state.user.needsGender) ? `<section class="form-card"><h2>أكمل حسابك</h2>
+      <form id="phone-form">
+      ${state.user.needsPhone ? '<label for="profile-phone">رقم الهاتف</label><input id="profile-phone" name="phone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">' : ''}
+      ${state.user.needsGender ? '<label for="profile-gender">النوع</label><select id="profile-gender" name="gender" required><option value="">اختر النوع</option><option value="female">أنثى</option><option value="male">ذكر</option></select>' : ''}
+      <button class="btn wide">حفظ</button></form></section>` : ''}
+    ${state.user.orderSuspension ? `<section class="notice-card"><b>موقوف عن استقبال الطلبات</b><p>${esc(state.user.orderSuspension.reason || '')} حتى ${esc(new Date(state.user.orderSuspension.until).toLocaleString('ar-EG'))}.</p></section>` : ''}
     ${state.user.authProvider !== 'google' ? `<section class="form-card"><h2>تسجيل أسرع</h2>${googleButton('ربط حساب Google')}</section>` : ''}
     <section class="menu-card">
       ${menuRow('orders', 'orders', state.user.role === 'captain' ? 'طلباتي' : 'طلباتي', 'الشغالة واللي خلصت')}
@@ -832,7 +865,10 @@ function profileView() {
       <p class="one-line">الحالة: <b>${state.user.verificationStatus === 'verified' ? 'موثّق' : 'قيد المراجعة'}</b></p>
       <form id="verification-form">
         ${state.user.needsPhone ? '<label for="captain-phone">رقم الهاتف</label><input id="captain-phone" name="phone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">' : ''}
-        <label for="vehicle-type">وسيلة النقل</label><input id="vehicle-type" name="vehicleType" value="${esc(state.user.vehicleType || '')}">
+        ${state.user.needsGender ? '<label for="captain-gender">النوع</label><select id="captain-gender" name="gender" required><option value="">اختر النوع</option><option value="female">أنثى</option><option value="male">ذكر</option></select>' : ''}
+        <label for="vehicle-type">وسيلة النقل</label><select id="vehicle-type" name="vehicleType">
+          ${[['taxi','تاكسي'],['private_car','عربية ملاكي'],['microbus','ميكروباص'],['motorcycle','موتسيكل']].map(([value,label]) => `<option value="${value}" ${state.user.vehicleType === value ? 'selected' : ''}>${label}</option>`).join('')}
+        </select>
         <label for="vehicle-plate">رقم اللوحة</label><input id="vehicle-plate" name="vehiclePlate" value="${esc(state.user.vehiclePlate || '')}">
         <label for="document-reference">رقم مستند التحقق</label><input id="document-reference" name="documentReference" placeholder="رقم المستند">
         <button class="btn light wide">ابعت للإدارة</button></form>
@@ -852,9 +888,10 @@ function adminView() {
         .map(([label, value]) => `<div class="stat-card"><b>${value}</b><small>${label}</small></div>`).join('')}
     </section>
     <section class="form-card"><h2>المستخدمين</h2><div class="table-scroll"><table>
-      <thead><tr><th>الاسم</th><th>الدور</th><th>الهاتف</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>
-      ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.role)}</td><td>${esc(u.phone)}</td><td>${esc(u.status)} / ${esc(u.verificationStatus)}</td><td>
+      <thead><tr><th>الاسم</th><th>الدور</th><th>النوع</th><th>الهاتف</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>
+      ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.role)}</td><td>${u.gender === 'female' ? 'أنثى' : u.gender === 'male' ? 'ذكر' : 'غير مسجل'}</td><td>${esc(u.phone)}</td><td>${esc(u.status)} / ${esc(u.verificationStatus)}${u.orderSuspension ? `<small>إيقاف طلبات حتى ${esc(u.orderSuspension.until)} — ${esc(u.orderSuspension.reason || '')}</small>` : ''}</td><td>
         ${u.role === 'captain' && u.verificationStatus !== 'verified' ? `<button class="btn light small-btn" data-action="admin-verify" data-user="${u.id}">اعتمد</button>` : ''}
+        ${u.orderSuspension ? `<button class="btn light small-btn" data-action="admin-lift-order-suspension" data-user="${u.id}">رفع إيقاف الطلبات</button>` : ''}
         ${u.role !== 'admin' ? `<button class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${u.id}">${u.status === 'active' ? 'إيقاف' : 'تفعيل'}</button>` : ''}
       </td></tr>`).join('')}</tbody></table></div></section>
     <section class="form-card"><h2>رسوم المنصة</h2>
@@ -874,6 +911,9 @@ function adminView() {
         <option value="reviewing">مراجعة</option><option value="proven">مثبتة</option><option value="rejected">مرفوضة</option><option value="resolved">اتحلت</option></select>
         <button class="btn light small-btn">حفظ</button></form></div>`).join('') || '<p class="one-line">مفيش شكاوى.</p>'}
       ${d.fraudFlags.map((f) => `<div class="notice-card compact"><b>تنبيه احتيال</b><p>${esc(f.reason)} · ${esc(f.severity)}</p></div>`).join('')}
+    </section>
+    <section class="form-card"><h2>مخالفات سلامة وصلني</h2>
+      ${(d.safetyViolations || []).map((v) => `<div class="notice-card compact"><b>${esc(v.reason)}</b><p>الكابتن ${esc(v.captain_id)} · إيقاف حتى ${esc(v.suspended_until)}</p></div>`).join('') || '<p class="one-line">مفيش مخالفات سلامة.</p>'}
     </section>
     <section class="form-card"><h2>سجل المال</h2><div class="table-scroll"><table>
       <thead><tr><th>النوع</th><th>المبلغ</th><th>المرجع</th></tr></thead><tbody>
@@ -920,6 +960,8 @@ function privacyView() {
       <li>التحقق من الكباتن، ومنع الاحتيال وإساءة الاستخدام، ومراجعة الشكاوى والنزاعات.</li>
       <li>إرسال إشعارات مرتبطة بالحساب والطلب، وتحسين جودة الخدمة وأمانها.</li>
     </ul>
+    <h2>بيانات النوع وسلامة وصلني</h2>
+    <p>تجمع انجوبيا النوع المسجل للعميل والكابتن لتشغيل قاعدة سلامة وصلني فقط: يُحظر ركوب عميلة مع كابتن ذكر على موتسيكل، ولا يظهر طلب الموتسيكل لهذا الكابتن ولا يقبل النظام قبوله أو تفاوضه عليه. لا تُستخدم هذه القاعدة في طلبات شراء أو استلام وتوصيل الأشياء المادية. إذا اكتشف النظام محاولة مخالفة، يُوقف الكابتن عن استقبال جميع الطلبات لمدة أسبوع كامل، وتُحفظ المخالفة وسبب الإيقاف ومدته لسجلات السلامة والإدارة.</p>
     <h2>المشاركة بين العميل والكابتن</h2>
     <p>يرى الكابتن تفاصيل الطلب اللازمة لتقييمه وتنفيذه. وبعد ارتباط العميل والكابتن بطلب، يرى كل منهما الاسم ورقم الهاتف اللازمين للتواصل بشأن الطلب. لا تُعرض بيانات التحقق الخاصة بالكابتن للعميل.</p>
     <h2>مقدمو الخدمات</h2>
@@ -945,7 +987,7 @@ function customerTermsView() {
     <ul>
       <li>يحدد العميل الغرض والكمية والملاحظات ومكان الشراء أو الاستلام وعنوان التوصيل بدقة.</li>
       <li>يحدد العميل قيمة المشتريات المتوقعة وأجرة الكابتن المقترحة بصورة منفصلة.</li>
-      <li>في المشوار يحدد العميل مكان الركوب والوجهة وعدد الركاب وأجرة المشوار المقترحة، ولا توجد قيمة مشتريات.</li>
+      <li>في المشوار يحدد العميل مكان الركوب والوجهة وعدد الركاب وأجرة وصلني المقترحة، ولا توجد قيمة مشتريات.</li>
       <li>الحد الأدنى لأجرة الكابتن 30 جنيهًا.</li>
       <li>يجب أن يكون رقم هاتف العميل صحيحًا ومتاحًا أثناء تنفيذ الطلب.</li>
     </ul>
@@ -959,6 +1001,10 @@ function customerTermsView() {
     <p>قبل الركوب، تحقق من اسم الكابتن وبيانات السيارة ورقم اللوحة الظاهرة في الطلب. التزم بعدد الركاب المعلن وبقواعد المرور والسلامة، ولا تطلب من الكابتن مخالفة القانون أو القيادة بصورة خطرة. أجرة المشوار هي الأجرة المتفق عليها في الطلب، ورسوم المنصة تُحسب منها وتتحملها أجرة الكابتن دون رسم منصة مستقل على العميل. أي تغيير جوهري في الوجهة أو محطات التوقف يحتاج اتفاقًا موثقًا جديدًا قبل تنفيذه.</p>
     <h2>الاستلام والتأكيد</h2>
     <p>يتحقق العميل من الغرض عند التسليم ثم يؤكد الاستلام داخل انجوبيا، ويؤكد الوصول بعد انتهاء المشوار. إذا وجدت مشكلة، يجب فتح شكوى أو نزاع من الطلب وبيان سببها بدقة.</p>
+    <h2>اختيار نوع الكابتن</h2>
+    <p>في جميع الطلبات يستطيع العميل اختيار كابتن رجل أو كابتن أنثى أو أي كابتن، ويعرض النظام الطلب على الكباتن المطابقين للاختيار فقط. في وصلني على موتسيكل لعميلة تتقدم قاعدة السلامة على هذا الاختيار، فيكون التنفيذ بواسطة كابتن أنثى فقط حتى لو اختار العميل غير ذلك.</p>
+    <h2>سلامة وصلني على الموتسيكل</h2>
+    <p>في خدمة وصلني فقط، يُحظر إنشاء أو تنفيذ ركوب عميلة مع كابتن ذكر على موتسيكل. يمنع النظام عرض الطلب على الكابتن الذكر وقبول عرضه أو تفاوضه، ولا يكون التنفيذ إلا بواسطة كابتن أنثى. إذا اكتشف النظام محاولة مخالفة، يُوقف الكابتن عن استقبال جميع الطلبات لمدة أسبوع كامل. لا تنطبق هذه القاعدة على شراء أو استلام وتوصيل الأشياء المادية.</p>
     <h2>الإلغاء</h2>
     <p>تعتمد إمكانية الإلغاء وآثاره على مرحلة التنفيذ، وما إذا كان الكابتن قد اشترى الغرض أو استلمه أو بدأ التوجه لتنفيذ المشوار بناءً على تعليمات العميل وموافقته. لا يلغي العميل طلبًا بعد شراء معتمد لمجرد تغير رأيه دون تحمل الالتزامات الناشئة عن الشراء والتنفيذ وفق القانون ومراجعة انجوبيا للطلب.</p>
     <h2>النزاعات والشكاوى</h2>
@@ -1014,6 +1060,10 @@ function captainGuideView() {
     <p>عند تسجيل كابتن جديد بكود دعوتك واعتماد تحققه وإكماله أول طلب، يحصل كل منكما على إعفاء من رسوم المنصة لخمسة عشر طلبًا. الإعفاء يخص رسوم المنصة فقط ولا يُصرف نقدًا.</p>
     <h2>10. التقييم والترتيب</h2>
     <p>يقيّم العميل الكابتن بعد اكتمال الطلب، ويمكن للكابتن تقييم العميل. تبدأ أهلية ترتيب أفضل الكباتن عند 50 طلبًا مكتملًا موثقًا، ويعتمد الترتيب على الأداء والتقييم والالتزام والشكاوى المثبتة. لا يمكن شراء الترتيب أو التقييم.</p>
+    <h2>اختيار العميل لنوع الكابتن</h2>
+    <p>قد يختار العميل في أي طلب كابتنًا رجلًا أو كابتن أنثى أو أي كابتن، ولا يظهر الطلب إلا للكباتن المطابقين لاختياره ولا يقبل النظام عرضًا مخالفًا. في وصلني على موتسيكل لعميلة تتقدم قاعدة السلامة على الاختيار، فيكون التنفيذ بواسطة كابتن أنثى فقط.</p>
+    <h2>حظر وصلني على الموتسيكل</h2>
+    <p>يُحظر على الكابتن الذكر قبول أو التفاوض على طلب وصلني بموتسيكل لعميلة، ويمنع النظام ظهور الطلب له وقبول عرضه أو تفاوضه. إذا اكتشف النظام محاولة مخالفة، يُوقف حساب الكابتن عن استقبال جميع الطلبات لمدة أسبوع كامل دون استقبال أي طلب، مع تسجيل المخالفة للإدارة. لا تنطبق هذه القاعدة على طلبات شراء أو استلام وتوصيل الأشياء المادية.</p>
     <h2>11. الشكاوى والسلوك</h2>
     <ul>
       <li>عامل العميل باحترام، وحافظ على الغرض وخصوصية بياناته.</li>
@@ -1101,6 +1151,20 @@ document.addEventListener('click', async (event) => {
   if (authButton) { state.authMode = authButton.dataset.authMode; render(); return; }
   const roleButton = event.target.closest('[data-register-role]');
   if (roleButton) { state.googleReferralCode = document.getElementById('google-referral')?.value || state.googleReferralCode; state.registerRole = roleButton.dataset.registerRole; render(); return; }
+  const genderButton = event.target.closest('[data-register-gender]');
+  if (genderButton) { state.googleReferralCode = document.getElementById('google-referral')?.value || state.googleReferralCode; state.registerGender = genderButton.dataset.registerGender; render(); return; }
+  const preferenceButton = event.target.closest('[data-captain-preference]');
+  if (preferenceButton && !preferenceButton.disabled) {
+    syncDraftFromForm(); state.draft.preferredCaptainGender = preferenceButton.dataset.captainPreference;
+    saveDraft(); render(); return;
+  }
+  const vehicleButton = event.target.closest('[data-vehicle-type]');
+  if (vehicleButton) {
+    syncDraftFromForm(); state.draft.vehicleType = vehicleButton.dataset.vehicleType;
+    const capacity = ({ taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 })[state.draft.vehicleType];
+    if (Number(state.draft.passengerCount || 1) > capacity) state.draft.passengerCount = String(capacity);
+    saveDraft(); render(); return;
+  }
   const filterButton = event.target.closest('[data-orders-filter]');
   if (filterButton) { state.ordersFilter = filterButton.dataset.ordersFilter; render(); return; }
   const typeButton = event.target.closest('[data-order-type]');
@@ -1150,7 +1214,7 @@ document.addEventListener('click', async (event) => {
         dropoffAddress: order.dropoffAddress, dropoffLat: order.dropoffLat || '', dropoffLng: order.dropoffLng || '',
         details: order.details, quantity: order.quantity || '', notes: order.notes || '',
         purchaseEstimate: String(order.purchaseEstimate), proposedFare: String(order.finalFare || order.proposedFare), promisedMinutes: '',
-        passengerCount: String(order.passengerCount || 1), vehiclePreference: order.vehiclePreference || 'standard', stops: order.stops || '',
+        passengerCount: String(order.passengerCount || 1), vehiclePreference: order.vehiclePreference || 'standard', vehicleType: order.vehicleType || 'taxi', preferredCaptainGender: order.preferredCaptainGender || 'any', stops: order.stops || '',
       }, 3);
       return;
     }
@@ -1182,7 +1246,7 @@ document.addEventListener('click', async (event) => {
         if (!window.ingobiaGoogleSignIn) throw new Error('تسجيل Google غير متاح حاليًا');
         const pending = {
           role: state.user?.role || state.registerRole || 'customer',
-          referralCode: document.getElementById('google-referral')?.value?.trim() || '',
+          referralCode: document.getElementById('google-referral')?.value?.trim() || '', gender: state.user?.gender || state.registerGender || '',
           pendingCreate: state.pendingCreate,
         };
         sessionStorage.setItem('ingobia_google_pending', JSON.stringify(pending));
@@ -1251,6 +1315,7 @@ document.addEventListener('click', async (event) => {
     if (action === 'admin-verify') { await api(`/api/admin/users/${button.dataset.user}/verify`, { method: 'POST', body: {} }); await refresh('اعتمدنا الكابتن'); }
     if (action === 'admin-suspend') { await api(`/api/admin/users/${button.dataset.user}/suspend`, { method: 'POST', body: {} }); await refresh('وقفنا الحساب'); }
     if (action === 'admin-activate') { await api(`/api/admin/users/${button.dataset.user}/activate`, { method: 'POST', body: {} }); await refresh('فعّلنا الحساب'); }
+    if (action === 'admin-lift-order-suspension') { await api(`/api/admin/users/${button.dataset.user}/lift-order-suspension`, { method: 'POST', body: {} }); await refresh('رفعنا إيقاف استقبال الطلبات'); }
     if (action === 'admin-confirm-purchase') { await api(`/api/admin/point-purchases/${button.dataset.id}/confirm`, { method: 'POST', body: {} }); await refresh('أكدنا الشراء وزودنا النقاط'); }
     if (action === 'admin-reject-purchase') { await api(`/api/admin/point-purchases/${button.dataset.id}/reject`, { method: 'POST', body: {} }); await refresh('رفضنا طلب الشراء'); }
   } catch (error) { toast(error.message); }
@@ -1286,8 +1351,8 @@ document.addEventListener('submit', async (event) => {
       return;
     }
     if (form.id === 'phone-form') {
-      const updated = await api('/api/me/phone', { method: 'POST', body: data });
-      state.user = updated.user; render(); toast('اتحفظ رقم الهاتف'); return;
+      const updated = await api('/api/me/profile', { method: 'POST', body: data });
+      state.user = updated.user; render(); toast('اتحفظت بيانات الحساب'); return;
     }
     if (form.id === 'order-form') {
       if (!validateStep(1) || !validateStep(2) || !validateStep(3)) return;
@@ -1295,13 +1360,15 @@ document.addEventListener('submit', async (event) => {
         state.pendingCreate = true; state.authMode = 'register'; setView('auth');
         toast('سجّل عشان تبعت طلبك'); return;
       }
-      if (state.user.needsPhone) {
+      if (state.user.needsPhone || (state.draft.type === 'ride' && state.user.needsGender)) {
         const phone = document.getElementById('customer-phone')?.value?.trim();
-        if (!phone) { toast('أضف رقم هاتفك'); return; }
-        const updated = await api('/api/me/phone', { method: 'POST', body: { phone } });
+        const gender = document.getElementById('customer-gender')?.value?.trim();
+        if (state.user.needsPhone && !phone) { toast('أضف رقم هاتفك'); return; }
+        if (state.draft.type === 'ride' && state.user.needsGender && !gender) { toast('اختر النوع قبل طلب وصلني'); return; }
+        const updated = await api('/api/me/profile', { method: 'POST', body: { ...(phone ? { phone } : {}), ...(gender ? { gender } : {}) } });
         state.user = updated.user;
       }
-      const { customerPhone, ...orderDraft } = state.draft;
+      const { customerPhone, customerGender, ...orderDraft } = state.draft;
       await api('/api/orders', { method: 'POST', body: orderDraft });
       state.draft = emptyDraft(); state.places = []; state.createStep = 1; saveDraft();
       state.ordersFilter = 'active'; state.view = 'orders';

@@ -7,6 +7,8 @@ export const FREE_NEGOTIATIONS_PER_DAY = 3;
 export const EXTRA_NEGOTIATION_PRICE = 5;
 export const REFERRAL_EXEMPT_ORDERS = 15;
 export const RANKING_MIN_COMPLETED = 50;
+export const RIDE_VEHICLE_CAPACITY = { taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 };
+export const WASLNY_SAFETY_REASON = 'ممنوع ركوب عميلة مع كابتن ذكر على موتسيكل في خدمة وصلني';
 export const DEFAULT_FEE_TIERS = [
   { minFare: 30, maxFare: 49, fee: 0 },
   { minFare: 50, maxFare: 100, fee: 10 },
@@ -30,6 +32,7 @@ export function validateOrderInput(input = {}) {
   const errors = [];
   const type = input.type;
   if (!['purchase', 'pickup_delivery', 'ride'].includes(type)) errors.push('نوع الطلب غير صحيح');
+  if (input.preferredCaptainGender !== undefined && !['any','male','female'].includes(input.preferredCaptainGender)) errors.push('اختيار نوع الكابتن غير صحيح');
   const isRide = type === 'ride';
   if (!isRide && !String(input.placeName || '').trim()) errors.push('اسم المكان مطلوب');
   if (!String(input.pickupAddress || '').trim()) errors.push(isRide ? 'مكان الركوب مطلوب' : 'عنوان الاستلام مطلوب');
@@ -43,11 +46,15 @@ export function validateOrderInput(input = {}) {
   }
   let passengerCount = null;
   let vehiclePreference = null;
+  let vehicleType = null;
   let stops = null;
   if (isRide) {
+    vehicleType = String(input.vehicleType || input.rideVehicleType || 'taxi').trim();
+    if (!Object.hasOwn(RIDE_VEHICLE_CAPACITY, vehicleType)) errors.push('نوع المركبة غير صحيح');
     passengerCount = Number(input.passengerCount ?? 1);
-    if (!Number.isInteger(passengerCount) || passengerCount < 1 || passengerCount > 8) {
-      errors.push('عدد الركاب من 1 إلى 8');
+    const capacity = RIDE_VEHICLE_CAPACITY[vehicleType] || 4;
+    if (!Number.isInteger(passengerCount) || passengerCount < 1 || passengerCount > capacity) {
+      errors.push(vehicleType === 'motorcycle' ? 'الموتسيكل لراكب واحد فقط' : `عدد الركاب من 1 إلى ${capacity}`);
     }
     vehiclePreference = String(input.vehiclePreference || 'standard').trim();
     if (!['standard', 'comfort', 'family'].includes(vehiclePreference)) {
@@ -65,7 +72,8 @@ export function validateOrderInput(input = {}) {
   }
   return {
     ok: errors.length === 0, errors, purchaseEstimate, proposedFare,
-    passengerCount, vehiclePreference, stops,
+    passengerCount, vehiclePreference, vehicleType, stops,
+    preferredCaptainGender: ['any','male','female'].includes(input.preferredCaptainGender) ? input.preferredCaptainGender : 'any',
   };
 }
 export function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {
@@ -265,6 +273,20 @@ async function ensureSeedData(db, env) {
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     PRIMARY KEY(provider, subject), UNIQUE(provider, user_id)
   )`);
+  await db.run(`CREATE TABLE IF NOT EXISTS safety_violations (
+    id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id), order_id TEXT REFERENCES orders(id),
+    type TEXT NOT NULL, reason TEXT NOT NULL, suspended_until TEXT NOT NULL, created_at TEXT NOT NULL
+  )`);
+  for (const [table, column, definition] of [
+    ['users', 'gender', 'TEXT'], ['users', 'order_suspended_until', 'TEXT'],
+    ['users', 'suspension_reason', 'TEXT'], ['orders', 'ride_vehicle_type', 'TEXT'],
+    ['orders', 'preferred_captain_gender', "TEXT DEFAULT 'any'"],
+  ]) {
+    const columns = await db.all(`PRAGMA table_info(${table})`);
+    if (!columns.some((c) => c.name === column)) {
+      await db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
   await db.batch(tiers.map(([id, min, max, fee]) => [
     `INSERT OR IGNORE INTO fee_tiers(id,min_fare,max_fare,fee,active,created_by,created_at)
      VALUES(?,?,?,?,1,'system',?)`,
@@ -405,6 +427,47 @@ class ApiContext {
       provenComplaints: proven.c,
     };
   }
+  validGender(value) { return ['male', 'female'].includes(value) ? value : null; }
+  orderSuspension(captain) {
+    return captain?.order_suspended_until && new Date(captain.order_suspended_until) > new Date()
+      ? { until: captain.order_suspended_until, reason: captain.suspension_reason } : null;
+  }
+  normalizeCaptainVehicle(value) {
+    const text = String(value || '').trim().toLowerCase();
+    if (Object.hasOwn(RIDE_VEHICLE_CAPACITY, text)) return text;
+    if (/موتوسيكل|موتسيكل|motorcycle|bike/.test(text)) return 'motorcycle';
+    if (/ميكروباص|microbus|minibus/.test(text)) return 'microbus';
+    if (/تاكسي|taxi/.test(text)) return 'taxi';
+    if (/ملاكي|عربية|سيارة|private|car/.test(text)) return 'private_car';
+    return null;
+  }
+  isProhibitedMotorcycleRide(order, customer, captain) {
+    return order?.type === 'ride' && (order.ride_vehicle_type || 'taxi') === 'motorcycle'
+      && customer?.gender === 'female' && captain?.gender === 'male';
+  }
+  effectivePreferredGender(order, customer) {
+    return order?.type === 'ride' && (order.ride_vehicle_type || order.vehicleType || 'taxi') === 'motorcycle' && customer?.gender === 'female'
+      ? 'female' : (order?.preferred_captain_gender || order?.preferredCaptainGender || 'any');
+  }
+  captainMatchesPreference(order, customer, captain) {
+    const pref = this.effectivePreferredGender(order, customer);
+    return pref === 'any' || captain?.gender === pref;
+  }
+  async recordSafetyViolation(captain, order, action) {
+    const existing = this.orderSuspension(captain);
+    if (existing) return existing;
+    const until = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const reason = WASLNY_SAFETY_REASON;
+    await this.db.batch([
+      ['INSERT INTO safety_violations VALUES(?,?,?,?,?,?,?)',
+        [newId('vio'), captain.id, order?.id || null, 'waslny_motorcycle_gender', reason, until, nowIso()]],
+      ['UPDATE users SET order_suspended_until=?, suspension_reason=? WHERE id=?', [until, reason, captain.id]],
+    ]);
+    await this.audit(captain.id, 'safety_violation', order?.id || captain.id, action, { reason, suspendedUntil: until });
+    await this.flag(captain.id, order?.id || null, reason, 'high');
+    await this.notify(captain.id, 'إيقاف استقبال الطلبات أسبوعًا', `${reason}. لن تستقبل أو تقبل أي طلب حتى ${until}.`, order?.id || null);
+    return { until, reason };
+  }
   async publicUser(user) {
     if (!user) return null;
     const stats = await this.userStats(user.id);
@@ -418,6 +481,8 @@ class ApiContext {
       email: user.email,
       status: user.status, verificationStatus: user.verification_status,
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
+      gender: user.gender || null, needsGender: !this.validGender(user.gender),
+      orderSuspension: this.orderSuspension(user),
       referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders,
       createdAt: user.created_at, stats,
       rankingScore: user.role === 'captain' ? captainScore(stats) : customerScore(stats),
@@ -487,6 +552,7 @@ class ApiContext {
       distanceKm: haversineKm(order.pickup_lat, order.pickup_lng, order.dropoff_lat, order.dropoff_lng),
       details: order.details, quantity: order.quantity, notes: order.notes,
       passengerCount: order.passenger_count, vehiclePreference: order.vehicle_preference,
+      vehicleType: order.ride_vehicle_type || (order.type === 'ride' ? 'taxi' : null), preferredCaptainGender: order.preferred_captain_gender || 'any',
       stops: order.stops,
       purchaseEstimate: order.purchase_estimate, proposedFare: order.proposed_fare, finalFare: order.final_fare,
       actualPurchaseAmount: order.actual_purchase_amount, invoiceData: order.invoice_data,
@@ -613,6 +679,8 @@ export async function handleRequest(request, env = {}) {
     if (name.length < 2) throw httpError(422, 'الاسم مطلوب');
     if (!/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم الهاتف غير صحيح');
     if (String(body.password || '').length < 8) throw httpError(422, 'كلمة المرور 8 أحرف على الأقل');
+    const gender = ctx.validGender(body.gender);
+    if (!gender) throw httpError(422, 'اختر النوع لإتمام التسجيل');
     if (await ctx.db.one('SELECT id FROM users WHERE phone=? OR (? IS NOT NULL AND email=?)', phone, email, email)) {
       throw httpError(409, 'رقم الهاتف أو البريد مسجل بالفعل');
     }
@@ -629,11 +697,11 @@ export async function handleRequest(request, env = {}) {
     const passwordHash = await hashPassword(body.password);
     const statements = [[
       `INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,
-        vehicle_type,vehicle_plate,referral_code,referred_by,created_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        vehicle_type,vehicle_plate,gender,referral_code,referred_by,created_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [userId, role, name, phone, email, passwordHash, 'active',
         role === 'captain' ? 'pending' : 'not_required', body.vehicleType || null,
-        body.vehiclePlate || null, referralCode(), referredBy, nowIso()],
+        body.vehiclePlate || null, gender, referralCode(), referredBy, nowIso()],
     ]];
     if (role === 'captain') statements.push(['INSERT INTO point_wallets VALUES(?,0)', [userId]]);
     try {
@@ -715,12 +783,12 @@ export async function handleRequest(request, env = {}) {
     const name = identity.name.length >= 2 ? identity.name : identity.email.split('@')[0];
     const statements = [[
       `INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,
-        vehicle_type,vehicle_plate,referral_code,referred_by,created_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        vehicle_type,vehicle_plate,gender,referral_code,referred_by,created_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [userId, role, name, `google:${await sha256Hex(identity.subject)}`, identity.email,
         `google-only:${bytesToHex(crypto.getRandomValues(new Uint8Array(24)))}`, 'active',
         role === 'captain' ? 'pending' : 'not_required', body.vehicleType || null,
-        body.vehiclePlate || null, referralCode(), referredBy, nowIso()],
+        body.vehiclePlate || null, ctx.validGender(body.gender), referralCode(), referredBy, nowIso()],
     ], [
       'INSERT INTO auth_identities VALUES(?,?,?,?,?,?)',
       ['google', identity.subject, userId, identity.email, nowIso(), nowIso()],
@@ -730,14 +798,16 @@ export async function handleRequest(request, env = {}) {
     await ctx.audit(userId, 'user', userId, 'registered_google', { role, referredBy });
     return ctx.sendAuth(await ctx.db.one('SELECT * FROM users WHERE id=?', userId), 201);
   }
-  if ((method === 'PATCH' || method === 'POST') && pathname === '/api/me/phone') {
+  if ((method === 'PATCH' || method === 'POST') && ['/api/me/phone', '/api/me/profile'].includes(pathname)) {
     ctx.requireRole(['customer', 'captain', 'admin']);
-    const phone = String(body.phone || '').replace(/[\s-]/g, '');
-    if (!/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم الهاتف غير صحيح');
-    if (await ctx.db.one('SELECT id FROM users WHERE phone=? AND id<>?', phone, user.id)) {
+    const phone = body.phone ? String(body.phone).replace(/[\s-]/g, '') : user.phone;
+    if (body.phone && !/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم الهاتف غير صحيح');
+    if (body.phone && await ctx.db.one('SELECT id FROM users WHERE phone=? AND id<>?', phone, user.id)) {
       throw httpError(409, 'رقم الهاتف مسجل بالفعل');
     }
-    await ctx.db.run('UPDATE users SET phone=? WHERE id=?', phone, user.id);
+    const gender = body.gender === undefined ? user.gender : ctx.validGender(body.gender);
+    if (body.gender !== undefined && !gender) throw httpError(422, 'اختر النوع');
+    await ctx.db.run('UPDATE users SET phone=?, gender=? WHERE id=?', phone, gender, user.id);
     await ctx.audit(user.id, 'user', user.id, 'phone_updated', {});
     return json(request, 200, {
       user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', user.id)),
@@ -772,10 +842,12 @@ export async function handleRequest(request, env = {}) {
     }
     const current = await ctx.db.one('SELECT phone FROM users WHERE id=?', user.id);
     if (String(current.phone).startsWith('google:')) throw httpError(422, 'أضف رقم هاتفك لإتمام التحقق');
+    const gender = body.gender === undefined ? user.gender : ctx.validGender(body.gender);
+    if (!gender) throw httpError(422, 'اختر النوع لإتمام التحقق');
     await ctx.db.run(
       `UPDATE users SET vehicle_type=COALESCE(?,vehicle_type),
-       vehicle_plate=COALESCE(?,vehicle_plate), verification_status=? WHERE id=?`,
-      body.vehicleType || null, body.vehiclePlate || null, 'pending', user.id,
+       vehicle_plate=COALESCE(?,vehicle_plate), gender=?, verification_status=? WHERE id=?`,
+      body.vehicleType || null, body.vehiclePlate || null, gender, 'pending', user.id,
     );
     await ctx.audit(user.id, 'user', user.id, 'verification_submitted', {
       hasDocumentReference: Boolean(body.documentReference),
@@ -791,6 +863,7 @@ export async function handleRequest(request, env = {}) {
     if (String(user.phone || '').startsWith('google:')) {
       throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
     }
+    if (body.type === 'ride' && !ctx.validGender(user.gender)) throw httpError(422, 'أكمل النوع في حسابك قبل طلب وصلني');
     const validation = validateOrderInput(body);
     if (!validation.ok) throw httpError(422, validation.errors.join('، '));
     const prohibited = /(سلاح|مخدر|حشيش|هيروين|كوكايين|خمر|كحول|weapon|drug|cocaine|heroin|alcohol)/i;
@@ -804,19 +877,19 @@ export async function handleRequest(request, env = {}) {
     await ctx.db.run(
       `INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,
         pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,details,quantity,notes,
-        purchase_estimate,proposed_fare,passenger_count,vehicle_preference,stops,
+        purchase_estimate,proposed_fare,passenger_count,vehicle_preference,ride_vehicle_type,preferred_captain_gender,stops,
         status,promised_minutes,created_at,updated_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       orderId, user.id, body.type,
       isRide ? String(body.placeName || body.pickupAddress).trim() : String(body.placeName).trim(),
       String(body.pickupAddress).trim(), String(body.dropoffAddress).trim(),
       num(body.pickupLat), num(body.pickupLng), num(body.dropoffLat), num(body.dropoffLng),
       isRide
-        ? String(body.details || `مشوار · ${validation.passengerCount} راكب`).trim()
+        ? String(body.details || `وصلني · ${validation.passengerCount} راكب`).trim()
         : String(body.details).trim(),
       isRide ? null : body.quantity || null, body.notes || null,
       validation.purchaseEstimate, validation.proposedFare,
-      validation.passengerCount, validation.vehiclePreference, validation.stops, 'published',
+      validation.passengerCount, validation.vehiclePreference, validation.vehicleType, validation.preferredCaptainGender, validation.stops, 'published',
       body.promisedMinutes ? Math.max(1, Number(body.promisedMinutes)) : null, stamp, stamp,
     );
     await ctx.audit(user.id, 'order', orderId, 'created', {
@@ -850,6 +923,8 @@ export async function handleRequest(request, env = {}) {
     if (user.verification_status !== 'verified') {
       throw httpError(403, 'حساب الكابتن بانتظار التحقق من الهوية');
     }
+    const suspension = ctx.orderSuspension(user);
+    if (suspension) return json(request, 200, { orders: [], points: await ctx.pointState(user.id), orderSuspension: suspension });
     const lat = url.searchParams.get('lat');
     const lng = url.searchParams.get('lng');
     const rows = await ctx.db.all(
@@ -861,9 +936,19 @@ export async function handleRequest(request, env = {}) {
       view.distanceFromCaptainKm = haversineKm(lat, lng, order.pickup_lat, order.pickup_lng);
       return view;
     }));
-    if (!user.vehicle_type || !user.vehicle_plate) {
+    if (!user.vehicle_type || !user.vehicle_plate || !ctx.validGender(user.gender)) {
       orders = orders.filter((order) => order.type !== 'ride');
     }
+    const filtered = [];
+    for (const order of orders) {
+      const customer = await ctx.db.one('SELECT gender FROM users WHERE id=?', order.customer.id);
+      if (!ctx.captainMatchesPreference({ type: order.type, ride_vehicle_type: order.vehicleType, preferredCaptainGender: order.preferredCaptainGender }, customer, user)) continue;
+      if (order.type !== 'ride') { filtered.push(order); continue; }
+      if (ctx.isProhibitedMotorcycleRide({ type: order.type, ride_vehicle_type: order.vehicleType }, customer, user)) continue;
+      const captainVehicle = ctx.normalizeCaptainVehicle(user.vehicle_type);
+      if (!captainVehicle || captainVehicle === order.vehicleType) filtered.push(order);
+    }
+    orders = filtered;
     if (lat && lng) {
       orders = orders.sort((a, b) => (a.distanceFromCaptainKm ?? 9999) - (b.distanceFromCaptainKm ?? 9999));
     }
@@ -911,8 +996,27 @@ export async function handleRequest(request, env = {}) {
         throw httpError(409, 'الطلب لم يعد متاحًا للعروض');
       }
       if (order.customer_id === user.id) throw httpError(422, 'لا يمكنك تقديم عرض على طلبك');
+      const orderCustomer = await ctx.db.one('SELECT * FROM users WHERE id=?', order.customer_id);
+      if (ctx.isProhibitedMotorcycleRide(order, orderCustomer, user)) {
+        const suspension = await ctx.recordSafetyViolation(user, order, 'prohibited_motorcycle_offer_attempt');
+        const error = httpError(403, `${WASLNY_SAFETY_REASON}. تم إيقاف استقبال الطلبات أسبوعًا حتى ${suspension.until}.`);
+        error.code = 'waslny_motorcycle_prohibited'; error.orderSuspension = suspension; throw error;
+      }
+      const suspension = ctx.orderSuspension(user);
+      if (suspension) throw httpError(403, `حسابك موقوف عن استقبال الطلبات حتى ${suspension.until}. ${suspension.reason || ''}`);
+      if (!ctx.captainMatchesPreference(order, orderCustomer, user)) {
+        const error = httpError(403, 'العميل اختار نوع كابتن مختلف لهذا الطلب');
+        error.code = 'captain_gender_preference_mismatch'; throw error;
+      }
       if (order.type === 'ride' && (!user.vehicle_type || !user.vehicle_plate)) {
-        throw httpError(403, 'أضف بيانات سيارتك ورقم اللوحة قبل قبول المشاوير');
+        throw httpError(403, 'أضف بيانات مركبتك ورقم اللوحة قبل قبول وصلني');
+      }
+      if (order.type === 'ride' && !ctx.validGender(user.gender)) throw httpError(422, 'أكمل النوع في حسابك قبل قبول وصلني');
+      if (order.type === 'ride') {
+        const captainVehicle = ctx.normalizeCaptainVehicle(user.vehicle_type);
+        if (captainVehicle && captainVehicle !== (order.ride_vehicle_type || 'taxi')) {
+          throw httpError(403, 'نوع مركبتك لا يطابق نوع المركبة المطلوب في وصلني');
+        }
       }
       const pending = await ctx.db.one(
         "SELECT * FROM offers WHERE order_id=? AND captain_id=? AND status='pending'", orderId, user.id,
@@ -1020,6 +1124,18 @@ export async function handleRequest(request, env = {}) {
         "SELECT * FROM offers WHERE id=? AND order_id=? AND status='pending'", body.offerId, orderId,
       );
       if (!offer) throw httpError(404, 'العرض غير متاح');
+      const offerCaptain = await ctx.db.one('SELECT * FROM users WHERE id=?', offer.captain_id);
+      if (ctx.isProhibitedMotorcycleRide(order, user, offerCaptain)) {
+        await ctx.db.run("UPDATE offers SET status='rejected', updated_at=? WHERE id=?", nowIso(), offer.id);
+        await ctx.recordSafetyViolation(offerCaptain, order, 'prohibited_motorcycle_offer_selected');
+        throw httpError(403, WASLNY_SAFETY_REASON);
+      }
+      if (ctx.orderSuspension(offerCaptain)) throw httpError(403, 'هذا الكابتن موقوف مؤقتًا عن استقبال الطلبات');
+      if (!ctx.captainMatchesPreference(order, user, offerCaptain)) {
+        await ctx.db.run("UPDATE offers SET status='rejected', updated_at=? WHERE id=?", nowIso(), offer.id);
+        const error = httpError(403, 'هذا العرض لا يطابق نوع الكابتن الذي اخترته');
+        error.code = 'captain_gender_preference_mismatch'; throw error;
+      }
       const fee = feeForFare(offer.fare, await ctx.feeTiers());
       if (fee === null) {
         throw httpError(422, 'أجرة أعلى من 200 جنيه تحتاج إعداد شريحة رسوم من الإدارة قبل التفعيل');
@@ -1069,6 +1185,16 @@ export async function handleRequest(request, env = {}) {
       if (!transitions[next]) throw httpError(422, 'مرحلة غير صحيحة');
       const order = await ctx.getOrder(orderId);
       if (order.captain_id !== user.id) throw httpError(403, 'هذا الطلب ليس مسندًا إليك');
+      const rideCustomer = await ctx.db.one('SELECT * FROM users WHERE id=?', order.customer_id);
+      if (ctx.isProhibitedMotorcycleRide(order, rideCustomer, user)) {
+        await ctx.recordSafetyViolation(user, order, 'prohibited_motorcycle_transition_attempt');
+        await ctx.db.batch([
+          ["UPDATE orders SET status='cancelled', cancelled_by=?, updated_at=? WHERE id=?", [user.id, nowIso(), orderId]],
+          ["UPDATE offers SET status='rejected', updated_at=? WHERE order_id=? AND status='pending'", [nowIso(), orderId]],
+        ]);
+        await ctx.audit(user.id, 'order', orderId, 'cancelled_waslny_safety', {});
+        throw httpError(403, WASLNY_SAFETY_REASON);
+      }
       if (next === 'purchased_or_received' && order.type !== 'ride') {
         throw httpError(422, 'مرحلة غير صحيحة');
       }
@@ -1153,6 +1279,12 @@ export async function handleRequest(request, env = {}) {
       if (order.customer_id !== user.id) throw httpError(403, 'هذا ليس طلبك');
       if (order.status === 'completed') {
         return json(request, 200, { order: await ctx.orderView(order, user) });
+      }
+      const receiptCaptain = await ctx.db.one('SELECT * FROM users WHERE id=?', order.captain_id);
+      if (ctx.isProhibitedMotorcycleRide(order, user, receiptCaptain)) {
+        await ctx.recordSafetyViolation(receiptCaptain, order, 'prohibited_motorcycle_completion_attempt');
+        await ctx.db.run("UPDATE orders SET status='disputed', updated_at=? WHERE id=?", nowIso(), orderId);
+        throw httpError(403, WASLNY_SAFETY_REASON);
       }
       if (order.status !== 'delivered') throw httpError(409, 'لا يمكن تأكيد الاستلام قبل التسليم');
       const standardFee = feeForFare(order.final_fare, await ctx.feeTiers());
@@ -1336,7 +1468,7 @@ export async function handleRequest(request, env = {}) {
   if (method === 'GET' && pathname === '/api/rankings/captains') {
     const rows = await ctx.db.all("SELECT * FROM users WHERE role='captain' AND status='active'");
     const captains = (await Promise.all(rows.map((row) => ctx.publicUser(row))))
-      .filter((captain) => captain.rankingEligible)
+      .map(({ gender, needsGender, orderSuspension, ...captain }) => captain).filter((captain) => captain.rankingEligible)
       .sort((a, b) => b.rankingScore - a.rankingScore)
       .slice(0, 100);
     return json(request, 200, { captains, minimumCompletedOrders: RANKING_MIN_COMPLETED });
@@ -1344,7 +1476,7 @@ export async function handleRequest(request, env = {}) {
   if (method === 'GET' && pathname === '/api/rankings/customers') {
     const rows = await ctx.db.all("SELECT * FROM users WHERE role='customer' AND status='active'");
     const customers = (await Promise.all(rows.map((row) => ctx.publicUser(row))))
-      .filter((customer) => customer.stats.customerCompletedOrders > 0)
+      .map(({ gender, needsGender, orderSuspension, ...customer }) => customer).filter((customer) => customer.stats.customerCompletedOrders > 0)
       .sort((a, b) => b.rankingScore - a.rankingScore)
       .slice(0, 100);
     return json(request, 200, { customers });
@@ -1372,7 +1504,7 @@ export async function handleRequest(request, env = {}) {
       const [
         customers, captains, pendingCaptains, ordersCount, completedOrders,
         openComplaints, platformFees, pendingPointPurchases,
-        userRows, orderRows, complaints, fraudFlags, pointPurchases, audit, ledger,
+        userRows, orderRows, complaints, fraudFlags, safetyViolations, pointPurchases, audit, ledger,
       ] = await Promise.all([
         ctx.db.one("SELECT COUNT(*) c FROM users WHERE role='customer'"),
         ctx.db.one("SELECT COUNT(*) c FROM users WHERE role='captain'"),
@@ -1386,6 +1518,7 @@ export async function handleRequest(request, env = {}) {
         ctx.db.all('SELECT * FROM orders ORDER BY created_at DESC LIMIT 200'),
         ctx.db.all('SELECT * FROM complaints ORDER BY created_at DESC LIMIT 100'),
         ctx.db.all('SELECT * FROM fraud_flags ORDER BY created_at DESC LIMIT 100'),
+        ctx.db.all('SELECT * FROM safety_violations ORDER BY created_at DESC LIMIT 100'),
         ctx.db.all('SELECT * FROM point_purchases ORDER BY created_at DESC LIMIT 100'),
         ctx.db.all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100'),
         ctx.db.all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 100'),
@@ -1405,6 +1538,7 @@ export async function handleRequest(request, env = {}) {
         orders: await Promise.all(orderRows.map((row) => ctx.orderView(row, user))),
         complaints,
         fraudFlags,
+        safetyViolations,
         pointPurchases,
         feeTiers: await ctx.feeTiers(),
         audit,
@@ -1412,7 +1546,7 @@ export async function handleRequest(request, env = {}) {
       });
     }
 
-    const adminUser = pathname.match(/^\/api\/admin\/users\/([^/]+)\/(verify|suspend|activate)$/);
+    const adminUser = pathname.match(/^\/api\/admin\/users\/([^/]+)\/(verify|suspend|activate|lift-order-suspension)$/);
     if (method === 'POST' && adminUser) {
       const [, userId, action] = adminUser;
       if (action === 'verify') {
@@ -1426,6 +1560,9 @@ export async function handleRequest(request, env = {}) {
       }
       if (action === 'activate') {
         await ctx.db.run("UPDATE users SET status='active' WHERE id=?", userId);
+      }
+      if (action === 'lift-order-suspension') {
+        await ctx.db.run('UPDATE users SET order_suspended_until=NULL, suspension_reason=NULL WHERE id=?', userId);
       }
       await ctx.audit(user.id, 'user', userId, `admin_${action}`, {});
       return json(request, 200, {
@@ -1523,7 +1660,7 @@ export default {
       if (status >= 500) console.error(error);
       return json(request, status, {
         error: error.message || 'حدث خطأ غير متوقع',
-        ...(error.code ? { code: error.code } : {}),
+        ...(error.code ? { code: error.code } : {}), ...(error.orderSuspension ? { orderSuspension: error.orderSuspension } : {}),
       });
     }
   },
