@@ -1,0 +1,10 @@
+rules_version = '2';
+// كابتن انجوبيا: الخادم هو مصدر الحقيقة للطلبات والفلوس والمزاد.
+// لا وصول مباشر من العميل إلى Firestore حتى تُصمم قواعد دقيقة لكل مجموعة.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

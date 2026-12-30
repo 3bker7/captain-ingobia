@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+!.env.example
+data/*.sqlite
+data/*.sqlite-*
+*.log
+.DS_Store
+.wrangler/
+.firebase/
+android/
+ios/
+dist/
+coverage/

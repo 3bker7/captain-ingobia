@@ -1,0 +1,11 @@
+# كابتن انجوبيا — Cloudflare Pages
+# الواجهة الثابتة/PWA تُنشر من public. الـ API الحالي Node/SQLite يحتاج خادمًا أو نقلًا إلى Workers+D1.
+name = "ingobia"
+compatibility_date = "2026-12-30"
+pages_build_output_dir = "public"
+
+[vars]
+APP_NAME = "كابتن انجوبيا"
+APP_TIMEZONE = "Africa/Cairo"
+# ضع عنوان API العام هنا بعد نشر الخادم، أو اضبطه من صفحة الحساب داخل التطبيق.
+# API_BASE_URL = "https://api.example.com"

@@ -1,0 +1,187 @@
+-- كابتن انجوبيا — PostgreSQL production schema
+-- Local/dev runtime currently uses SQLite with the same logical tables.
+-- Money is stored as numeric(12,2); all financial writes must run in transactions.
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('customer','captain','admin')),
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL UNIQUE,
+  email TEXT UNIQUE,
+  password_hash TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  verification_status TEXT NOT NULL DEFAULT 'not_required',
+  vehicle_type TEXT,
+  vehicle_plate TEXT,
+  referral_code TEXT UNIQUE,
+  referred_by TEXT REFERENCES users(id),
+  fee_exempt_orders INTEGER NOT NULL DEFAULT 0 CHECK (fee_exempt_orders >= 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id TEXT PRIMARY KEY,
+  customer_id TEXT NOT NULL REFERENCES users(id),
+  captain_id TEXT REFERENCES users(id),
+  type TEXT NOT NULL CHECK (type IN ('purchase','pickup_delivery')),
+  place_name TEXT NOT NULL,
+  pickup_address TEXT NOT NULL,
+  dropoff_address TEXT NOT NULL,
+  pickup_lat DOUBLE PRECISION,
+  pickup_lng DOUBLE PRECISION,
+  dropoff_lat DOUBLE PRECISION,
+  dropoff_lng DOUBLE PRECISION,
+  details TEXT NOT NULL,
+  quantity TEXT,
+  notes TEXT,
+  purchase_estimate NUMERIC(12,2) NOT NULL CHECK (purchase_estimate >= 0),
+  proposed_fare NUMERIC(12,2) NOT NULL CHECK (proposed_fare >= 30),
+  final_fare NUMERIC(12,2) CHECK (final_fare IS NULL OR final_fare >= 30),
+  actual_purchase_amount NUMERIC(12,2),
+  invoice_object_key TEXT,
+  substitute_text TEXT,
+  price_approval_status TEXT NOT NULL DEFAULT 'not_needed',
+  status TEXT NOT NULL DEFAULT 'published',
+  promised_minutes INTEGER,
+  platform_fee NUMERIC(12,2),
+  standard_platform_fee NUMERIC(12,2),
+  fee_exempt_applied BOOLEAN NOT NULL DEFAULT FALSE,
+  cancelled_by TEXT REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  completed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS orders_status_created_idx ON orders(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS orders_customer_idx ON orders(customer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS orders_captain_idx ON orders(captain_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS offers (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES orders(id),
+  captain_id TEXT NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL CHECK (kind IN ('accept','negotiate')),
+  fare NUMERIC(12,2) NOT NULL CHECK (fare >= 30),
+  status TEXT NOT NULL DEFAULT 'pending',
+  idempotency_key TEXT NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending_offer_per_captain_order
+  ON offers(order_id, captain_id) WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS negotiation_usage (
+  captain_id TEXT NOT NULL REFERENCES users(id),
+  date_key DATE NOT NULL,
+  free_used INTEGER NOT NULL DEFAULT 0 CHECK (free_used BETWEEN 0 AND 3),
+  paid_used INTEGER NOT NULL DEFAULT 0 CHECK (paid_used >= 0),
+  PRIMARY KEY (captain_id, date_key)
+);
+
+CREATE TABLE IF NOT EXISTS point_wallets (
+  captain_id TEXT PRIMARY KEY REFERENCES users(id),
+  balance INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS point_purchases (
+  id TEXT PRIMARY KEY,
+  captain_id TEXT NOT NULL REFERENCES users(id),
+  points INTEGER NOT NULL CHECK (points > 0),
+  amount NUMERIC(12,2) NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  payment_reference TEXT,
+  confirmed_by TEXT REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS ledger (
+  id TEXT PRIMARY KEY,
+  user_id TEXT REFERENCES users(id),
+  order_id TEXT REFERENCES orders(id),
+  type TEXT NOT NULL,
+  amount NUMERIC(12,2) NOT NULL,
+  reference TEXT NOT NULL UNIQUE,
+  metadata JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT REFERENCES users(id),
+  entity TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  metadata JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  order_id TEXT REFERENCES orders(id),
+  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS ratings (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES orders(id),
+  rater_id TEXT NOT NULL REFERENCES users(id),
+  ratee_id TEXT NOT NULL REFERENCES users(id),
+  stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),
+  tags JSONB,
+  comment TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(order_id, rater_id)
+);
+
+CREATE TABLE IF NOT EXISTS complaints (
+  id TEXT PRIMARY KEY,
+  order_id TEXT REFERENCES orders(id),
+  reporter_id TEXT NOT NULL REFERENCES users(id),
+  against_id TEXT REFERENCES users(id),
+  category TEXT NOT NULL,
+  details TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS fee_tiers (
+  id TEXT PRIMARY KEY,
+  min_fare NUMERIC(12,2) NOT NULL CHECK (min_fare >= 30),
+  max_fare NUMERIC(12,2),
+  fee NUMERIC(12,2) NOT NULL CHECK (fee >= 0),
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (max_fare IS NULL OR max_fare >= min_fare)
+);
+
+CREATE TABLE IF NOT EXISTS referral_rewards (
+  id TEXT PRIMARY KEY,
+  referrer_id TEXT NOT NULL REFERENCES users(id),
+  referred_id TEXT NOT NULL UNIQUE REFERENCES users(id),
+  exempt_orders INTEGER NOT NULL DEFAULT 15,
+  status TEXT NOT NULL DEFAULT 'granted',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS fraud_flags (
+  id TEXT PRIMARY KEY,
+  user_id TEXT REFERENCES users(id),
+  order_id TEXT REFERENCES orders(id),
+  reason TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'medium',
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

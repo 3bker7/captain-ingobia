@@ -1,0 +1,9 @@
+rules_version = '2';
+// صور الفواتير ومستندات الهوية حساسة؛ الرفع المباشر مغلق حتى يمر عبر خادم موثوق وروابط مؤقتة.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,82 @@
+# نشر كابتن انجوبيا وربط الخدمات
+
+## المبدأ
+
+- **GitHub**: مصدر الكود وCI.
+- **Cloudflare Pages**: نشر واجهة الويب/PWA من `public/`.
+- **Firebase Hosting**: نسخة واجهة بديلة/مرآة، مع قواعد Firestore وStorage مغلقة افتراضيًا.
+- **API الحالي**: Node.js + SQLite؛ يحتاج خادمًا دائمًا وقرصًا دائمًا ونسخًا احتياطيًا، أو نقلًا مستقبليًا إلى Cloudflare Workers + D1 أو PostgreSQL.
+- لا تضع أي Token أو كلمة مرور أو مفتاح خدمة داخل Git.
+
+## GitHub
+
+المستودع المستهدف: `3bker7/captain-ingobia`.
+
+CI يعمل تلقائيًا من `.github/workflows/ci.yml` ويشغّل الاختبارات وفحص الصياغة.
+
+## Cloudflare Pages
+
+الخيار الأفضل: من لوحة Cloudflare اختر Workers & Pages → Create → Pages → Connect to Git، واختر `3bker7/captain-ingobia`، ثم:
+
+- Production branch: `main`
+- Build command: اتركه فارغًا
+- Build output directory: `public`
+- Project name: `ingobia` (الدومين: `ingobia.pages.dev`)
+
+بديل GitHub Actions موجود في `.github/workflows/deploy-cloudflare-pages.yml` ويحتاج Secrets في GitHub:
+
+- `CLOUDFLARE_API_TOKEN` بصلاحية Cloudflare Pages Edit فقط قدر الإمكان.
+- `CLOUDFLARE_ACCOUNT_ID`
+
+بعد نشر API على عنوان عام، اضبط عنوانه داخل التطبيق من صفحة الحساب أو في نسخة البناء. الواجهة وحدها على Pages لا تشغّل API الحالي.
+
+## Firebase
+
+المشروع المستقل تم إنشاؤه على خطة Spark:
+
+- Project name: `Captain Ingobia`
+- Project ID: `captain-ingobia`
+- Web app: `Captain Ingobia Web`
+- الإعداد العام موجود في `public/firebase-config.js`، و`.firebaserc` مضبوط على المشروع.
+
+```bash
+npx firebase-tools login
+npx firebase-tools deploy --only hosting,firestore:rules,storage --project captain-ingobia
+```
+
+GitHub Actions اليدوي في `.github/workflows/deploy-firebase-hosting.yml` يحتاج:
+
+- Secret: `FIREBASE_TOKEN` أو حساب خدمة بأقل صلاحيات ممكنة.
+- Variable: `FIREBASE_PROJECT_ID`
+
+قواعد Firestore وStorage مغلقة عمدًا: الخادم مصدر الحقيقة للفلوس والمزاد، ولا وصول مباشر من العميل حتى تُصمم قواعد دقيقة. FCM يحتاج مشروع Firebase ومفاتيح إشعارات وربط أجهزة المستخدمين؛ لا يُفعّل بمجرد وجود `firebase.json`.
+
+## تشغيل API
+
+على خادم واحد:
+
+```bash
+cp .env.example .env
+# عدّل ADMIN_PASSWORD وSESSION_SECRET وDATABASE_PATH
+npm start
+```
+
+أو Docker:
+
+```bash
+docker build -t captain-ingobia .
+docker run -d --name captain-ingobia -p 3000:3000 -v captain-ingobia-data:/app/data --env-file .env captain-ingobia
+```
+
+للإنتاج الأكبر: انقل طبقة البيانات إلى PostgreSQL باستخدام `db/schema.sql` أو إلى Cloudflare Workers + D1، مع اختبارات التكامل نفسها قبل التبديل.
+
+## Android
+
+```bash
+npm install @capacitor/core @capacitor/cli @capacitor/android
+npx cap add android
+npx cap sync android
+npx cap open android
+```
+
+استخدم عنوان API HTTPS عامًا، وفعّل صلاحيات الموقع والكاميرا/الصور عند الحاجة فقط، وراجع سياسة خصوصية Google Play قبل النشر.

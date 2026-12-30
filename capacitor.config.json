@@ -1,0 +1,15 @@
+{
+  "appId": "com.captainingobia.app",
+  "appName": "كابتن انجوبيا",
+  "plugins": {
+    "SplashScreen": {
+      "backgroundColor": "#0f766e",
+      "launchShowDuration": 1200
+    }
+  },
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "webDir": "public"
+}
