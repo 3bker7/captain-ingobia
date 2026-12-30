@@ -89,7 +89,7 @@ test('design tokens, touch targets, safe area, and cache version are present', (
   assert.match(css, /min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.match(sw, /ingobia-v12/);
+  assert.match(sw, /ingobia-v13/);
 });
 
 test('passenger ride is a primary service with 3-step creation and safety copy', () => {
@@ -146,7 +146,7 @@ test('Google auth CSP, same-domain helper proxy, and Arabic-only errors', () => 
   assert.match(headers, /connect-src[^;]*https:\/\/identitytoolkit\.googleapis\.com/);
   assert.match(headers, /frame-src 'self' https:\/\/accounts\.google\.com https:\/\/captain-ingobia\.firebaseapp\.com/);
   assert.match(googleAuth, /location\.hostname === 'ingobia\.pages\.dev'/);
-  assert.match(googleAuth, /auth\/internal-error/);
+  assert.doesNotMatch(googleAuth, /auth\/internal-error[\s\S]*signInWithRedirect/, 'internal-error must not auto-start a second attempt');
   assert.match(proxy, /captain-ingobia\.firebaseapp\.com/);
   assert.match(proxy, /redirect: 'manual'/);
   assert.match(sw, /__\/auth\//);
@@ -201,4 +201,65 @@ test('Instinct live review: install strip, estimate, gender labels, confirmation
   assert.match(app, /أكتر من 105 ج/);
   assert.doesNotMatch(app, /مبلغ تاني/);
   assert.doesNotMatch(app, /toast\(error\.message\)/);
+});
+
+
+test('Google auth is a single-attempt state machine with no automatic loop', () => {
+  assert.match(app, /googleAuthState: 'idle'/);
+  assert.match(app, /GOOGLE_PENDING_TTL_MS/);
+  assert.match(app, /attemptId:/);
+  assert.match(app, /if \(\['starting', 'redirecting', 'returning', 'exchanging', 'done'\]\.includes\(state\.googleAuthState\)\) return;/);
+  assert.match(app, /Consume before any await\/exchange/);
+  assert.ok(app.indexOf('clearGooglePending();\n    state.googleAuthState = \'returning\';')
+    < app.indexOf('await window.ingobiaGoogleRedirectToken()'));
+  assert.match(app, /Backend success is the commit point/);
+  assert.match(app, /try \{ await loadOrders\(\); \} catch/);
+  assert.match(googleAuth, /preferRedirect/);
+  assert.match(googleAuth, /pointer: coarse/);
+  assert.match(googleAuth, /authStateReady/);
+  assert.match(googleAuth, /currentUser/);
+  assert.match(googleAuth, /signInInFlight/);
+  assert.match(googleAuth, /redirectResultInFlight/);
+  assert.doesNotMatch(googleAuth, /auth\/internal-error/);
+  for (const code of ['google_account_exists','google_identity_conflict','google_email_mismatch','google_account_suspended','invalid_google_token','google_backend_unavailable']) {
+    assert.ok(app.includes(code), `missing human mapping ${code}`);
+  }
+});
+
+test('production API base always targets Worker and auth proxy routes are explicit', () => {
+  const vm = require('node:vm');
+  const apiConfig = fs.readFileSync(path.join(root, 'public/api-config.js'), 'utf8');
+  const runConfig = (hostname, stored) => {
+    const store = new Map(stored ? [['ingobia_api_base', stored]] : []);
+    const window = { location: { hostname, protocol: 'https:' } };
+    const context = {
+      window,
+      localStorage: {
+        getItem: (k) => store.get(k) || null,
+        removeItem: (k) => store.delete(k),
+      },
+    };
+    vm.runInNewContext(apiConfig, context);
+    return { base: window.CAPTAIN_INGOBIA_API_BASE, stored: store.get('ingobia_api_base') };
+  };
+  assert.equal(runConfig('ingobia.pages.dev', '').base, 'https://captain-ingobia-api.a7med3bker.workers.dev');
+  const stale = runConfig('ingobia.pages.dev', 'https://ingobia.pages.dev');
+  assert.equal(stale.base, 'https://captain-ingobia-api.a7med3bker.workers.dev');
+  assert.equal(stale.stored, undefined, 'stale production override is cleared');
+  assert.equal(runConfig('abc123.ingobia.pages.dev', '').base, 'https://captain-ingobia-api.a7med3bker.workers.dev');
+  assert.equal(runConfig('localhost', 'http://localhost:8787').base, 'http://localhost:8787');
+  assert.doesNotMatch(app, /apiBase: localStorage\.getItem\('ingobia_api_base'\)/);
+  assert.match(app, /SPA fallback HTML from Pages/);
+  assert.match(app, /google_backend_unavailable/);
+  const routes = JSON.parse(fs.readFileSync(path.join(root, 'public/_routes.json'), 'utf8'));
+  assert.deepEqual(routes.include, ['/__/auth/*']);
+  assert.doesNotMatch(redirects, /^\/\* /m, 'catch-all must not swallow /__/auth proxy');
+  const workflow = fs.readFileSync(path.join(root, '.github/workflows/deploy-cloudflare-pages.yml'), 'utf8');
+  assert.match(workflow, /'functions\/\*\*'/);
+  assert.match(googleAuth, /POPUP_TIMEOUT_MS = 120000/);
+  assert.match(googleAuth, /google_timeout/);
+  assert.match(googleAuth, /Read config lazily/);
+  assert.match(app, /data-action="google-cancel"/);
+  assert.match(app, /إلغاء المحاولة/);
+  assert.match(app, /googleAttemptId !== pending\.attemptId/);
 });

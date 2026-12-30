@@ -287,7 +287,7 @@ export function customerScore(stats = {}) {
 export function allowedCorsOrigin(origin, env = {}) {
   if (!origin) return null;
   const configured = String(env.CORS_ALLOWED_ORIGINS || '').split(',').map((v) => v.trim()).filter(Boolean);
-  if (origin === 'https://ingobia.pages.dev' || configured.includes(origin)) return origin;
+  if (origin === 'https://ingobia.pages.dev' || /^https:\/\/[a-z0-9-]+\.ingobia\.pages\.dev$/.test(origin) || configured.includes(origin)) return origin;
   try {
     const url = new URL(origin);
     if ((url.hostname === 'localhost' || url.hostname === '127.0.0.1')
@@ -355,10 +355,19 @@ function base64UrlToBytes(value) {
 }
 async function fetchFirebaseJwks(fetchImpl = fetch) {
   if (firebaseJwksCache.keys && Date.now() < firebaseJwksCache.expiresAt) return firebaseJwksCache.keys;
-  const response = await fetchImpl(FIREBASE_JWKS_URL, { headers: { Accept: 'application/json' } });
-  if (!response.ok) throw googleAuthError('تعذر التحقق من حساب Google الآن');
-  const body = await response.json();
-  if (!Array.isArray(body.keys)) throw googleAuthError();
+  let response; let body;
+  try {
+    response = await fetchImpl(FIREBASE_JWKS_URL, { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error('jwks_http_error');
+    body = await response.json();
+  } catch {
+    const error = googleAuthError('تعذر التحقق من حساب Google الآن');
+    error.status = 503; error.code = 'google_backend_unavailable'; throw error;
+  }
+  if (!Array.isArray(body.keys)) {
+    const error = googleAuthError('تعذر التحقق من حساب Google الآن');
+    error.status = 503; error.code = 'google_backend_unavailable'; throw error;
+  }
   const maxAge = Number(String(response.headers.get('cache-control') || '').match(/max-age=(\d+)/)?.[1] || 3600);
   firebaseJwksCache = { keys: body.keys, expiresAt: Date.now() + Math.max(60, maxAge) * 1000 };
   return body.keys;
@@ -480,9 +489,10 @@ function publicErrorMessage(error, status) {
   }
   return text.slice(0, 220);
 }
-function httpError(status, message) {
+function httpError(status, message, code) {
   const error = new Error(message);
   error.status = status;
+  if (code) error.code = code;
   return error;
 }
 const cleanParams = (params) => params.map((value) => (value === undefined ? null : value));
@@ -1337,7 +1347,7 @@ export async function handleRequest(request, env = {}) {
   if (method === 'POST' && pathname === '/api/auth/register') {
     rateLimit(request, 'register');
     const role = body.role;
-    if (!['customer', 'captain'].includes(role)) throw httpError(422, 'اختر عميل أو كابتن');
+    if (!['customer', 'captain'].includes(role)) throw httpError(422, 'اختر عميل أو كابتن', 'google_role_invalid');
     const name = String(body.name || '').trim();
     const phone = String(body.phone || '').replace(/[\s-]/g, '');
     const email = body.email ? String(body.email).trim().toLowerCase() : null;
@@ -1355,7 +1365,7 @@ export async function handleRequest(request, env = {}) {
         'SELECT * FROM users WHERE referral_code=? AND role=?',
         String(body.referralCode).trim().toUpperCase(), 'captain',
       );
-      if (!referrer) throw httpError(422, 'كود الدعوة غير صحيح');
+      if (!referrer) throw httpError(422, 'كود الدعوة غير صحيح', 'google_referral_invalid');
       referredBy = referrer.id;
     }
     const userId = newId('usr');
@@ -1408,9 +1418,9 @@ export async function handleRequest(request, env = {}) {
       'SELECT * FROM auth_identities WHERE provider=? AND subject=?', 'google', identity.subject,
     );
     if (user) {
-      if (linked && linked.user_id !== user.id) throw httpError(409, 'حساب Google مرتبط بحساب آخر');
+      if (linked && linked.user_id !== user.id) throw httpError(409, 'حساب Google مرتبط بحساب آخر', 'google_identity_conflict');
       if (user.email && user.email.toLowerCase() !== identity.email) {
-        throw httpError(409, 'بريد Google مختلف عن بريد حسابك الحالي');
+        throw httpError(409, 'بريد Google مختلف عن بريد حسابك الحالي', 'google_email_mismatch');
       }
       const statements = [];
       if (!linked) statements.push([
@@ -1418,13 +1428,18 @@ export async function handleRequest(request, env = {}) {
         ['google', identity.subject, user.id, identity.email, nowIso(), nowIso()],
       ]);
       if (!user.email) statements.push(['UPDATE users SET email=? WHERE id=?', [identity.email, user.id]]);
-      if (statements.length) await ctx.db.batch(statements);
-      await ctx.audit(user.id, 'user', user.id, 'google_linked', {});
+      statements.push(['INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)',
+        [newId('aud'), user.id, 'user', user.id, 'google_linked', '{}', nowIso()]]);
+      try { await ctx.db.batch(statements); } catch (error) {
+        if (!/unique|constraint/i.test(String(error.message || error))) throw error;
+        const raced = await ctx.db.one('SELECT * FROM auth_identities WHERE provider=? AND subject=?', 'google', identity.subject);
+        if (!raced || raced.user_id !== user.id) throw httpError(409, 'حساب Google مرتبط بحساب آخر', 'google_identity_conflict');
+      }
       return ctx.sendAuth(await ctx.db.one('SELECT * FROM users WHERE id=?', user.id), 200);
     }
     if (linked) {
       const found = await ctx.db.one('SELECT * FROM users WHERE id=?', linked.user_id);
-      if (!found || found.status !== 'active') throw httpError(403, 'الحساب موقوف');
+      if (!found || found.status !== 'active') throw httpError(403, 'الحساب موقوف', 'google_account_suspended');
       await ctx.db.run(
         'UPDATE auth_identities SET email=?, updated_at=? WHERE provider=? AND subject=?',
         identity.email, nowIso(), 'google', identity.subject,
@@ -1433,18 +1448,18 @@ export async function handleRequest(request, env = {}) {
     }
     if (await ctx.db.one('SELECT id FROM users WHERE email=?', identity.email)) {
       const error = httpError(409, 'لديك حساب بهذا البريد. سجّل الدخول أولًا ثم اربط Google من حسابك.');
-      error.code = 'account_exists';
+      error.code = 'google_account_exists';
       throw error;
     }
     const role = body.role || 'customer';
-    if (!['customer', 'captain'].includes(role)) throw httpError(422, 'اختر عميل أو كابتن');
+    if (!['customer', 'captain'].includes(role)) throw httpError(422, 'اختر عميل أو كابتن', 'google_role_invalid');
     let referredBy = null;
     if (role === 'captain' && body.referralCode) {
       const referrer = await ctx.db.one(
         'SELECT * FROM users WHERE referral_code=? AND role=?',
         String(body.referralCode).trim().toUpperCase(), 'captain',
       );
-      if (!referrer) throw httpError(422, 'كود الدعوة غير صحيح');
+      if (!referrer) throw httpError(422, 'كود الدعوة غير صحيح', 'google_referral_invalid');
       referredBy = referrer.id;
     }
     const userId = newId('usr');
@@ -1462,8 +1477,30 @@ export async function handleRequest(request, env = {}) {
       ['google', identity.subject, userId, identity.email, nowIso(), nowIso()],
     ]];
     if (role === 'captain') statements.push(['INSERT INTO point_wallets VALUES(?,0)', [userId]]);
-    await ctx.db.batch(statements);
-    await ctx.recordConsent(userId,role,'google_register'); await ctx.audit(userId, 'user', userId, 'registered_google', { role, referredBy, legalVersions:LEGAL_DOCUMENTS });
+    for (const doc of (role === 'captain' ? ['privacy', 'captainGuide'] : ['privacy', 'customerTerms'])) {
+      statements.push(['INSERT OR IGNORE INTO consent_records VALUES(?,?,?,?,?,?)',
+        [newId('con'), userId, doc, LEGAL_DOCUMENTS[doc].version, 'google_register', nowIso()]]);
+    }
+    statements.push(['INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)',
+      [newId('aud'), userId, 'user', userId, 'registered_google',
+        JSON.stringify({ role, referredBy, legalVersions: LEGAL_DOCUMENTS }), nowIso()]]);
+    try { await ctx.db.batch(statements); } catch (error) {
+      // Duplicate popup/redirect exchanges can race account creation.
+      // Resolve to the already-created linked account instead of a 500
+      // that sends the user around the sign-in loop again. Consent/audit
+      // are in the same batch, so a created account cannot fail afterwards.
+      if (!/unique|constraint/i.test(String(error.message || error))) throw error;
+      const raced = await ctx.db.one('SELECT * FROM auth_identities WHERE provider=? AND subject=?', 'google', identity.subject);
+      if (raced) {
+        const found = await ctx.db.one('SELECT * FROM users WHERE id=?', raced.user_id);
+        if (!found || found.status !== 'active') throw httpError(403, 'الحساب موقوف', 'google_account_suspended');
+        return ctx.sendAuth(found, 200);
+      }
+      if (await ctx.db.one('SELECT id FROM users WHERE email=?', identity.email)) {
+        throw httpError(409, 'لديك حساب بهذا البريد. سجّل الدخول أولًا ثم اربط Google من حسابك.', 'google_account_exists');
+      }
+      throw httpError(503, 'تعذر إكمال الدخول دلوقتي. جرّب بعد لحظات.', 'google_backend_unavailable');
+    }
     return ctx.sendAuth(await ctx.db.one('SELECT * FROM users WHERE id=?', userId), 201);
   }
   if ((method === 'PATCH' || method === 'POST') && ['/api/me/phone', '/api/me/profile'].includes(pathname)) {
@@ -2738,7 +2775,7 @@ export default {
       const requestId = requestIds.get(request) || crypto.randomUUID();
       if (status >= 500) console.error(JSON.stringify({
         level: 'error', requestId, method: request.method,
-        path: new URL(request.url).pathname, status, error: error.message,
+        path: new URL(request.url).pathname, status, code: error.code || 'internal_error', error: error.message,
       }));
       const headers = {};
       if (error.retryAfter) headers['Retry-After'] = String(error.retryAfter);

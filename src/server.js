@@ -44,7 +44,7 @@ const WEB_CSP = [
 function allowedCorsOrigin(origin) {
   if (!origin) return null;
   const configured = String(process.env.CORS_ALLOWED_ORIGINS || '').split(',').map((v) => v.trim()).filter(Boolean);
-  if (origin === 'https://ingobia.pages.dev' || configured.includes(origin)) return origin;
+  if (origin === 'https://ingobia.pages.dev' || /^https:\/\/[a-z0-9-]+\.ingobia\.pages\.dev$/.test(origin) || configured.includes(origin)) return origin;
   try {
     const url = new URL(origin);
     if ((url.hostname === 'localhost' || url.hostname === '127.0.0.1')
@@ -859,7 +859,7 @@ function createApp(options = {}) {
     if (method === 'POST' && pathname === '/api/auth/register') {
       rateLimit(req, 'register');
       const role = body.role;
-      if (!['customer', 'captain'].includes(role)) throw httpError(422, 'اختر عميل أو كابتن');
+      if (!['customer', 'captain'].includes(role)) throw httpError(422, 'اختر عميل أو كابتن', 'google_role_invalid');
       const name = String(body.name || '').trim();
       const phone = String(body.phone || '').replace(/[\s-]/g, '');
       const email = body.email ? String(body.email).trim().toLowerCase() : null;
@@ -874,7 +874,7 @@ function createApp(options = {}) {
       let referredBy = null;
       if (role === 'captain' && body.referralCode) {
         const referrer = one('SELECT * FROM users WHERE referral_code=? AND role=?', String(body.referralCode).trim().toUpperCase(), 'captain');
-        if (!referrer) throw httpError(422, 'كود الدعوة غير صحيح');
+        if (!referrer) throw httpError(422, 'كود الدعوة غير صحيح', 'google_referral_invalid');
         referredBy = referrer.id;
       }
       const userId = id('usr');
@@ -910,9 +910,9 @@ function createApp(options = {}) {
       });
       const linked = one('SELECT * FROM auth_identities WHERE provider=? AND subject=?', 'google', identity.subject);
       if (user) {
-        if (linked && linked.user_id !== user.id) throw httpError(409, 'حساب Google مرتبط بحساب آخر');
+        if (linked && linked.user_id !== user.id) throw httpError(409, 'حساب Google مرتبط بحساب آخر', 'google_identity_conflict');
         if (user.email && user.email.toLowerCase() !== identity.email) {
-          throw httpError(409, 'بريد Google مختلف عن بريد حسابك الحالي');
+          throw httpError(409, 'بريد Google مختلف عن بريد حسابك الحالي', 'google_email_mismatch');
         }
         tx(() => {
           if (!linked) run('INSERT INTO auth_identities VALUES(?,?,?,?,?,?)',
@@ -924,28 +924,28 @@ function createApp(options = {}) {
       }
       if (linked) {
         const found = one('SELECT * FROM users WHERE id=?', linked.user_id);
-        if (!found || found.status !== 'active') throw httpError(403, 'الحساب موقوف');
+        if (!found || found.status !== 'active') throw httpError(403, 'الحساب موقوف', 'google_account_suspended');
         run('UPDATE auth_identities SET email=?, updated_at=? WHERE provider=? AND subject=?',
           identity.email, nowIso(), 'google', identity.subject);
         return sendAuth(res, found, 200);
       }
       if (one('SELECT id FROM users WHERE email=?', identity.email)) {
         const error = httpError(409, 'لديك حساب بهذا البريد. سجّل الدخول أولًا ثم اربط Google من حسابك.');
-        error.code = 'account_exists';
+        error.code = 'google_account_exists';
         throw error;
       }
       const role = body.role || 'customer';
-      if (!['customer', 'captain'].includes(role)) throw httpError(422, 'اختر عميل أو كابتن');
+      if (!['customer', 'captain'].includes(role)) throw httpError(422, 'اختر عميل أو كابتن', 'google_role_invalid');
       let referredBy = null;
       if (role === 'captain' && body.referralCode) {
         const referrer = one('SELECT * FROM users WHERE referral_code=? AND role=?',
           String(body.referralCode).trim().toUpperCase(), 'captain');
-        if (!referrer) throw httpError(422, 'كود الدعوة غير صحيح');
+        if (!referrer) throw httpError(422, 'كود الدعوة غير صحيح', 'google_referral_invalid');
         referredBy = referrer.id;
       }
       const userId = id('usr');
       const name = identity.name.length >= 2 ? identity.name : identity.email.split('@')[0];
-      tx(() => {
+      try { tx(() => {
         run(`INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,vehicle_type,vehicle_plate,gender,referral_code,referred_by,created_at)
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, userId, role, name,
           `google:${sha256(identity.subject)}`, identity.email,
@@ -956,7 +956,22 @@ function createApp(options = {}) {
           'google', identity.subject, userId, identity.email, nowIso(), nowIso());
         if (role === 'captain') run('INSERT INTO point_wallets VALUES(?,0)', userId);
         recordConsent(userId, role, 'google_register'); audit(userId, 'user', userId, 'registered_google', { role, referredBy, legalVersions: legalVersions() });
-      });
+      }); } catch (error) {
+        // Duplicate popup/redirect exchanges can race account creation.
+        // Resolve to the already-created linked account instead of a 500
+        // that sends the user around the sign-in loop again.
+        if (!/unique|constraint/i.test(String(error.message || error))) throw error;
+        const raced = one('SELECT * FROM auth_identities WHERE provider=? AND subject=?', 'google', identity.subject);
+        if (raced) {
+          const found = one('SELECT * FROM users WHERE id=?', raced.user_id);
+          if (!found || found.status !== 'active') throw httpError(403, 'الحساب موقوف', 'google_account_suspended');
+          return sendAuth(res, found, 200);
+        }
+        if (one('SELECT id FROM users WHERE email=?', identity.email)) {
+          throw httpError(409, 'لديك حساب بهذا البريد. سجّل الدخول أولًا ثم اربط Google من حسابك.', 'google_account_exists');
+        }
+        throw httpError(503, 'تعذر إكمال الدخول دلوقتي. جرّب بعد لحظات.', 'google_backend_unavailable');
+      }
       return sendAuth(res, one('SELECT * FROM users WHERE id=?', userId), 201);
     }
     if ((method === 'PATCH' || method === 'POST') && ['/api/me/phone', '/api/me/profile'].includes(pathname)) {
@@ -2020,7 +2035,7 @@ function createApp(options = {}) {
       if (status >= 500) console.error(JSON.stringify({
         level: 'error', requestId: req.requestId, method: req.method,
         path: String(req.url || '').split('?')[0], status,
-        durationMs: Date.now() - req.startedAt, error: error.message,
+        durationMs: Date.now() - req.startedAt, code: error.code || 'internal_error', error: error.message,
       }));
       return sendJson(res, status, { error: publicErrorMessage(error, status), requestId: req.requestId, ...(error.code ? { code: error.code } : {}), ...(error.orderSuspension ? { orderSuspension: error.orderSuspension } : {}) });
     }
@@ -2037,7 +2052,7 @@ function publicErrorMessage(error, status) {
   }
   return text.slice(0, 220);
 }
-function httpError(status, message) { const error = new Error(message); error.status = status; return error; }
+function httpError(status, message, code) { const error = new Error(message); error.status = status; if (code) error.code = code; return error; }
 function bearerToken(req) {
   const header = req.headers.authorization || '';
   return header.startsWith('Bearer ') ? header.slice(7) : null;

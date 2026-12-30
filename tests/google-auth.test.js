@@ -131,7 +131,7 @@ test('existing email is not auto-linked; signed-in owner can link Google safely'
       method: 'POST', body: { idToken: token(), role: 'captain' },
     });
     assert.equal(blocked.status, 409);
-    assert.equal(blocked.data.code, 'account_exists');
+    assert.equal(blocked.data.code, 'google_account_exists');
 
     const linked = await req('/api/auth/google', {
       method: 'POST', token: existing.data.token, body: { idToken: token(), role: 'captain' },
@@ -191,10 +191,44 @@ test('Worker verifies Google token and creates linked session', async () => {
   };
   const invalid = await call({ idToken: token({ aud: 'wrong' }), role: 'customer' });
   assert.equal(invalid.status, 401);
+  assert.equal(invalid.data.code, 'invalid_google_token');
   const created = await call({ idToken: token(), role: 'customer' });
   assert.equal(created.status, 201, JSON.stringify(created.data));
   assert.equal(created.data.user.authProvider, 'google');
   const returned = await call({ idToken: token(), role: 'captain' });
   assert.equal(returned.status, 200);
   assert.equal(returned.data.user.role, 'customer');
+  const [raceA, raceB] = await Promise.all([
+    call({ idToken: token({ sub: 'worker-race', email: 'worker-race@example.com' }), role: 'customer', gender: 'female' }),
+    call({ idToken: token({ sub: 'worker-race', email: 'worker-race@example.com' }), role: 'customer', gender: 'female' }),
+  ]);
+  assert.deepEqual([raceA.status, raceB.status].sort(), [200, 201]);
+  assert.equal(raceA.data.user.id, raceB.data.user.id);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) c FROM consent_records WHERE user_id=?").get(raceA.data.user.id).c, 2);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) c FROM audit_log WHERE entity_id=? AND action='registered_google'").get(raceA.data.user.id).c, 1);
+});
+
+test('duplicate Google exchanges resolve to one account with structured codes', async () => {
+  await withServer(async (req) => {
+    const body = { idToken: token({ sub: 'google-race', email: 'race@example.com' }), role: 'customer', gender: 'male' };
+    const [first, second] = await Promise.all([
+      req('/api/auth/google', { method: 'POST', body }),
+      req('/api/auth/google', { method: 'POST', body }),
+    ]);
+    assert.deepEqual([first.status, second.status].sort(), [200, 201]);
+    assert.equal(first.data.user.id, second.data.user.id);
+    assert.equal(first.data.user.gender, 'male');
+
+    const invalid = await req('/api/auth/google', { method: 'POST', body: { idToken: 'bad', role: 'customer' } });
+    assert.equal(invalid.status, 401);
+  assert.equal(invalid.data.code, 'invalid_google_token');
+    assert.equal(invalid.data.code, 'invalid_google_token');
+
+    const badRole = await req('/api/auth/google', {
+      method: 'POST',
+      body: { idToken: token({ sub: 'google-role', email: 'role@example.com' }), role: 'admin' },
+    });
+    assert.equal(badRole.status, 422);
+    assert.equal(badRole.data.code, 'google_role_invalid');
+  });
 });

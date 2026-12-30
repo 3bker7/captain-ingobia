@@ -39,7 +39,7 @@
   }
 
   function apiBase() {
-    return localStorage.getItem('ingobia_api_base') || window.CAPTAIN_INGOBIA_API_BASE || '';
+    return window.CAPTAIN_INGOBIA_API_BASE || 'https://captain-ingobia-api.a7med3bker.workers.dev';
   }
 
   async function sendTokenToServer(token) {

@@ -182,7 +182,7 @@ test('PWA install/offline, Pages headers, Capacitor, backup, and operations docs
   assert.match(app, /data-action="install-app"/);
   assert.match(app, /addEventListener\('offline'/);
   assert.match(app, /error\.code = 'offline'/);
-  assert.match(sw, /ingobia-v12/);
+  assert.match(sw, /ingobia-v13/);
   assert.match(sw, /request\.method !== 'GET'/);
   assert.match(sw, /url\.pathname\.startsWith\('\/api\/'\)/);
   assert.equal(manifest.id, '/');

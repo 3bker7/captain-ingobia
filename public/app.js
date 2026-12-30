@@ -15,7 +15,7 @@ const emptyDraft = () => ({
 });
 const state = {
   token: localStorage.getItem('ingobia_token') || '',
-  apiBase: localStorage.getItem('ingobia_api_base') || window.CAPTAIN_INGOBIA_API_BASE || '',
+  apiBase: window.CAPTAIN_INGOBIA_API_BASE || '', // api-config.js is authoritative; stale overrides are cleared there
   user: null, points: null, notifications: [], unreadNotifications: 0, config: null,
   view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
   authMode: 'login', registerRole: 'customer', registerGender: '', googleReferralCode: '',
@@ -24,6 +24,7 @@ const state = {
   pendingCreate: false, locationEdit: false, location: savedLocation,
   ordersFilter: 'active', online: navigator.onLine !== false,
   installPrompt: null, installHelpOpen: false, installDismissed: localStorage.getItem('ingobia_install_dismissed') === '1',
+  googleAuthState: 'idle', googleAttemptId: null, // idle|starting|redirecting|returning|exchanging|done|failed
 };
 const app = document.getElementById('app');
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -118,6 +119,18 @@ function friendlyErrorMessage(error, fallback = 'حصلت مشكلة. جرّب �
     'auth/missing-initial-state': 'جلسة الدخول انتهت قبل ما تكمل. جرّب تاني من نفس المتصفح.',
     'google/not-configured': 'تسجيل Google غير متاح حاليًا. ادخل بالبريد وكلمة المرور.',
     account_exists: 'البريد ده له حساب بكلمة مرور. سجّل دخولك الأول، وبعدين اربط Google من حسابك.',
+    google_account_exists: 'البريد ده له حساب بكلمة مرور. سجّل دخولك الأول، وبعدين اربط Google من حسابك.',
+    google_identity_conflict: 'حساب Google ده مرتبط بحساب تاني.',
+    google_email_mismatch: 'بريد Google مختلف عن بريد حسابك الحالي.',
+    google_account_suspended: 'الحساب ده موقوف. تواصل مع الإدارة.',
+    google_role_invalid: 'اختر عميل أو كابتن الأول.',
+    google_referral_invalid: 'كود الدعوة مش صحيح.',
+    invalid_google_token: 'جلسة Google انتهت. اضغط المتابعة باستخدام Google مرة واحدة تاني.',
+    google_backend_unavailable: 'تعذر إكمال الدخول دلوقتي. جرّب بعد لحظات أو ادخل بالبريد وكلمة المرور.',
+    google_attempt_expired: 'محاولة الدخول انتهت. اضغط المتابعة باستخدام Google مرة واحدة تاني.',
+    google_attempt_in_progress: 'جاري إكمال تسجيل الدخول…',
+    google_timeout: 'نافذة Google أخدت وقت طويل. اقفلها واضغط المتابعة باستخدام Google مرة واحدة تاني.',
+    google_cancelled: 'ألغيت محاولة الدخول. تقدر تجرب تاني أو تدخل بالبريد وكلمة المرور.',
     offline: 'مفيش إنترنت دلوقتي. طلبك محفوظ، جرّب لما النت يرجع.',
     rate_limited: 'محاولات كثيرة. استنى شوية وجرّب تاني.',
   };
@@ -144,7 +157,18 @@ async function api(path, options = {}) {
     headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
-  const data = await response.json().catch(() => ({}));
+  const contentType = response.headers.get('content-type') || '';
+  const data = contentType.includes('application/json')
+    ? await response.json().catch(() => ({}))
+    : {};
+  if (!contentType.includes('application/json')) {
+    // SPA fallback HTML from Pages means the request never reached the API
+    // Worker. Surface a clear retryable error instead of treating {} as auth.
+    const error = new Error('تعذر الاتصال بالخدمة دلوقتي. جرّب تاني بعد لحظات.');
+    error.code = path === '/api/auth/google' ? 'google_backend_unavailable' : 'service_unavailable';
+    error.status = response.status;
+    throw error;
+  }
   if (!response.ok) {
     const error = new Error(safeUserMessage(data.error, response.status >= 500 ? 'الخدمة مش متاحة دلوقتي. جرّب تاني بعد لحظات.' : 'حصلت مشكلة. جرّب تاني.'));
     error.code = data.code; error.status = response.status; error.requestId = data.requestId; error.retryAfter = response.headers.get('Retry-After');
@@ -194,43 +218,92 @@ const verificationLabel = (status) => ({ verified: 'موثّق', pending: 'قي�
 function googleErrorMessage(error) {
   return friendlyErrorMessage(error, 'تعذر تسجيل الدخول باستخدام Google. ادخل بالبريد وكلمة المرور.');
 }
+const GOOGLE_PENDING_KEY = 'ingobia_google_pending';
+const GOOGLE_PENDING_TTL_MS = 10 * 60 * 1000;
+let googleRedirectConsumePromise = null;
+function googleStorage() {
+  try { sessionStorage.setItem('__ingobia_probe', '1'); sessionStorage.removeItem('__ingobia_probe'); return sessionStorage; }
+  catch { try { return localStorage; } catch { return null; } }
+}
+function readGooglePending() {
+  try {
+    const pending = JSON.parse(googleStorage()?.getItem(GOOGLE_PENDING_KEY) || 'null');
+    if (!pending?.attemptId || !pending?.startedAt) return null;
+    if (Date.now() - Number(pending.startedAt) > GOOGLE_PENDING_TTL_MS) { clearGooglePending(); return null; }
+    return pending;
+  } catch { return null; }
+}
+function writeGooglePending(pending) { try { googleStorage()?.setItem(GOOGLE_PENDING_KEY, JSON.stringify(pending)); } catch { /* in-memory state still guards this page */ } }
+function clearGooglePending() {
+  for (const store of [sessionStorage, localStorage]) {
+    try { store.removeItem(GOOGLE_PENDING_KEY); } catch { /* storage unavailable */ }
+  }
+}
 async function finishGoogleSignIn(idToken, options = {}) {
+  if (state.googleAuthState === 'exchanging' || state.googleAuthState === 'done') return;
+  state.googleAuthState = 'exchanging';
   const role = options.role || state.registerRole || 'customer';
   const referralCode = options.referralCode ?? document.getElementById('google-referral')?.value?.trim() ?? '';
-  const result = await api('/api/auth/google', {
-    method: 'POST',
-    body: { idToken, role, gender: options.gender || state.registerGender || '', referralCode: role === 'captain' ? referralCode : '' },
-  });
+  let result;
+  try {
+    result = await api('/api/auth/google', {
+      method: 'POST',
+      body: { idToken, role, gender: options.gender || state.registerGender || '', referralCode: role === 'captain' ? referralCode : '' },
+    });
+  } catch (error) {
+    state.googleAuthState = 'failed';
+    throw error;
+  }
+  // Backend success is the commit point. A later orders/profile refresh
+  // failure must never turn a completed sign-in into another Google loop.
+  state.googleAuthState = 'done';
   state.token = result.token; state.user = result.user; state.points = result.points;
-  localStorage.setItem('ingobia_token', state.token);
-  sessionStorage.removeItem('ingobia_google_pending');
-  await loadOrders();
+  try { localStorage.setItem('ingobia_token', state.token); } catch { /* session remains in memory */ }
+  clearGooglePending();
+  try { await loadOrders(); } catch { /* refresh interval will retry data, not auth */ }
   if (state.pendingCreate && result.user.role === 'customer') {
     state.pendingCreate = false; state.createStep = 3; setView('create');
   } else setView(result.user.role === 'admin' ? 'admin' : 'home');
   toast(`أهلًا ${result.user.name}`);
 }
-async function consumeGoogleRedirect() {
-  const pending = (() => {
-    try { return JSON.parse(sessionStorage.getItem('ingobia_google_pending') || 'null'); } catch { return null; }
+function consumeGoogleRedirect() {
+  if (googleRedirectConsumePromise) return googleRedirectConsumePromise;
+  googleRedirectConsumePromise = (async () => {
+    const pending = readGooglePending();
+    if (!pending) return;
+    // Consume before any await/exchange: reloads and duplicate boot calls
+    // can never replay the same redirect attempt.
+    clearGooglePending();
+    state.googleAuthState = 'returning';
+    for (let i = 0; i < 50 && !window.ingobiaGoogleRedirectToken; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!window.ingobiaGoogleRedirectToken) {
+      state.googleAuthState = 'failed';
+      setView('auth');
+      toast('تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني، أو ادخل بالبريد وكلمة المرور.');
+      return;
+    }
+    try {
+      const idToken = await window.ingobiaGoogleRedirectToken();
+      if (!idToken) {
+        state.googleAuthState = 'failed';
+        setView('auth');
+        toast('محاولة الدخول لم تكتمل. اضغط المتابعة باستخدام Google مرة واحدة تاني.');
+        return;
+      }
+      state.googleAttemptId = pending.attemptId;
+      state.pendingCreate = Boolean(pending.pendingCreate);
+      state.registerRole = pending.role || 'customer'; state.registerGender = pending.gender || '';
+      await finishGoogleSignIn(idToken, pending);
+    } catch (error) {
+      state.googleAuthState = 'failed';
+      if (error.code === 'account_exists' || error.code === 'google_account_exists') state.authMode = 'login';
+      setView('auth');
+      toast(googleErrorMessage(error));
+    }
   })();
-  if (!pending) return;
-  for (let i = 0; i < 50 && !window.ingobiaGoogleRedirectToken; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  if (!window.ingobiaGoogleRedirectToken) return;
-  try {
-    const idToken = await window.ingobiaGoogleRedirectToken();
-    if (!idToken) { sessionStorage.removeItem('ingobia_google_pending'); return; }
-    state.pendingCreate = Boolean(pending.pendingCreate);
-    state.registerRole = pending.role || 'customer'; state.registerGender = pending.gender || '';
-    await finishGoogleSignIn(idToken, pending);
-  } catch (error) {
-    sessionStorage.removeItem('ingobia_google_pending');
-    if (error.code === 'account_exists') state.authMode = 'login';
-    setView('auth');
-    toast(googleErrorMessage(error));
-  }
+  return googleRedirectConsumePromise;
 }
 
 window.addEventListener('online', () => { state.online = true; render(false); toast('رجع الإنترنت'); refresh().catch(() => {}); });
@@ -550,8 +623,10 @@ function genderChoice(name = '') {
     </div>${name ? `<input type="hidden" name="${name}" value="${esc(state.registerGender)}">` : ''}`;
 }
 function googleButton(label = 'المتابعة باستخدام Google') {
-  return `<button type="button" class="google-btn" data-action="google-sign-in">
-    <span class="google-g" aria-hidden="true">G</span><span>${label}</span></button>`;
+  const busy = ['starting', 'redirecting', 'returning', 'exchanging'].includes(state.googleAuthState);
+  return `<button type="button" class="google-btn" data-action="google-sign-in" ${busy ? 'disabled aria-busy="true"' : ''}>
+    <span class="google-g" aria-hidden="true">G</span><span>${busy ? 'جاري إكمال تسجيل الدخول…' : label}</span></button>
+    ${busy ? '<button type="button" class="btn ghost wide" data-action="google-cancel">إلغاء المحاولة</button>' : ''}`;
 }
 function authView() {
   const isLogin = state.authMode === 'login';
@@ -1651,23 +1726,49 @@ document.addEventListener('click', async (event) => {
       await navigator.clipboard?.writeText(state.user?.referralCode || '');
       toast('اتنسخ كود الدعوة'); return;
     }
+    if (action === 'google-cancel') {
+      clearGooglePending(); state.googleAttemptId = null; state.googleAuthState = 'failed'; render();
+      toast('ألغيت محاولة الدخول. تقدر تجرب تاني أو تدخل بالبريد وكلمة المرور.');
+      return;
+    }
     if (action === 'google-sign-in') {
-      button.disabled = true;
+      if (['starting', 'redirecting', 'returning', 'exchanging', 'done'].includes(state.googleAuthState)) return;
+      state.googleAuthState = 'starting';
+      button.disabled = true; button.setAttribute('aria-busy', 'true');
       try {
-        if (!window.ingobiaGoogleSignIn) throw new Error('تسجيل Google غير متاح حاليًا');
+        if (!window.ingobiaGoogleSignIn) {
+          const error = new Error('تسجيل Google غير متاح حاليًا'); error.code = 'google/not-configured'; throw error;
+        }
         const pending = {
+          attemptId: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+          startedAt: Date.now(), stage: 'starting',
           role: state.user?.role || state.registerRole || 'customer',
           referralCode: document.getElementById('google-referral')?.value?.trim() || '', gender: state.user?.gender || state.registerGender || '',
           pendingCreate: state.pendingCreate,
         };
-        sessionStorage.setItem('ingobia_google_pending', JSON.stringify(pending));
+        state.googleAttemptId = pending.attemptId;
+        writeGooglePending(pending);
         const idToken = await window.ingobiaGoogleSignIn();
-        if (idToken) await finishGoogleSignIn(idToken, pending);
+        if (state.googleAttemptId !== pending.attemptId) return; // cancelled/timed out locally
+        if (!idToken) {
+          // Full-page redirect is leaving now. Keep the single pending
+          // attempt for consumeGoogleRedirect() on return; never retry here.
+          state.googleAuthState = 'redirecting';
+          writeGooglePending({ ...pending, stage: 'redirecting' });
+          return;
+        }
+        clearGooglePending();
+        await finishGoogleSignIn(idToken, pending);
       } catch (error) {
-        sessionStorage.removeItem('ingobia_google_pending');
-        if (error.code === 'account_exists') { state.authMode = 'login'; render(); }
+        clearGooglePending();
+        state.googleAuthState = 'failed';
+        if (error.code === 'account_exists' || error.code === 'google_account_exists') { state.authMode = 'login'; render(); }
         toast(googleErrorMessage(error));
-      } finally { button.disabled = false; }
+      } finally {
+        if (state.googleAuthState === 'failed' || state.googleAuthState === 'idle') {
+          button.disabled = false; button.removeAttribute('aria-busy');
+        }
+      }
       return;
     }
     button.disabled = true;
@@ -1675,7 +1776,7 @@ document.addEventListener('click', async (event) => {
       await api('/api/auth/logout', { method: 'POST', body: {} }).catch(() => {});
       await window.ingobiaGoogleSignOut?.().catch(() => {});
       state.token=''; state.user=null; state.myOrders=[]; state.openOrders=[]; state.admin=null; state.savedAddresses=[]; state.recentPlaces=[]; state.geoStatus={}; state.addressPin=null; state.savedPassengers=[];
-      localStorage.removeItem('ingobia_token'); setView('home');
+      localStorage.removeItem('ingobia_token'); clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null; setView('home');
     }
     if (action === 'search-places') {
       syncDraftFromForm();

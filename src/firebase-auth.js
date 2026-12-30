@@ -17,10 +17,19 @@ function decodeJson(segment) {
 }
 async function fetchJwks(fetchImpl = fetch) {
   if (jwksCache.keys && Date.now() < jwksCache.expiresAt) return jwksCache.keys;
-  const response = await fetchImpl(FIREBASE_JWKS_URL, { headers: { Accept: 'application/json' } });
-  if (!response.ok) throw authError('تعذر التحقق من حساب Google الآن');
-  const body = await response.json();
-  if (!Array.isArray(body.keys)) throw authError();
+  let response; let body;
+  try {
+    response = await fetchImpl(FIREBASE_JWKS_URL, { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error('jwks_http_error');
+    body = await response.json();
+  } catch {
+    const error = authError('تعذر التحقق من حساب Google الآن');
+    error.status = 503; error.code = 'google_backend_unavailable'; throw error;
+  }
+  if (!Array.isArray(body.keys)) {
+    const error = authError('تعذر التحقق من حساب Google الآن');
+    error.status = 503; error.code = 'google_backend_unavailable'; throw error;
+  }
   const maxAge = Number(String(response.headers.get('cache-control') || '').match(/max-age=(\d+)/)?.[1] || 3600);
   jwksCache = { keys: body.keys, expiresAt: Date.now() + Math.max(60, maxAge) * 1000 };
   return body.keys;

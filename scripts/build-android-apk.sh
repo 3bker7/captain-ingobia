@@ -11,6 +11,7 @@ if [ -z "${JAVA_HOME:-}" ] && [ -d "$HOME/workspace/.android-tools/jdk-21" ]; th
 elif [ -z "${JAVA_HOME:-}" ] && [ -d /usr/lib/jvm/java-21-openjdk-amd64 ]; then
   export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 fi
+export GRADLE_OPTS="${GRADLE_OPTS:--XX:MaxMetaspaceSize=384m -XX:+HeapDumpOnOutOfMemoryError -Xms256m -Xmx512m -Dfile.encoding=UTF-8 -Duser.country=US -Duser.language=en -Duser.variant}"
 export PATH="${JAVA_HOME:+$JAVA_HOME/bin:}$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
 
 command -v java >/dev/null || { echo "JDK 21 is required" >&2; exit 1; }
