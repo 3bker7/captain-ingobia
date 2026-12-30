@@ -26,6 +26,8 @@ export const RATE_LIMITS = {
   orders: { limit: 30, windowMs: 60 * 60 * 1000 },
   offers: { limit: 120, windowMs: 60 * 60 * 1000 },
   'point-purchase': { limit: 20, windowMs: 60 * 60 * 1000 },
+  'phone-verification': { limit: 10, windowMs: 15 * 60 * 1000 },
+  webhook: { limit: 300, windowMs: 15 * 60 * 1000 },
   places: { limit: 60, windowMs: 15 * 60 * 1000 },
   admin: { limit: 300, windowMs: 15 * 60 * 1000 },
 };
@@ -262,6 +264,76 @@ export async function verifyFirebaseGoogleIdToken(idToken, options = {}) {
     picture: typeof payload.picture === 'string' ? payload.picture : null,
   };
 }
+
+// Provider-ready boundaries. Mirrors src/providers.js; no vendor calls or
+// fake success until a real adapter + account credentials exist.
+const cleanProviderValue = (value) => String(value || '').trim();
+export function providerStatus(env = {}) {
+  const paymentProvider = cleanProviderValue(env.PAYMENT_PROVIDER).toLowerCase() || null;
+  const paymentConfigured = Boolean(paymentProvider && cleanProviderValue(env.PAYMENT_API_KEY)
+    && cleanProviderValue(env.PAYMENT_WEBHOOK_SECRET));
+  const phoneProvider = cleanProviderValue(env.PHONE_VERIFICATION_PROVIDER || env.SMS_PROVIDER).toLowerCase() || null;
+  const phoneConfigured = Boolean(phoneProvider
+    && cleanProviderValue(env.PHONE_VERIFICATION_API_KEY || env.SMS_API_KEY)
+    && cleanProviderValue(env.PHONE_VERIFICATION_SENDER_ID || env.SMS_SENDER_ID));
+  const fcmProjectId = cleanProviderValue(env.FCM_PROJECT_ID || env.FIREBASE_PROJECT_ID) || null;
+  const pushConfigured = Boolean(fcmProjectId && cleanProviderValue(env.FCM_SERVICE_ACCOUNT_EMAIL)
+    && cleanProviderValue(env.FCM_SERVICE_ACCOUNT_PRIVATE_KEY));
+  return {
+    payment: { provider: paymentProvider, configured: paymentConfigured, adapterImplemented: false,
+      mode: paymentConfigured ? 'provider_pending_adapter' : 'manual_admin_fallback',
+      currency: cleanProviderValue(env.PAYMENT_CURRENCY || 'EGP').toUpperCase(),
+      webhookPath: paymentProvider ? `/api/webhooks/payment/${paymentProvider}` : null },
+    phoneVerification: { provider: phoneProvider, configured: phoneConfigured, adapterImplemented: false,
+      mode: phoneConfigured ? 'provider_pending_adapter' : 'manual_admin_fallback',
+      required: ['1','true','yes','on'].includes(cleanProviderValue(env.REQUIRE_PHONE_VERIFICATION).toLowerCase()),
+      codeTtlSeconds: Math.min(900, Math.max(120, Number(env.PHONE_VERIFICATION_TTL_SECONDS || 600) || 600)),
+      maxAttempts: Math.min(10, Math.max(3, Number(env.PHONE_VERIFICATION_MAX_ATTEMPTS || 5) || 5)) },
+    push: { provider: 'fcm', projectId: fcmProjectId, configured: pushConfigured,
+      adapterImplemented: false, mode: pushConfigured ? 'provider_pending_adapter' : 'in_app_notifications_only',
+      api: 'fcm-http-v1' },
+  };
+}
+export function normalizeEgyptPhone(value) {
+  let phone = cleanProviderValue(value).replace(/[\s()-]/g, '');
+  if (phone.startsWith('0020')) phone = `+20${phone.slice(4)}`;
+  else if (/^01\d{9}$/.test(phone)) phone = `+20${phone.slice(1)}`;
+  else if (/^201\d{9}$/.test(phone)) phone = `+${phone}`;
+  return /^\+20(10|11|12|15)\d{8}$/.test(phone) ? phone : null;
+}
+export async function verifyHmacWebhook({ rawBody, signature, timestamp, secret, nowSeconds, toleranceSeconds = 300 }) {
+  const ts = Number(timestamp); const now = Number(nowSeconds || Math.floor(Date.now() / 1000));
+  const provided = cleanProviderValue(signature).replace(/^sha256=/i, '').toLowerCase();
+  if (!secret || !Number.isInteger(ts) || Math.abs(now - ts) > toleranceSeconds || !/^[a-f0-9]{64}$/.test(provided)) return false;
+  const key = await crypto.subtle.importKey('raw', encoder.encode(String(secret)),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const expected = bytesToHex(await crypto.subtle.sign('HMAC', key, encoder.encode(`${ts}.${rawBody}`)));
+  let diff = provided.length ^ expected.length;
+  for (let i = 0; i < Math.min(provided.length, expected.length); i++) diff |= provided.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
+}
+export function normalizePaymentWebhookEvent(payload = {}) {
+  const data = payload.data && typeof payload.data === 'object' ? payload.data : payload;
+  const rawStatus = cleanProviderValue(data.status || payload.status).toLowerCase();
+  const status = ['paid','succeeded','success','confirmed','completed'].includes(rawStatus) ? 'confirmed'
+    : ['failed','cancelled','canceled','rejected','declined'].includes(rawStatus) ? 'rejected'
+      : ['pending','processing','authorized'].includes(rawStatus) ? 'pending' : null;
+  const amount = Number(data.amount ?? payload.amount);
+  return { eventId: cleanProviderValue(payload.id || payload.eventId || data.eventId) || null,
+    type: cleanProviderValue(payload.type || payload.eventType || 'payment.updated') || 'payment.updated',
+    purchaseId: cleanProviderValue(data.purchaseId || data.merchantReference || payload.purchaseId) || null,
+    providerCheckoutId: cleanProviderValue(data.providerCheckoutId || data.checkoutId || data.transactionId) || null,
+    amount: Number.isFinite(amount) ? Math.round(amount * 100) / 100 : null,
+    currency: cleanProviderValue(data.currency || payload.currency || 'EGP').toUpperCase(), status };
+}
+export async function validatePushDevice(input = {}) {
+  const token = cleanProviderValue(input.token);
+  const platform = cleanProviderValue(input.platform || 'android').toLowerCase();
+  if (token.length < 20 || token.length > 4096 || /\s/.test(token)) return { ok: false, error: 'رمز جهاز الإشعارات غير صحيح' };
+  if (!['android','ios','web'].includes(platform)) return { ok: false, error: 'منصة جهاز الإشعارات غير صحيحة' };
+  return { ok: true, token, platform, tokenHash: await sha256Hex(`:${token}`) };
+}
+
 const newId = (prefix) => `${prefix}_${crypto.randomUUID()}`;
 const referralCode = () => `ING-${bytesToHex(crypto.getRandomValues(new Uint8Array(4))).toUpperCase()}`;
 function httpError(status, message) {
@@ -311,14 +383,46 @@ async function ensureSeedData(db, env) {
     id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id), order_id TEXT REFERENCES orders(id),
     type TEXT NOT NULL, reason TEXT NOT NULL, suspended_until TEXT NOT NULL, created_at TEXT NOT NULL
   )`);
+  await db.run(`CREATE TABLE IF NOT EXISTS provider_events (
+    id TEXT PRIMARY KEY, provider TEXT NOT NULL, event_id TEXT NOT NULL,
+    event_type TEXT NOT NULL, entity_type TEXT, entity_id TEXT,
+    payload_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'received',
+    received_at TEXT NOT NULL, processed_at TEXT, UNIQUE(provider,event_id))`);
+  await db.run(`CREATE TABLE IF NOT EXISTS phone_verification_challenges (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+    phone_e164 TEXT NOT NULL, phone_hash TEXT NOT NULL, code_hash TEXT,
+    provider TEXT, provider_message_id TEXT, status TEXT NOT NULL DEFAULT 'pending_provider',
+    attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5,
+    expires_at TEXT NOT NULL, verified_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+  await db.run(`CREATE TABLE IF NOT EXISTS push_devices (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+    provider TEXT NOT NULL DEFAULT 'fcm', platform TEXT NOT NULL,
+    token TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'active',
+    last_seen_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+  await db.run(`CREATE TABLE IF NOT EXISTS notification_deliveries (
+    id TEXT PRIMARY KEY, notification_id TEXT NOT NULL REFERENCES notifications(id),
+    user_id TEXT NOT NULL REFERENCES users(id), device_id TEXT REFERENCES push_devices(id),
+    channel TEXT NOT NULL DEFAULT 'fcm', status TEXT NOT NULL DEFAULT 'pending_provider',
+    provider_message_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, last_error TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(notification_id,device_id,channel))`);
   await db.run(`CREATE TABLE IF NOT EXISTS saved_passengers (
     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
     relationship TEXT NOT NULL, gender TEXT NOT NULL, phone TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
   )`);
   for (const [table, column, definition] of [
     ['users', 'gender', 'TEXT'], ['users', 'order_suspended_until', 'TEXT'],
-    ['users', 'suspension_reason', 'TEXT'], ['orders', 'ride_vehicle_type', 'TEXT'],
-    ['orders', 'preferred_captain_gender', "TEXT DEFAULT 'any'"], ['orders','passenger_gender','TEXT'], ['orders','passenger_relationship','TEXT'], ['orders','passenger_name','TEXT'], ['orders','passenger_phone','TEXT'], ['orders','recipient_name','TEXT'], ['orders','recipient_phone','TEXT'],
+    ['users', 'suspension_reason', 'TEXT'], ['users','phone_verified_at','TEXT'],
+    ['users','phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"],
+    ['point_purchases','provider','TEXT'], ['point_purchases','provider_checkout_id','TEXT'],
+    ['point_purchases','provider_status','TEXT'], ['point_purchases','currency',"TEXT NOT NULL DEFAULT 'EGP'"],
+    ['point_purchases','idempotency_key','TEXT'], ['point_purchases','checkout_url','TEXT'],
+    ['point_purchases','expires_at','TEXT'], ['point_purchases','confirmed_at','TEXT'],
+    ['orders', 'ride_vehicle_type', 'TEXT'],
+    ['orders', 'preferred_captain_gender', "TEXT DEFAULT 'any'"], ['orders','passenger_gender','TEXT'], ['orders','passenger_relationship','TEXT'], ['orders','passenger_name','TEXT'], ['orders','passenger_phone','TEXT'], ['orders','recipient_name','TEXT'], ['orders','recipient_phone','TEXT'], ['orders','pre_dispute_status','TEXT'],
+    ['users','verification_document_reference','TEXT'], ['users','verification_note','TEXT'],
+    ['users','verification_reviewed_at','TEXT'], ['users','verification_reviewed_by','TEXT'],
+    ['notifications','read_at','TEXT'], ['complaints','resolution_note','TEXT'],
+    ['complaints','resolution_outcome','TEXT'], ['complaints','resolved_by','TEXT'], ['complaints','resolved_at','TEXT'],
   ]) {
     const columns = await db.all(`PRAGMA table_info(${table})`);
     if (!columns.some((c) => c.name === column)) {
@@ -332,6 +436,11 @@ async function ensureSeedData(db, env) {
     ['CREATE INDEX IF NOT EXISTS idx_orders_captain_created ON orders(captain_id, created_at DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC)', []],
+    ['CREATE UNIQUE INDEX IF NOT EXISTS idx_point_purchases_idempotency ON point_purchases(idempotency_key) WHERE idempotency_key IS NOT NULL', []],
+    ['CREATE INDEX IF NOT EXISTS idx_provider_events_entity ON provider_events(entity_type,entity_id,received_at DESC)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_phone_challenges_user ON phone_verification_challenges(user_id,created_at DESC)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_push_devices_user ON push_devices(user_id,status)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_notification_deliveries_status ON notification_deliveries(status,next_attempt_at)', []],
   ]);
   await db.batch(tiers.map(([id, min, max, fee]) => [
     `INSERT OR IGNORE INTO fee_tiers(id,min_fare,max_fare,fee,active,created_by,created_at)
@@ -389,7 +498,7 @@ function corsHeaders(request, env = {}) {
   if (origin) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Credentials'] = 'true';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Request-Id';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Request-Id, Idempotency-Key';
     headers['Access-Control-Expose-Headers'] = 'X-Request-Id, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset';
     headers['Access-Control-Allow-Methods'] = 'GET,POST,PUT,PATCH,DELETE,OPTIONS';
     headers.Vary = 'Origin';
@@ -402,11 +511,14 @@ function json(request, status, payload, extraHeaders = {}, env = {}) {
     headers: { ...corsHeaders(request, env), ...extraHeaders },
   });
 }
-async function readJson(request) {
+async function readRawBody(request) {
   const length = Number(request.headers.get('Content-Length') || 0);
   if (length > MAX_JSON_BYTES) throw httpError(413, 'حجم الطلب كبير جدًا');
   const text = await request.text();
   if (new TextEncoder().encode(text).length > MAX_JSON_BYTES) throw httpError(413, 'حجم الطلب كبير جدًا');
+  return text;
+}
+function parseJsonBody(text) {
   if (!text.trim()) return {};
   try { return JSON.parse(text); } catch { throw httpError(400, 'JSON غير صحيح'); }
 }
@@ -461,6 +573,7 @@ class ApiContext {
     this.db = new Db(this.env.DB);
     this.user = null;
     this._feeTiers = null;
+    this.providers = providerStatus(this.env);
   }
   async audit(actorId, entity, entityId, action, metadata = {}) {
     await this.db.run(
@@ -469,17 +582,64 @@ class ApiContext {
     );
   }
   async notify(userId, title, body, orderId = null) {
-    if (!userId) return;
+    if (!userId) return null;
+    const notificationId = newId('ntf');
     await this.db.run(
-      'INSERT INTO notifications VALUES(?,?,?,?,?,0,?)',
-      newId('ntf'), userId, title, body, orderId, nowIso(),
+      'INSERT INTO notifications(id,user_id,title,body,order_id,is_read,created_at) VALUES(?,?,?,?,?,0,?)',
+      notificationId, userId, title, body, orderId, nowIso(),
     );
+    const deliveryStatus = this.providers.push.configured ? 'pending_provider' : 'skipped_provider_not_configured';
+    const devices = await this.db.all("SELECT id FROM push_devices WHERE user_id=? AND status='active'", userId);
+    for (const device of devices) {
+      await this.db.run(`INSERT OR IGNORE INTO notification_deliveries
+        (id,notification_id,user_id,device_id,channel,status,attempts,created_at,updated_at)
+        VALUES(?,?,?,?, 'fcm', ?,0,?,?)`,
+        newId('dlv'), notificationId, userId, device.id, deliveryStatus, nowIso(), nowIso());
+    }
+    return notificationId;
+  }
+  purchaseView(purchase) {
+    if (!purchase) return null;
+    return { ...purchase, checkout: {
+      status: purchase.status === 'pending'
+        ? (purchase.provider_status || (purchase.provider ? 'pending_provider' : 'pending_manual_review'))
+        : purchase.status,
+      provider: purchase.provider || null,
+      providerCheckoutId: purchase.provider_checkout_id || null,
+      checkoutUrl: purchase.checkout_url || null,
+      currency: purchase.currency || 'EGP',
+      nextAction: purchase.status !== 'pending' ? 'none' : purchase.checkout_url ? 'redirect_to_provider' : 'awaiting_confirmation',
+    } };
+  }
+  async confirmPointPurchase(purchase, actorId, method, reference = null) {
+    const changed = await this.db.run(`UPDATE point_purchases
+      SET status='confirmed', confirmed_by=?, payment_reference=COALESCE(?,payment_reference),
+          provider_status=?, confirmed_at=?, updated_at=? WHERE id=? AND status='pending'`,
+      actorId, reference, method, nowIso(), nowIso(), purchase.id);
+    if (!changesOf(changed)) return false;
+    await this.db.batch([
+      [`INSERT INTO point_wallets VALUES(?,?) ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance`,
+        [purchase.captain_id, purchase.points]],
+      [`INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)`,
+        [newId('led'), purchase.captain_id, null, 'negotiation_points_purchase', purchase.amount,
+          `point_purchase:${purchase.id}`, JSON.stringify({ points: purchase.points, method }), nowIso()]],
+    ]);
+    await this.notify(purchase.captain_id, 'تمت إضافة نقاط التفاوض', `أُضيفت ${purchase.points} نقطة إلى رصيدك.`);
+    return true;
   }
   async flag(userId, orderId, reason, severity = 'medium') {
     await this.db.run(
       'INSERT INTO fraud_flags VALUES(?,?,?,?,?,?,?)',
       newId('flg'), userId, orderId, reason, severity, 'open', nowIso(),
     );
+  }
+  csvCell(value) {
+    let text = value === null || value === undefined ? '' : String(value);
+    if (/^[=+\-@]/.test(text)) text = `'${text}`;
+    return `"${text.replaceAll('"', '""')}"`;
+  }
+  toCsv(rows, columns) {
+    return [columns.join(','), ...rows.map((row) => columns.map((c) => this.csvCell(row[c])).join(','))].join('\n');
   }
   async feeTiers() {
     if (!this._feeTiers) {
@@ -582,11 +742,14 @@ class ApiContext {
       id: user.id, role: user.role, name: user.name,
       phone: String(user.phone || '').startsWith('google:') ? '' : user.phone,
       needsPhone: String(user.phone || '').startsWith('google:'),
+      phoneVerified: Boolean(user.phone_verified_at),
+      phoneVerificationStatus: user.phone_verification_status || 'unverified',
+      phoneVerifiedAt: user.phone_verified_at || null,
       authProvider: (await this.db.one(
         'SELECT provider FROM auth_identities WHERE user_id=?', user.id,
       ))?.provider || 'password',
       email: user.email,
-      status: user.status, verificationStatus: user.verification_status,
+      status: user.status, verificationStatus: user.verification_status, verificationNote: user.verification_note || null, verificationDocumentReference: user.verification_document_reference || null, verificationReviewedAt: user.verification_reviewed_at || null,
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
       gender: user.gender || null, needsGender: !this.validGender(user.gender),
       orderSuspension: this.orderSuspension(user),
@@ -763,7 +926,8 @@ export async function handleRequest(request, env = {}) {
 
   const ctx = new ApiContext(request, env);
   await ensureSeedData(ctx.db, ctx.env);
-  let body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readJson(request) : {};
+  const rawBody = ['POST', 'PUT', 'PATCH'].includes(method) ? await readRawBody(request) : '';
+  let body = parseJsonBody(rawBody);
   await ctx.authenticate();
   const user = ctx.user;
 
@@ -790,10 +954,62 @@ export async function handleRequest(request, env = {}) {
       feeTiers: tiers,
       feeAbove200Configured: tiers.some((t) => t.minFare > 200 || t.maxFare === null || t.maxFare > 200),
       mapsProvider: env.GOOGLE_MAPS_API_KEY ? 'google-configured' : 'openstreetmap-manual-fallback',
-      paymentProviderConfigured: Boolean(env.PAYMENT_PROVIDER && env.PAYMENT_API_KEY),
-      pushConfigured: Boolean(env.FCM_SERVER_KEY || env.FIREBASE_PROJECT_ID),
+      paymentProviderConfigured: ctx.providers.payment.configured,
+      phoneVerificationConfigured: ctx.providers.phoneVerification.configured,
+      pushConfigured: ctx.providers.push.configured,
+      providers: ctx.providers,
       googleSignInConfigured: true,
     });
+  }
+
+
+  const paymentWebhook = pathname.match(/^\/api\/webhooks\/payment\/([a-z0-9_-]+)$/i);
+  if (method === 'POST' && paymentWebhook) {
+    rateLimit(request, 'webhook', paymentWebhook[1].toLowerCase());
+    const provider = paymentWebhook[1].toLowerCase();
+    const status = ctx.providers.payment;
+    if (!status.configured || status.provider !== provider) {
+      const error = httpError(503, 'بوابة الدفع غير مفعلة'); error.code = 'provider_not_configured'; throw error;
+    }
+    if (!await verifyHmacWebhook({ rawBody,
+      signature: request.headers.get('x-ingobia-signature') || request.headers.get('x-payment-signature'),
+      timestamp: request.headers.get('x-ingobia-timestamp') || request.headers.get('x-payment-timestamp'),
+      secret: env.PAYMENT_WEBHOOK_SECRET })) {
+      const error = httpError(401, 'توقيع إشعار الدفع غير صحيح'); error.code = 'invalid_webhook_signature'; throw error;
+    }
+    const event = normalizePaymentWebhookEvent(body);
+    if (!event.eventId || !event.status) throw httpError(422, 'حدث دفع غير مكتمل');
+    const existingEvent = await ctx.db.one('SELECT * FROM provider_events WHERE provider=? AND event_id=?', provider, event.eventId);
+    if (existingEvent) return json(request, 200, { ok: true, duplicate: true, status: existingEvent.status });
+    const purchase = event.purchaseId ? await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', event.purchaseId)
+      : event.providerCheckoutId ? await ctx.db.one('SELECT * FROM point_purchases WHERE provider=? AND provider_checkout_id=?', provider, event.providerCheckoutId) : null;
+    const eventRowId = newId('evt');
+    try {
+      await ctx.db.run(`INSERT INTO provider_events (id,provider,event_id,event_type,entity_type,entity_id,payload_hash,status,received_at)
+        VALUES(?,?,?,?, 'point_purchase', ?, ?, 'received', ?)`,
+        eventRowId, provider, event.eventId, event.type, purchase?.id || null, await sha256Hex(rawBody), nowIso());
+    } catch {
+      const duplicate = await ctx.db.one('SELECT * FROM provider_events WHERE provider=? AND event_id=?', provider, event.eventId);
+      if (duplicate) return json(request, 200, { ok: true, duplicate: true, status: duplicate.status });
+      throw httpError(500, 'تعذر تسجيل حدث الدفع');
+    }
+    let outcome = 'ignored';
+    if (purchase && purchase.status === 'pending') {
+      const amountMatches = event.amount !== null && Math.abs(event.amount - purchase.amount) < 0.005;
+      const currencyMatches = event.currency === (purchase.currency || 'EGP');
+      if (event.status === 'confirmed' && amountMatches && currencyMatches) {
+        outcome = await ctx.confirmPointPurchase(purchase, null, 'provider_webhook', event.providerCheckoutId) ? 'processed' : 'ignored';
+      } else if (event.status === 'rejected') {
+        const changed = await ctx.db.run("UPDATE point_purchases SET status='rejected', provider_status='provider_rejected', updated_at=? WHERE id=? AND status='pending'", nowIso(), purchase.id);
+        outcome = changesOf(changed) ? 'processed' : 'ignored';
+      } else if (event.status === 'pending') {
+        await ctx.db.run("UPDATE point_purchases SET provider_status='pending_provider', updated_at=? WHERE id=? AND status='pending'", nowIso(), purchase.id);
+        outcome = 'processed';
+      } else { outcome = 'rejected_mismatch'; await ctx.flag(purchase.captain_id, null, 'Payment webhook amount/currency mismatch', 'high'); }
+    }
+    await ctx.db.run('UPDATE provider_events SET status=?, processed_at=? WHERE id=?', outcome, nowIso(), eventRowId);
+    await ctx.audit(null, 'provider_event', eventRowId, `payment_webhook_${outcome}`, { provider, eventId: event.eventId, purchaseId: purchase?.id || null, status: event.status });
+    return json(request, 200, { ok: true, duplicate: false, status: outcome, purchaseId: purchase?.id || null });
   }
 
   if (method === 'POST' && pathname === '/api/auth/register') {
@@ -937,7 +1153,11 @@ export async function handleRequest(request, env = {}) {
     }
     const gender = body.gender === undefined ? user.gender : ctx.validGender(body.gender);
     if (body.gender !== undefined && !gender) throw httpError(422, 'اختر النوع');
-    await ctx.db.run('UPDATE users SET phone=?, gender=? WHERE id=?', phone, gender, user.id);
+    const phoneChanged = phone !== user.phone;
+    await ctx.db.run(`UPDATE users SET phone=?, gender=?,
+      phone_verified_at=CASE WHEN ? THEN NULL ELSE phone_verified_at END,
+      phone_verification_status=CASE WHEN ? THEN 'unverified' ELSE phone_verification_status END
+      WHERE id=?`, phone, gender, phoneChanged ? 1 : 0, phoneChanged ? 1 : 0, user.id);
     await ctx.audit(user.id, 'user', user.id, 'phone_updated', {});
     return json(request, 200, {
       user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', user.id)),
@@ -959,8 +1179,96 @@ export async function handleRequest(request, env = {}) {
       notifications: await ctx.db.all(
         'SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 30', user.id,
       ),
+      unreadNotifications: (await ctx.db.one('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)).c,
     });
   }
+  if (pathname === '/api/me/notifications' && method === 'GET') {
+    ctx.requireRole(['customer', 'captain', 'admin']);
+    const unreadOnly = url.searchParams.get('unread') === '1';
+    const rows = await ctx.db.all(`SELECT * FROM notifications WHERE user_id=? ${unreadOnly ? 'AND is_read=0' : ''} ORDER BY created_at DESC LIMIT 100`, user.id);
+    return json(request, 200, { notifications: rows, unreadNotifications: (await ctx.db.one('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)).c });
+  }
+  if (pathname === '/api/me/notifications/read-all' && method === 'POST') {
+    ctx.requireRole(['customer', 'captain', 'admin']);
+    await ctx.db.run('UPDATE notifications SET is_read=1, read_at=COALESCE(read_at,?) WHERE user_id=? AND is_read=0', nowIso(), user.id);
+    return json(request, 200, { ok: true, unreadNotifications: 0 });
+  }
+  const notificationRead = pathname.match(/^\/api\/me\/notifications\/([^/]+)\/read$/);
+  if (notificationRead && method === 'POST') {
+    ctx.requireRole(['customer', 'captain', 'admin']);
+    const row = await ctx.db.one('SELECT * FROM notifications WHERE id=? AND user_id=?', notificationRead[1], user.id);
+    if (!row) throw httpError(404, 'الإشعار غير موجود');
+    await ctx.db.run('UPDATE notifications SET is_read=1, read_at=COALESCE(read_at,?) WHERE id=?', nowIso(), row.id);
+    return json(request, 200, { ok: true, unreadNotifications: (await ctx.db.one('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)).c });
+  }
+
+  if (method === 'POST' && pathname === '/api/me/phone/verification/start') {
+    ctx.requireRole(['customer', 'captain', 'admin']); rateLimit(request, 'phone-verification', user.id);
+    const phoneE164 = normalizeEgyptPhone(body.phone || user.phone);
+    if (!phoneE164) throw httpError(422, 'اكتب رقم هاتف مصري صحيح');
+    const status = ctx.providers.phoneVerification;
+    const challengeId = newId('phv');
+    const expiresAt = new Date(Date.now() + status.codeTtlSeconds * 1000).toISOString();
+    await ctx.db.batch([
+      ["UPDATE phone_verification_challenges SET status='expired', updated_at=? WHERE user_id=? AND status IN ('pending','pending_provider')", [nowIso(), user.id]],
+      [`INSERT INTO phone_verification_challenges
+        (id,user_id,phone_e164,phone_hash,code_hash,provider,status,attempts,max_attempts,expires_at,created_at,updated_at)
+        VALUES(?,?,?,?,NULL,?,'pending_provider',0,?,?,?,?)`,
+        [challengeId, user.id, phoneE164, await sha256Hex(`${env.PHONE_VERIFICATION_PEPPER || ''}:${phoneE164}`),
+          status.provider, status.maxAttempts, expiresAt, nowIso(), nowIso()]],
+      ["UPDATE users SET phone_verification_status='pending_provider' WHERE id=?", [user.id]],
+    ]);
+    await ctx.audit(user.id, 'phone_verification', challengeId, 'created_pending_provider', { provider: status.provider, configured: status.configured });
+    return json(request, 202, { challenge: { id: challengeId, status: 'pending_provider', expiresAt, provider: status.provider },
+      message: status.configured ? 'طلب التحقق مسجل بانتظار تفعيل مزود الرسائل.' : 'طلب التحقق مسجل بانتظار مراجعة الإدارة؛ لم يُرسل رمز بعد.' });
+  }
+  if (method === 'POST' && pathname === '/api/me/phone/verification/verify') {
+    ctx.requireRole(['customer', 'captain', 'admin']); rateLimit(request, 'phone-verification', user.id);
+    const challenge = await ctx.db.one('SELECT * FROM phone_verification_challenges WHERE id=? AND user_id=?', String(body.challengeId || ''), user.id);
+    if (!challenge) throw httpError(404, 'طلب التحقق غير موجود');
+    if (challenge.status === 'verified') return json(request, 200, { ok: true, status: 'verified' });
+    if (!challenge.code_hash) { const e = httpError(409, 'لم يُرسل رمز تحقق بعد'); e.code = 'verification_not_sent'; throw e; }
+    if (new Date(challenge.expires_at) <= new Date()) {
+      await ctx.db.run("UPDATE phone_verification_challenges SET status='expired', updated_at=? WHERE id=?", nowIso(), challenge.id);
+      throw httpError(410, 'انتهت صلاحية رمز التحقق');
+    }
+    if (challenge.attempts >= challenge.max_attempts) throw httpError(429, 'تجاوزت محاولات التحقق');
+    const expected = await sha256Hex(`${env.PHONE_VERIFICATION_PEPPER || ''}:${challenge.id}:${challenge.phone_e164}:${String(body.code || '').trim()}`);
+    if (expected !== challenge.code_hash) {
+      const attempts = challenge.attempts + 1;
+      await ctx.db.run('UPDATE phone_verification_challenges SET attempts=?, status=?, updated_at=? WHERE id=?',
+        attempts, attempts >= challenge.max_attempts ? 'failed' : challenge.status, nowIso(), challenge.id);
+      throw httpError(422, 'رمز التحقق غير صحيح');
+    }
+    await ctx.db.batch([
+      ["UPDATE phone_verification_challenges SET status='verified', verified_at=?, updated_at=? WHERE id=?", [nowIso(), nowIso(), challenge.id]],
+      ["UPDATE users SET phone=?, phone_verified_at=?, phone_verification_status='verified' WHERE id=?", [challenge.phone_e164, nowIso(), user.id]],
+    ]);
+    await ctx.audit(user.id, 'phone_verification', challenge.id, 'verified', { method: 'otp' });
+    return json(request, 200, { ok: true, status: 'verified', user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', user.id)) });
+  }
+  if (method === 'POST' && pathname === '/api/me/push-devices') {
+    ctx.requireRole(['customer', 'captain', 'admin']);
+    const device = await validatePushDevice(body);
+    if (!device.ok) throw httpError(422, device.error);
+    const existing = await ctx.db.one('SELECT * FROM push_devices WHERE token_hash=?', device.tokenHash);
+    const deviceId = existing?.id || newId('dev');
+    if (existing) await ctx.db.run("UPDATE push_devices SET user_id=?, platform=?, token=?, status='active', last_seen_at=?, updated_at=? WHERE id=?",
+      user.id, device.platform, device.token, nowIso(), nowIso(), deviceId);
+    else await ctx.db.run(`INSERT INTO push_devices (id,user_id,provider,platform,token,token_hash,status,last_seen_at,created_at,updated_at)
+      VALUES(?,?,'fcm',?,?,?,'active',?,?,?)`, deviceId, user.id, device.platform, device.token, device.tokenHash, nowIso(), nowIso(), nowIso());
+    await ctx.audit(user.id, 'push_device', deviceId, existing ? 'refreshed' : 'registered', { platform: device.platform });
+    return json(request, existing ? 200 : 201, { device: { id: deviceId, provider: 'fcm', platform: device.platform, status: 'active' }, push: ctx.providers.push });
+  }
+  const pushDeviceMatch = pathname.match(/^\/api\/me\/push-devices\/([^/]+)$/);
+  if (method === 'DELETE' && pushDeviceMatch) {
+    ctx.requireRole(['customer', 'captain', 'admin']);
+    const changed = await ctx.db.run("UPDATE push_devices SET status='disabled', updated_at=? WHERE id=? AND user_id=?", nowIso(), pushDeviceMatch[1], user.id);
+    if (!changesOf(changed)) throw httpError(404, 'جهاز الإشعارات غير موجود');
+    await ctx.audit(user.id, 'push_device', pushDeviceMatch[1], 'disabled', {});
+    return json(request, 200, { ok: true });
+  }
+
   if (pathname === '/api/me/passengers' && method === 'GET') {
     ctx.requireRole(['customer', 'admin']);
     const rows = user.role === 'admin'
@@ -999,10 +1307,12 @@ export async function handleRequest(request, env = {}) {
     if (String(current.phone).startsWith('google:')) throw httpError(422, 'أضف رقم هاتفك لإتمام التحقق');
     const gender = body.gender === undefined ? user.gender : ctx.validGender(body.gender);
     if (!gender) throw httpError(422, 'اختر النوع لإتمام التحقق');
+    const documentReference = String(body.documentReference || '').trim().slice(0, 120) || null;
     await ctx.db.run(
-      `UPDATE users SET vehicle_type=COALESCE(?,vehicle_type),
-       vehicle_plate=COALESCE(?,vehicle_plate), gender=?, verification_status=? WHERE id=?`,
-      body.vehicleType || null, body.vehiclePlate || null, gender, 'pending', user.id,
+      `UPDATE users SET vehicle_type=COALESCE(?,vehicle_type), vehicle_plate=COALESCE(?,vehicle_plate), gender=?,
+       verification_status='pending', verification_document_reference=COALESCE(?,verification_document_reference),
+       verification_note=NULL, verification_reviewed_at=NULL, verification_reviewed_by=NULL WHERE id=?`,
+      body.vehicleType || null, body.vehiclePlate || null, gender, documentReference, user.id,
     );
     await ctx.audit(user.id, 'user', user.id, 'verification_submitted', {
       hasDocumentReference: Boolean(body.documentReference),
@@ -1017,7 +1327,8 @@ export async function handleRequest(request, env = {}) {
     ctx.requireRole(['customer']);
     rateLimit(request, 'orders', user.id);
     if (String(user.phone || '').startsWith('google:')) {
-      throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
+      throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب')
+    if (ctx.providers.phoneVerification.required && !user.phone_verified_at) throw httpError(422, 'وثّق رقم هاتفك قبل إرسال الطلب');
     }
     if (body.type === 'ride' && body.savedPassengerId) {
       const saved = await ctx.db.one('SELECT * FROM saved_passengers WHERE id=? AND owner_id=?', body.savedPassengerId, user.id);
@@ -1536,9 +1847,11 @@ export async function handleRequest(request, env = {}) {
       if (order.customer_id !== user.id && order.captain_id !== user.id) {
         throw httpError(403, 'لست طرفًا في هذا الطلب');
       }
+      if (['completed','cancelled','disputed'].includes(order.status)) throw httpError(409, 'لا يمكن فتح نزاع على طلب منتهي أو متنازع عليه بالفعل');
+      await ctx.db.run('UPDATE orders SET pre_dispute_status=? WHERE id=?', order.status, orderId);
       const updated = await ctx.setOrderStatus(order, 'disputed', user.id, { reason: body.reason || null });
       await ctx.db.run(
-        'INSERT INTO complaints VALUES(?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO complaints(id,order_id,reporter_id,against_id,category,details,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
         newId('cmp'), orderId, user.id,
         user.id === order.customer_id ? order.captain_id : order.customer_id,
         'dispute', String(body.reason || 'نزاع على الطلب'), 'open', nowIso(), nowIso(),
@@ -1580,7 +1893,7 @@ export async function handleRequest(request, env = {}) {
       }
       const complaintId = newId('cmp');
       await ctx.db.run(
-        'INSERT INTO complaints VALUES(?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO complaints(id,order_id,reporter_id,against_id,category,details,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
         complaintId, orderId, user.id,
         user.id === order.customer_id ? order.captain_id : order.customer_id,
         String(body.category || 'general'),
@@ -1596,9 +1909,9 @@ export async function handleRequest(request, env = {}) {
     ctx.requireRole(['captain']);
     return json(request, 200, {
       points: await ctx.pointState(user.id),
-      purchases: await ctx.db.all(
+      purchases: (await ctx.db.all(
         'SELECT * FROM point_purchases WHERE captain_id=? ORDER BY created_at DESC', user.id,
-      ),
+      )).map((row) => ctx.purchaseView(row)),
       ledger: await ctx.db.all(
         'SELECT * FROM ledger WHERE user_id=? ORDER BY created_at DESC LIMIT 100', user.id,
       ),
@@ -1611,26 +1924,38 @@ export async function handleRequest(request, env = {}) {
     if (!Number.isInteger(points) || points < 1 || points > 100) {
       throw httpError(422, 'عدد النقاط من 1 إلى 100');
     }
-    const purchaseId = newId('pay');
     const amount = points * EXTRA_NEGOTIATION_PRICE;
+    const idempotencyKey = String(request.headers.get('Idempotency-Key') || body.idempotencyKey || '').trim().slice(0, 160) || null;
+    if (idempotencyKey) {
+      const existing = await ctx.db.one('SELECT * FROM point_purchases WHERE idempotency_key=?', idempotencyKey);
+      if (existing) {
+        if (existing.captain_id !== user.id || existing.points !== points) throw httpError(409, 'مفتاح عدم التكرار مستخدم لطلب مختلف');
+        return json(request, 200, { purchase: ctx.purchaseView(existing), duplicatePrevented: true, message: 'طلب الشراء مسجل بالفعل بانتظار التأكيد.' });
+      }
+    }
+    const purchaseId = newId('pay');
     const stamp = nowIso();
+    const payment = ctx.providers.payment;
+    const providerStatus = payment.configured ? 'pending_provider' : 'pending_manual_review';
     await ctx.db.run(
-      'INSERT INTO point_purchases VALUES(?,?,?,?,?,?,?,?,?)',
-      purchaseId, user.id, points, amount, 'pending', body.paymentReference || null, null, stamp, stamp,
+      `INSERT INTO point_purchases
+        (id,captain_id,points,amount,status,payment_reference,provider,provider_status,currency,idempotency_key,created_at,updated_at)
+       VALUES(?,?,?,?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
+      purchaseId, user.id, points, amount, body.paymentReference || null,
+      payment.provider, providerStatus, payment.currency, idempotencyKey, stamp, stamp,
     );
-    await ctx.audit(user.id, 'point_purchase', purchaseId, 'created_pending_payment', { points, amount });
+    await ctx.audit(user.id, 'point_purchase', purchaseId, 'created_pending_payment', { points, amount, provider: payment.provider, providerStatus });
     return json(request, 201, {
-      purchase: await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', purchaseId),
-      message: env.PAYMENT_PROVIDER
-        ? 'تم إنشاء طلب الشراء بانتظار تأكيد بوابة الدفع.'
-        : 'تم تسجيل طلب شراء النقاط. ستُضاف النقاط بعد تأكيد الدفع.',
+      purchase: ctx.purchaseView(await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', purchaseId)),
+      message: payment.configured ? 'تم إنشاء طلب الشراء بانتظار تأكيد بوابة الدفع.'
+        : 'تم تسجيل طلب شراء النقاط. ستُضاف النقاط بعد تأكيد الدفع أو مراجعة الإدارة.',
     });
   }
 
   if (method === 'GET' && pathname === '/api/rankings/captains') {
     const rows = await ctx.db.all("SELECT * FROM users WHERE role='captain' AND status='active'");
     const captains = (await Promise.all(rows.map((row) => ctx.publicUser(row))))
-      .map(({ gender, needsGender, orderSuspension, ...captain }) => captain).filter((captain) => captain.rankingEligible)
+      .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, ...captain }) => captain).filter((captain) => captain.rankingEligible)
       .sort((a, b) => b.rankingScore - a.rankingScore)
       .slice(0, 100);
     return json(request, 200, { captains, minimumCompletedOrders: RANKING_MIN_COMPLETED });
@@ -1638,7 +1963,7 @@ export async function handleRequest(request, env = {}) {
   if (method === 'GET' && pathname === '/api/rankings/customers') {
     const rows = await ctx.db.all("SELECT * FROM users WHERE role='customer' AND status='active'");
     const customers = (await Promise.all(rows.map((row) => ctx.publicUser(row))))
-      .map(({ gender, needsGender, orderSuspension, ...customer }) => customer).filter((customer) => customer.stats.customerCompletedOrders > 0)
+      .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, ...customer }) => customer).filter((customer) => customer.stats.customerCompletedOrders > 0)
       .sort((a, b) => b.rankingScore - a.rankingScore)
       .slice(0, 100);
     return json(request, 200, { customers });
@@ -1664,10 +1989,26 @@ export async function handleRequest(request, env = {}) {
   if (pathname.startsWith('/api/admin/')) {
     ctx.requireRole(['admin']);
     rateLimit(request, 'admin', user.id);
+    const adminExport = pathname.match(/^\/api\/admin\/export\/(orders|users|ledger|complaints)\.csv$/);
+    if (method === 'GET' && adminExport) {
+      const datasets = {
+        orders: ['SELECT id,customer_id,captain_id,type,status,purchase_estimate,proposed_fare,final_fare,platform_fee,created_at,completed_at FROM orders ORDER BY created_at DESC LIMIT 5000', ['id','customer_id','captain_id','type','status','purchase_estimate','proposed_fare','final_fare','platform_fee','created_at','completed_at']],
+        users: ['SELECT id,role,name,phone,email,status,verification_status,vehicle_type,vehicle_plate,fee_exempt_orders,created_at FROM users ORDER BY created_at DESC LIMIT 5000', ['id','role','name','phone','email','status','verification_status','vehicle_type','vehicle_plate','fee_exempt_orders','created_at']],
+        ledger: ['SELECT id,user_id,order_id,type,amount,reference,created_at FROM ledger ORDER BY created_at DESC LIMIT 5000', ['id','user_id','order_id','type','amount','reference','created_at']],
+        complaints: ['SELECT id,order_id,reporter_id,against_id,category,details,status,resolution_note,resolution_outcome,created_at,updated_at,resolved_at FROM complaints ORDER BY created_at DESC LIMIT 5000', ['id','order_id','reporter_id','against_id','category','details','status','resolution_note','resolution_outcome','created_at','updated_at','resolved_at']],
+      };
+      const [sql, columns] = datasets[adminExport[1]];
+      const rows = await ctx.db.all(sql);
+      await ctx.audit(user.id, 'export', adminExport[1], 'csv_exported', { rows: rows.length });
+      return new Response(`\ufeff${ctx.toCsv(rows, columns)}`, { status: 200, headers: {
+        ...corsHeaders(request, env), 'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="ingobia-${adminExport[1]}.csv"`,
+      } });
+    }
     if (method === 'GET' && pathname === '/api/admin/dashboard') {
       const [
         customers, captains, pendingCaptains, ordersCount, completedOrders,
-        openComplaints, platformFees, pendingPointPurchases,
+        openComplaints, platformFees, pendingPointPurchases, disputedOrders, verificationChangesRequested, verificationRejected, openFraudFlags,
         userRows, orderRows, complaints, fraudFlags, safetyViolations, pointPurchases, audit, ledger,
       ] = await Promise.all([
         ctx.db.one("SELECT COUNT(*) c FROM users WHERE role='customer'"),
@@ -1678,6 +2019,10 @@ export async function handleRequest(request, env = {}) {
         ctx.db.one("SELECT COUNT(*) c FROM complaints WHERE status='open'"),
         ctx.db.one("SELECT COALESCE(SUM(-amount),0) s FROM ledger WHERE type='platform_fee'"),
         ctx.db.one("SELECT COUNT(*) c FROM point_purchases WHERE status='pending'"),
+        ctx.db.one("SELECT COUNT(*) c FROM orders WHERE status='disputed'"),
+        ctx.db.one("SELECT COUNT(*) c FROM users WHERE role='captain' AND verification_status='changes_requested'"),
+        ctx.db.one("SELECT COUNT(*) c FROM users WHERE role='captain' AND verification_status='rejected'"),
+        ctx.db.one("SELECT COUNT(*) c FROM fraud_flags WHERE status='open'"),
         ctx.db.all('SELECT * FROM users ORDER BY created_at DESC LIMIT 200'),
         ctx.db.all('SELECT * FROM orders ORDER BY created_at DESC LIMIT 200'),
         ctx.db.all('SELECT * FROM complaints ORDER BY created_at DESC LIMIT 100'),
@@ -1686,6 +2031,11 @@ export async function handleRequest(request, env = {}) {
         ctx.db.all('SELECT * FROM point_purchases ORDER BY created_at DESC LIMIT 100'),
         ctx.db.all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100'),
         ctx.db.all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 100'),
+      ]);
+      const [providerEvents, phoneVerificationChallenges, notificationDeliveries] = await Promise.all([
+        ctx.db.all('SELECT id,provider,event_id,event_type,entity_type,entity_id,status,received_at,processed_at FROM provider_events ORDER BY received_at DESC LIMIT 100'),
+        ctx.db.all('SELECT id,user_id,phone_e164,provider,status,attempts,max_attempts,expires_at,verified_at,created_at FROM phone_verification_challenges ORDER BY created_at DESC LIMIT 100'),
+        ctx.db.all('SELECT id,notification_id,user_id,device_id,channel,status,attempts,next_attempt_at,last_error,created_at,updated_at FROM notification_deliveries ORDER BY created_at DESC LIMIT 100'),
       ]);
       return json(request, 200, {
         stats: {
@@ -1697,27 +2047,44 @@ export async function handleRequest(request, env = {}) {
           openComplaints: openComplaints.c,
           platformFees: platformFees.s,
           pendingPointPurchases: pendingPointPurchases.c,
+          disputedOrders: disputedOrders.c,
+          verificationChangesRequested: verificationChangesRequested.c,
+          verificationRejected: verificationRejected.c,
+          openFraudFlags: openFraudFlags.c,
         },
         users: await Promise.all(userRows.map((row) => ctx.publicUser(row))),
         orders: await Promise.all(orderRows.map((row) => ctx.orderView(row, user))),
         complaints,
         fraudFlags,
         safetyViolations,
-        pointPurchases,
+        pointPurchases: pointPurchases.map((row) => ctx.purchaseView(row)),
+        providers: ctx.providers,
+        providerEvents,
+        phoneVerificationChallenges,
+        notificationDeliveries,
         feeTiers: await ctx.feeTiers(),
         audit,
         ledger,
       });
     }
 
-    const adminUser = pathname.match(/^\/api\/admin\/users\/([^/]+)\/(verify|suspend|activate|lift-order-suspension)$/);
+    const adminUser = pathname.match(/^\/api\/admin\/users\/([^/]+)\/(verify|reject-verification|request-verification-changes|suspend|activate|lift-order-suspension)$/);
     if (method === 'POST' && adminUser) {
       const [, userId, action] = adminUser;
-      if (action === 'verify') {
-        await ctx.db.run(
-          "UPDATE users SET verification_status='verified' WHERE id=? AND role='captain'", userId,
-        );
-        await ctx.maybeGrantReferral(userId);
+      const target = await ctx.db.one('SELECT * FROM users WHERE id=?', userId);
+      if (!target) throw httpError(404, 'المستخدم غير موجود');
+      if (['verify','reject-verification','request-verification-changes'].includes(action)) {
+        if (target.role !== 'captain') throw httpError(422, 'التحقق للكباتن فقط');
+        if (target.verification_status !== 'pending') throw httpError(409, 'لا يوجد طلب تحقق بانتظار المراجعة');
+        const note = String(body.note || '').trim().slice(0, 500);
+        if (action !== 'verify' && note.length < 3) throw httpError(422, 'اكتب سبب الرفض أو التعديل المطلوب');
+        const next = action === 'verify' ? 'verified' : action === 'reject-verification' ? 'rejected' : 'changes_requested';
+        const changed = await ctx.db.run(
+          `UPDATE users SET verification_status=?, verification_note=?, verification_reviewed_at=?, verification_reviewed_by=?
+           WHERE id=? AND verification_status='pending'`, next, note || null, nowIso(), user.id, userId);
+        if (!changesOf(changed)) throw httpError(409, 'لا يوجد طلب تحقق بانتظار المراجعة');
+        await ctx.notify(userId, next === 'verified' ? 'تم اعتماد حسابك ككابتن' : next === 'rejected' ? 'لم يتم اعتماد التحقق' : 'مطلوب تعديل بيانات التحقق', note || 'يمكنك الآن استقبال الطلبات.');
+        if (next === 'verified') await ctx.maybeGrantReferral(userId);
       }
       if (action === 'suspend') {
         await ctx.db.run("UPDATE users SET status='suspended' WHERE id=? AND role<>'admin'", userId);
@@ -1728,10 +2095,36 @@ export async function handleRequest(request, env = {}) {
       if (action === 'lift-order-suspension') {
         await ctx.db.run('UPDATE users SET order_suspended_until=NULL, suspension_reason=NULL WHERE id=?', userId);
       }
-      await ctx.audit(user.id, 'user', userId, `admin_${action}`, {});
+      await ctx.audit(user.id, 'user', userId, `admin_${action}`, { note: String(body.note || '').trim().slice(0, 500) || null });
       return json(request, 200, {
         user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', userId)),
       });
+    }
+
+
+    const adminPhone = pathname.match(/^\/api\/admin\/users\/([^/]+)\/phone-verification\/(confirm|reject)$/);
+    if (method === 'POST' && adminPhone) {
+      const [, userId, action] = adminPhone;
+      const target = await ctx.db.one('SELECT * FROM users WHERE id=?', userId);
+      if (!target) throw httpError(404, 'المستخدم غير موجود');
+      const phoneE164 = normalizeEgyptPhone(body.phone || target.phone);
+      if (!phoneE164) throw httpError(422, 'رقم هاتف مصري صحيح مطلوب للتأكيد اليدوي');
+      const note = String(body.note || '').trim().slice(0, 500);
+      if (note.length < 3) throw httpError(422, 'اكتب سبب التأكيد أو الرفض اليدوي');
+      if (action === 'confirm') {
+        await ctx.db.batch([
+          ["UPDATE users SET phone=?, phone_verified_at=?, phone_verification_status='verified' WHERE id=?", [phoneE164, nowIso(), userId]],
+          ["UPDATE phone_verification_challenges SET status='verified', verified_at=?, updated_at=? WHERE user_id=? AND status IN ('pending','pending_provider')", [nowIso(), nowIso(), userId]],
+        ]);
+      } else {
+        await ctx.db.batch([
+          ["UPDATE users SET phone_verified_at=NULL, phone_verification_status='failed' WHERE id=?", [userId]],
+          ["UPDATE phone_verification_challenges SET status='failed', updated_at=? WHERE user_id=? AND status IN ('pending','pending_provider')", [nowIso(), userId]],
+        ]);
+      }
+      await ctx.audit(user.id, 'phone_verification', userId, `admin_${action}`, { note, method: 'manual_admin_fallback' });
+      await ctx.notify(userId, action === 'confirm' ? 'تم توثيق رقم هاتفك' : 'لم يتم توثيق رقم هاتفك', note);
+      return json(request, 200, { user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', userId)) });
     }
 
     const adminPurchase = pathname.match(/^\/api\/admin\/point-purchases\/([^/]+)\/(confirm|reject)$/);
@@ -1740,36 +2133,23 @@ export async function handleRequest(request, env = {}) {
       const purchase = await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', purchaseId);
       if (!purchase) throw httpError(404, 'طلب الشراء غير موجود');
       if (purchase.status === 'pending') {
-        const nextStatus = action === 'confirm' ? 'confirmed' : 'rejected';
-        const changed = await ctx.db.run(
-          `UPDATE point_purchases SET status=?, confirmed_by=?, updated_at=?
-           WHERE id=? AND status='pending'`,
-          nextStatus, user.id, nowIso(), purchaseId,
-        );
-        if (changesOf(changed) && action === 'confirm') {
-          await ctx.db.batch([
-            [`INSERT INTO point_wallets VALUES(?,?)
-              ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance`,
-              [purchase.captain_id, purchase.points]],
-            [`INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)`, [
-              newId('led'), purchase.captain_id, null, 'negotiation_points_purchase',
-              purchase.amount, `point_purchase:${purchaseId}`,
-              JSON.stringify({ points: purchase.points }), nowIso(),
-            ]],
-          ]);
-          await ctx.notify(
-            purchase.captain_id, 'تمت إضافة نقاط التفاوض',
-            `أُضيفت ${purchase.points} نقطة إلى رصيدك.`,
+        let changed = false;
+        if (action === 'confirm') {
+          changed = await ctx.confirmPointPurchase(purchase, user.id, 'manual_admin_fallback', body.paymentReference || null);
+        } else {
+          const result = await ctx.db.run(
+            "UPDATE point_purchases SET status='rejected', confirmed_by=?, provider_status='admin_rejected', updated_at=? WHERE id=? AND status='pending'",
+            user.id, nowIso(), purchaseId,
           );
+          changed = changesOf(result) > 0;
         }
-        if (changesOf(changed)) {
-          await ctx.audit(user.id, 'point_purchase', purchaseId, `admin_${action}`, {
-            points: purchase.points, amount: purchase.amount,
-          });
-        }
+        if (changed) await ctx.audit(user.id, 'point_purchase', purchaseId, `admin_${action}`, {
+          points: purchase.points, amount: purchase.amount, method: 'manual_admin_fallback',
+          note: String(body.note || '').trim().slice(0, 500) || null,
+        });
       }
       return json(request, 200, {
-        purchase: await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', purchaseId),
+        purchase: ctx.purchaseView(await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', purchaseId)),
       });
     }
 
@@ -1797,18 +2177,47 @@ export async function handleRequest(request, env = {}) {
       return json(request, 201, { feeTiers: await ctx.feeTiers() });
     }
 
+    const adminFeeTier = pathname.match(/^\/api\/admin\/fee-tiers\/([^/]+)\/deactivate$/);
+    if (method === 'POST' && adminFeeTier) {
+      const tier = await ctx.db.one('SELECT * FROM fee_tiers WHERE id=? AND active=1', adminFeeTier[1]);
+      if (!tier) throw httpError(404, 'شريحة الرسوم غير موجودة أو غير نشطة');
+      await ctx.db.run('UPDATE fee_tiers SET active=0 WHERE id=? AND active=1', tier.id);
+      ctx._feeTiers = null;
+      await ctx.audit(user.id, 'fee_tier', tier.id, 'deactivated', { minFare: tier.min_fare, maxFare: tier.max_fare, fee: tier.fee });
+      return json(request, 200, { feeTiers: await ctx.feeTiers() });
+    }
     const adminComplaint = pathname.match(/^\/api\/admin\/complaints\/([^/]+)\/status$/);
     if (method === 'POST' && adminComplaint) {
       const status = body.status;
       if (!['open', 'reviewing', 'proven', 'rejected', 'resolved'].includes(status)) {
         throw httpError(422, 'حالة شكوى غير صحيحة');
       }
+      const complaint = await ctx.db.one('SELECT * FROM complaints WHERE id=?', adminComplaint[1]);
+      if (!complaint) throw httpError(404, 'الشكوى غير موجودة');
+      const terminal = ['proven','rejected','resolved'].includes(status);
+      const note = String(body.note || '').trim().slice(0, 1000);
+      if (terminal && note.length < 3) throw httpError(422, 'اكتب ملخص قرار الإدارة');
+      const outcome = body.outcome || null;
+      if (outcome && !['resume','cancel'].includes(outcome)) throw httpError(422, 'نتيجة النزاع غير صحيحة');
       await ctx.db.run(
-        'UPDATE complaints SET status=?, updated_at=? WHERE id=?',
-        status, nowIso(), adminComplaint[1],
-      );
-      await ctx.audit(user.id, 'complaint', adminComplaint[1], `status:${status}`, {});
-      return json(request, 200, { ok: true });
+        `UPDATE complaints SET status=?, resolution_note=?, resolution_outcome=?, resolved_by=?, resolved_at=?, updated_at=? WHERE id=?`,
+        status, terminal ? note : complaint.resolution_note, outcome, terminal ? user.id : complaint.resolved_by,
+        terminal ? nowIso() : complaint.resolved_at, nowIso(), complaint.id);
+      let order = complaint.order_id ? await ctx.db.one('SELECT * FROM orders WHERE id=?', complaint.order_id) : null;
+      if (terminal && complaint.category === 'dispute' && order?.status === 'disputed') {
+        const nextStatus = outcome === 'cancel' ? 'cancelled' : (order.pre_dispute_status || (order.captain_id ? 'captain_selected' : 'published'));
+        await ctx.db.run('UPDATE orders SET status=?, cancelled_by=?, pre_dispute_status=NULL, updated_at=? WHERE id=? AND status=?',
+          nextStatus, nextStatus === 'cancelled' ? user.id : order.cancelled_by, nowIso(), order.id, 'disputed');
+        if (nextStatus === 'cancelled') await ctx.db.run("UPDATE offers SET status='rejected', updated_at=? WHERE order_id=? AND status='pending'", nowIso(), order.id);
+        await ctx.audit(user.id, 'order', order.id, 'dispute_resolved', { complaintId: complaint.id, status, outcome: outcome || 'resume', nextStatus, note });
+        order = await ctx.db.one('SELECT * FROM orders WHERE id=?', order.id);
+      }
+      await ctx.audit(user.id, 'complaint', complaint.id, `status:${status}`, { note: note || null, outcome });
+      if (terminal) {
+        await ctx.notify(complaint.reporter_id, 'قرار الإدارة في الشكوى', note, complaint.order_id);
+        if (complaint.against_id && complaint.against_id !== complaint.reporter_id) await ctx.notify(complaint.against_id, 'قرار الإدارة في الشكوى', note, complaint.order_id);
+      }
+      return json(request, 200, { ok: true, complaint: await ctx.db.one('SELECT * FROM complaints WHERE id=?', complaint.id), order: order ? await ctx.orderView(order, user) : null });
     }
   }
 

@@ -1,0 +1,317 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const providers = require('../src/providers');
+const { createApp } = require('../src/server');
+
+const root = path.join(__dirname, '..');
+
+async function withServer(options, fn) {
+  const server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true, ...options });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const req = async (pathname, { method = 'GET', token, body, rawBody, headers = {} } = {}) => {
+    const response = await fetch(`${base}${pathname}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...headers,
+      },
+      body: rawBody !== undefined ? rawBody : body ? JSON.stringify(body) : undefined,
+    });
+    return { status: response.status, data: await response.json().catch(() => ({})) };
+  };
+  try { await fn(req, server); }
+  finally { await new Promise((resolve) => server.close(resolve)); }
+}
+
+async function register(req, suffix, role = 'captain') {
+  const result = await req('/api/auth/register', {
+    method: 'POST',
+    body: {
+      role, name: `مستخدم ${suffix}`, phone: `0100000${suffix}`,
+      email: `user${suffix}@example.com`, password: 'password123', gender: 'male',
+      vehicleType: 'taxi', vehiclePlate: 'أ ب ج 123',
+    },
+  });
+  assert.equal(result.status, 201, JSON.stringify(result.data));
+  return result.data;
+}
+
+test('provider status never claims configured/sent from partial env', async () => {
+  const empty = providers.providerStatus({});
+  assert.equal(empty.payment.configured, false);
+  assert.equal(empty.payment.mode, 'manual_admin_fallback');
+  assert.equal(empty.phoneVerification.configured, false);
+  assert.equal(empty.push.configured, false);
+  assert.equal(empty.push.mode, 'in_app_notifications_only');
+
+  const partial = providers.providerStatus({
+    PAYMENT_PROVIDER: 'example', PAYMENT_API_KEY: 'x',
+    FIREBASE_PROJECT_ID: 'captain-ingobia', FCM_SERVER_KEY: 'legacy-only',
+  });
+  assert.equal(partial.payment.configured, false, 'webhook secret is required');
+  assert.equal(partial.push.configured, false, 'project id / legacy key is not FCM v1 auth');
+
+  const adapters = providers.createProviderAdapters({});
+  await assert.rejects(() => adapters.payment.createCheckout({}), /not configured/);
+  await assert.rejects(() => adapters.phoneVerification.sendCode({}), /not configured/);
+  await assert.rejects(() => adapters.push.send({}), /not configured/);
+
+  assert.equal(providers.normalizeEgyptPhone('01012345678'), '+201012345678');
+  assert.equal(providers.normalizeEgyptPhone('00201112345678'), '+201112345678');
+  assert.equal(providers.normalizeEgyptPhone('01312345678'), null);
+
+  const message = providers.buildFcmHttpV1Message({
+    token: 'token', title: 'عنوان', body: 'نص', notificationId: 'ntf_1', orderId: 'ord_1',
+  });
+  assert.equal(message.message.data.notificationId, 'ntf_1');
+  assert.equal(message.message.android.priority, 'high');
+});
+
+test('Node pending purchase/phone/push states and admin fallback are honest', async () => {
+  await withServer({}, async (req, server) => {
+    const config = await req('/api/config');
+    assert.equal(config.data.paymentProviderConfigured, false);
+    assert.equal(config.data.providers.payment.mode, 'manual_admin_fallback');
+    assert.equal(config.data.providers.push.adapterImplemented, false);
+
+    const captain = await register(req, '1001');
+    const purchase = await req('/api/captain/points/purchase', {
+      method: 'POST', token: captain.token, body: { points: 2 },
+      headers: { 'Idempotency-Key': 'purchase-test-1' },
+    });
+    assert.equal(purchase.status, 201, JSON.stringify(purchase.data));
+    assert.equal(purchase.data.purchase.status, 'pending');
+    assert.equal(purchase.data.purchase.checkout.status, 'pending_manual_review');
+    assert.equal(purchase.data.purchase.checkout.checkoutUrl, null);
+
+    const duplicate = await req('/api/captain/points/purchase', {
+      method: 'POST', token: captain.token, body: { points: 2 },
+      headers: { 'Idempotency-Key': 'purchase-test-1' },
+    });
+    assert.equal(duplicate.status, 200);
+    assert.equal(duplicate.data.duplicatePrevented, true);
+    assert.equal(duplicate.data.purchase.id, purchase.data.purchase.id);
+    assert.equal(server.db.prepare('SELECT COUNT(*) c FROM point_purchases').get().c, 1);
+
+    const phoneStart = await req('/api/me/phone/verification/start', {
+      method: 'POST', token: captain.token, body: { phone: '01000001001' },
+    });
+    assert.equal(phoneStart.status, 202, JSON.stringify(phoneStart.data));
+    assert.equal(phoneStart.data.challenge.status, 'pending_provider');
+    const verify = await req('/api/me/phone/verification/verify', {
+      method: 'POST', token: captain.token,
+      body: { challengeId: phoneStart.data.challenge.id, code: '123456' },
+    });
+    assert.equal(verify.status, 409);
+    assert.equal(verify.data.code, 'verification_not_sent');
+
+    const device = await req('/api/me/push-devices', {
+      method: 'POST', token: captain.token,
+      body: { token: 'fcm-token-abcdefghijklmnopqrstuvwxyz', platform: 'android' },
+    });
+    assert.equal(device.status, 201, JSON.stringify(device.data));
+    assert.equal(device.data.device.token, undefined);
+    assert.equal(device.data.push.configured, false);
+
+    const admin = await req('/api/auth/login', {
+      method: 'POST', body: { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' },
+    });
+    assert.equal(admin.status, 200, JSON.stringify(admin.data));
+    const phoneConfirm = await req(`/api/admin/users/${captain.user.id}/phone-verification/confirm`, {
+      method: 'POST', token: admin.data.token, body: { note: 'تم التحقق يدويًا من الرقم' },
+    });
+    assert.equal(phoneConfirm.status, 200, JSON.stringify(phoneConfirm.data));
+    assert.equal(phoneConfirm.data.user.phoneVerified, true);
+
+    const delivery = server.db.prepare(
+      'SELECT status FROM notification_deliveries WHERE user_id=? ORDER BY created_at DESC LIMIT 1',
+    ).get(captain.user.id);
+    assert.equal(delivery.status, 'skipped_provider_not_configured');
+
+    const confirm = await req(`/api/admin/point-purchases/${purchase.data.purchase.id}/confirm`, {
+      method: 'POST', token: admin.data.token, body: { note: 'مراجعة يدوية' },
+    });
+    assert.equal(confirm.status, 200, JSON.stringify(confirm.data));
+    const confirmAgain = await req(`/api/admin/point-purchases/${purchase.data.purchase.id}/confirm`, {
+      method: 'POST', token: admin.data.token, body: { note: 'تكرار' },
+    });
+    assert.equal(confirmAgain.status, 200);
+    const points = await req('/api/captain/points', { token: captain.token });
+    assert.equal(points.data.points.paidBalance, 2, 'admin confirm must not double-credit');
+  });
+});
+
+test('Node signed payment webhook confirms once and rejects mismatch/bad signature', async () => {
+  const env = {
+    PAYMENT_PROVIDER: 'examplepay', PAYMENT_API_KEY: 'test-key',
+    PAYMENT_WEBHOOK_SECRET: 'test-webhook-secret',
+  };
+  await withServer({ env }, async (req, server) => {
+    const captain = await register(req, '1002');
+    const purchase = await req('/api/captain/points/purchase', {
+      method: 'POST', token: captain.token, body: { points: 1 },
+      headers: { 'Idempotency-Key': 'webhook-purchase-1' },
+    });
+    assert.equal(purchase.data.purchase.checkout.status, 'pending_provider');
+
+    const sendWebhook = async (payload) => {
+      const rawBody = JSON.stringify(payload);
+      const timestamp = Math.floor(Date.now() / 1000);
+      return req('/api/webhooks/payment/examplepay', {
+        method: 'POST', rawBody,
+        headers: {
+          'X-Ingobia-Timestamp': String(timestamp),
+          'X-Ingobia-Signature': `sha256=${providers.signWebhookPayload(rawBody, env.PAYMENT_WEBHOOK_SECRET, timestamp)}`,
+        },
+      });
+    };
+
+    const badRaw = JSON.stringify({ id: 'evt_bad', data: { purchaseId: purchase.data.purchase.id, amount: 5, currency: 'EGP', status: 'paid' } });
+    const bad = await req('/api/webhooks/payment/examplepay', {
+      method: 'POST', rawBody: badRaw,
+      headers: { 'X-Ingobia-Timestamp': String(Math.floor(Date.now() / 1000)), 'X-Ingobia-Signature': 'sha256=' + '0'.repeat(64) },
+    });
+    assert.equal(bad.status, 401);
+    assert.equal(bad.data.code, 'invalid_webhook_signature');
+
+    const mismatch = await sendWebhook({
+      id: 'evt_mismatch', type: 'payment.updated',
+      data: { purchaseId: purchase.data.purchase.id, amount: 999, currency: 'EGP', status: 'paid' },
+    });
+    assert.equal(mismatch.status, 200, JSON.stringify(mismatch.data));
+    assert.equal(mismatch.data.status, 'rejected_mismatch');
+    assert.equal(server.db.prepare('SELECT status FROM point_purchases WHERE id=?').get(purchase.data.purchase.id).status, 'pending');
+
+    const paid = {
+      id: 'evt_paid_1', type: 'payment.updated',
+      data: { purchaseId: purchase.data.purchase.id, providerCheckoutId: 'chk_1', amount: 5, currency: 'EGP', status: 'paid' },
+    };
+    const first = await sendWebhook(paid);
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(first.data.status, 'processed');
+    const second = await sendWebhook(paid);
+    assert.equal(second.status, 200);
+    assert.equal(second.data.duplicate, true);
+
+    const points = await req('/api/captain/points', { token: captain.token });
+    assert.equal(points.data.points.paidBalance, 1, 'duplicate webhook must not double-credit');
+    assert.equal(server.db.prepare("SELECT COUNT(*) c FROM provider_events WHERE provider='examplepay'").get().c, 2);
+  });
+});
+
+function createFakeD1() {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(fs.readFileSync(path.join(root, 'worker/schema.sql'), 'utf8'));
+  function prepare(sql) {
+    let params = [];
+    const statement = {
+      bind(...values) { params = values.map((v) => (v === undefined ? null : v)); return statement; },
+      async first() { return sqlite.prepare(sql).get(...params) || null; },
+      async all() { return { results: sqlite.prepare(sql).all(...params) }; },
+      async run() {
+        const result = sqlite.prepare(sql).run(...params);
+        return { success: true, meta: { changes: Number(result.changes || 0) } };
+      },
+      _runSync() {
+        const result = sqlite.prepare(sql).run(...params);
+        return { success: true, meta: { changes: Number(result.changes || 0) } };
+      },
+    };
+    return statement;
+  }
+  return {
+    sqlite, prepare,
+    async batch(statements) {
+      sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        const results = statements.map((statement) => statement._runSync());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) { sqlite.exec('ROLLBACK'); throw error; }
+    },
+  };
+}
+
+test('Worker provider parity: pending states, push registry, signed webhook idempotency', async () => {
+  const worker = await import('../worker/src/index.js');
+  const db = createFakeD1();
+  const env = {
+    DB: db, ADMIN_EMAIL: 'owner@example.com', ADMIN_PASSWORD: 'a-strong-admin-password',
+    PAYMENT_PROVIDER: 'examplepay', PAYMENT_API_KEY: 'test-key',
+    PAYMENT_WEBHOOK_SECRET: 'test-webhook-secret',
+  };
+  const call = async (pathname, { method = 'GET', token, body, rawBody, headers = {} } = {}) => {
+    const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+      body: rawBody !== undefined ? rawBody : body ? JSON.stringify(body) : undefined,
+    }), env);
+    return { status: response.status, data: await response.json().catch(() => ({})) };
+  };
+
+  const config = await call('/api/config');
+  assert.equal(config.data.providers.payment.configured, true);
+  assert.equal(config.data.providers.payment.adapterImplemented, false);
+  assert.equal(config.data.providers.push.configured, false);
+
+  const captain = await call('/api/auth/register', {
+    method: 'POST',
+    body: {
+      role: 'captain', name: 'كابتن اختبار', phone: '01000001003',
+      email: 'worker-provider@example.com', password: 'password123', gender: 'male',
+      vehicleType: 'taxi', vehiclePlate: 'أ ب ج 123',
+    },
+  });
+  assert.equal(captain.status, 201, JSON.stringify(captain.data));
+
+  const purchase = await call('/api/captain/points/purchase', {
+    method: 'POST', token: captain.data.token, body: { points: 1 },
+    headers: { 'Idempotency-Key': 'worker-purchase-1' },
+  });
+  assert.equal(purchase.status, 201, JSON.stringify(purchase.data));
+  assert.equal(purchase.data.purchase.checkout.status, 'pending_provider');
+  const duplicatePurchase = await call('/api/captain/points/purchase', {
+    method: 'POST', token: captain.data.token, body: { points: 1 },
+    headers: { 'Idempotency-Key': 'worker-purchase-1' },
+  });
+  assert.equal(duplicatePurchase.data.duplicatePrevented, true);
+
+  const phone = await call('/api/me/phone/verification/start', {
+    method: 'POST', token: captain.data.token, body: { phone: '01000001003' },
+  });
+  assert.equal(phone.status, 202, JSON.stringify(phone.data));
+  assert.equal(phone.data.challenge.status, 'pending_provider');
+
+  const device = await call('/api/me/push-devices', {
+    method: 'POST', token: captain.data.token,
+    body: { token: 'worker-fcm-token-abcdefghijklmnopqrstuvwxyz', platform: 'android' },
+  });
+  assert.equal(device.status, 201, JSON.stringify(device.data));
+  assert.equal(device.data.device.token, undefined);
+
+  const payload = {
+    id: 'evt_worker_paid', type: 'payment.updated',
+    data: { purchaseId: purchase.data.purchase.id, amount: 5, currency: 'EGP', status: 'paid' },
+  };
+  const rawBody = JSON.stringify(payload);
+  const timestamp = Math.floor(Date.now() / 1000);
+  const headers = {
+    'X-Ingobia-Timestamp': String(timestamp),
+    'X-Ingobia-Signature': `sha256=${providers.signWebhookPayload(rawBody, env.PAYMENT_WEBHOOK_SECRET, timestamp)}`,
+  };
+  const first = await call('/api/webhooks/payment/examplepay', { method: 'POST', rawBody, headers });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(first.data.status, 'processed');
+  const second = await call('/api/webhooks/payment/examplepay', { method: 'POST', rawBody, headers });
+  assert.equal(second.data.duplicate, true);
+  assert.equal(db.sqlite.prepare('SELECT balance FROM point_wallets WHERE captain_id=?').get(captain.data.user.id).balance, 1);
+  const delivery = db.sqlite.prepare('SELECT status FROM notification_deliveries WHERE user_id=? LIMIT 1').get(captain.data.user.id);
+  assert.equal(delivery.status, 'skipped_provider_not_configured');
+});

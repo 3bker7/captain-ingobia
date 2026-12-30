@@ -89,7 +89,7 @@ test('design tokens, touch targets, safe area, and cache version are present', (
   assert.match(css, /min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.match(sw, /ingobia-v8/);
+  assert.match(sw, /ingobia-v9/);
 });
 
 test('passenger ride is a primary service with 3-step creation and safety copy', () => {

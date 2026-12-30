@@ -16,9 +16,12 @@ CREATE TABLE IF NOT EXISTS users (
   gender TEXT CHECK(gender IS NULL OR gender IN ('male','female')),
   order_suspended_until TIMESTAMPTZ,
   suspension_reason TEXT,
+  verification_document_reference TEXT, verification_note TEXT, verification_reviewed_at TIMESTAMPTZ, verification_reviewed_by TEXT REFERENCES users(id),
   referral_code TEXT UNIQUE,
   referred_by TEXT REFERENCES users(id),
   fee_exempt_orders INTEGER NOT NULL DEFAULT 0 CHECK (fee_exempt_orders >= 0),
+  phone_verified_at TIMESTAMPTZ,
+  phone_verification_status TEXT NOT NULL DEFAULT 'unverified',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -76,7 +79,7 @@ CREATE TABLE IF NOT EXISTS orders (
   platform_fee NUMERIC(12,2),
   standard_platform_fee NUMERIC(12,2),
   fee_exempt_applied BOOLEAN NOT NULL DEFAULT FALSE,
-  cancelled_by TEXT REFERENCES users(id),
+  cancelled_by TEXT REFERENCES users(id), pre_dispute_status TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   completed_at TIMESTAMPTZ
@@ -135,6 +138,9 @@ CREATE TABLE IF NOT EXISTS point_purchases (
   status TEXT NOT NULL DEFAULT 'pending',
   payment_reference TEXT,
   confirmed_by TEXT REFERENCES users(id),
+  provider TEXT, provider_checkout_id TEXT, provider_status TEXT,
+  currency TEXT NOT NULL DEFAULT 'EGP', idempotency_key TEXT UNIQUE,
+  checkout_url TEXT, expires_at TIMESTAMPTZ, confirmed_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -166,7 +172,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   title TEXT NOT NULL,
   body TEXT NOT NULL,
   order_id TEXT REFERENCES orders(id),
-  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  is_read BOOLEAN NOT NULL DEFAULT FALSE, read_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -189,7 +195,7 @@ CREATE TABLE IF NOT EXISTS complaints (
   against_id TEXT REFERENCES users(id),
   category TEXT NOT NULL,
   details TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'open',
+  status TEXT NOT NULL DEFAULT 'open', resolution_note TEXT, resolution_outcome TEXT CHECK(resolution_outcome IS NULL OR resolution_outcome IN ('resume','cancel')), resolved_by TEXT REFERENCES users(id), resolved_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -223,3 +229,41 @@ CREATE TABLE IF NOT EXISTS fraud_flags (
   status TEXT NOT NULL DEFAULT 'open',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+
+CREATE TABLE IF NOT EXISTS provider_events (
+  id TEXT PRIMARY KEY, provider TEXT NOT NULL, event_id TEXT NOT NULL,
+  event_type TEXT NOT NULL, entity_type TEXT, entity_id TEXT,
+  payload_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'received',
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now(), processed_at TIMESTAMPTZ,
+  UNIQUE(provider, event_id)
+);
+CREATE TABLE IF NOT EXISTS phone_verification_challenges (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+  phone_e164 TEXT NOT NULL, phone_hash TEXT NOT NULL, code_hash TEXT,
+  provider TEXT, provider_message_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending_provider',
+  attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5,
+  expires_at TIMESTAMPTZ NOT NULL, verified_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS push_devices (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+  provider TEXT NOT NULL DEFAULT 'fcm', platform TEXT NOT NULL,
+  token TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'active',
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(), created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+  id TEXT PRIMARY KEY, notification_id TEXT NOT NULL REFERENCES notifications(id),
+  user_id TEXT NOT NULL REFERENCES users(id), device_id TEXT REFERENCES push_devices(id),
+  channel TEXT NOT NULL DEFAULT 'fcm', status TEXT NOT NULL DEFAULT 'pending_provider',
+  provider_message_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TIMESTAMPTZ, last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(notification_id, device_id, channel)
+);
+CREATE INDEX IF NOT EXISTS idx_provider_events_entity ON provider_events(entity_type, entity_id, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_phone_challenges_user ON phone_verification_challenges(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_push_devices_user ON push_devices(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_notification_deliveries_status ON notification_deliveries(status, next_attempt_at);

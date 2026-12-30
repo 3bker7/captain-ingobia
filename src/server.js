@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const domain = require('./domain');
 const { verifyFirebaseGoogleIdToken } = require('./firebase-auth');
+const providers = require('./providers');
 
 const ROOT = path.join(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -23,6 +24,8 @@ const RATE_LIMITS = {
   orders: { limit: 30, windowMs: 60 * 60 * 1000 },
   offers: { limit: 120, windowMs: 60 * 60 * 1000 },
   'point-purchase': { limit: 20, windowMs: 60 * 60 * 1000 },
+  'phone-verification': { limit: 10, windowMs: 15 * 60 * 1000 },
+  webhook: { limit: 300, windowMs: 15 * 60 * 1000 },
   places: { limit: 60, windowMs: 15 * 60 * 1000 },
   admin: { limit: 300, windowMs: 15 * 60 * 1000 },
 };
@@ -76,8 +79,10 @@ function initDb(dbPath, options = {}) {
       name TEXT NOT NULL, phone TEXT NOT NULL UNIQUE, email TEXT UNIQUE,
       password_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
       verification_status TEXT NOT NULL DEFAULT 'not_required',
-      vehicle_type TEXT, vehicle_plate TEXT, gender TEXT, order_suspended_until TEXT, suspension_reason TEXT, referral_code TEXT UNIQUE, referred_by TEXT,
-      fee_exempt_orders INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+      vehicle_type TEXT, vehicle_plate TEXT, gender TEXT, order_suspended_until TEXT, suspension_reason TEXT, verification_document_reference TEXT, verification_note TEXT, verification_reviewed_at TEXT, verification_reviewed_by TEXT, referral_code TEXT UNIQUE, referred_by TEXT,
+      fee_exempt_orders INTEGER NOT NULL DEFAULT 0,
+      phone_verified_at TEXT, phone_verification_status TEXT NOT NULL DEFAULT 'unverified',
+      created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS auth_identities (
       provider TEXT NOT NULL, subject TEXT NOT NULL,
@@ -100,7 +105,7 @@ function initDb(dbPath, options = {}) {
       status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,
       passenger_count INTEGER, vehicle_preference TEXT, ride_vehicle_type TEXT, preferred_captain_gender TEXT DEFAULT 'any', passenger_gender TEXT, passenger_relationship TEXT, passenger_name TEXT, passenger_phone TEXT, recipient_name TEXT, recipient_phone TEXT, stops TEXT,
       platform_fee REAL, standard_platform_fee REAL, fee_exempt_applied INTEGER NOT NULL DEFAULT 0,
-      cancelled_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
+      cancelled_by TEXT, pre_dispute_status TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
     );
     CREATE TABLE IF NOT EXISTS saved_passengers (
       id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
@@ -126,7 +131,39 @@ function initDb(dbPath, options = {}) {
     CREATE TABLE IF NOT EXISTS point_purchases (
       id TEXT PRIMARY KEY, captain_id TEXT NOT NULL, points INTEGER NOT NULL, amount REAL NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending', payment_reference TEXT, confirmed_by TEXT,
+      provider TEXT, provider_checkout_id TEXT, provider_status TEXT,
+      currency TEXT NOT NULL DEFAULT 'EGP', idempotency_key TEXT UNIQUE,
+      checkout_url TEXT, expires_at TEXT, confirmed_at TEXT,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS provider_events (
+      id TEXT PRIMARY KEY, provider TEXT NOT NULL, event_id TEXT NOT NULL,
+      event_type TEXT NOT NULL, entity_type TEXT, entity_id TEXT,
+      payload_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'received',
+      received_at TEXT NOT NULL, processed_at TEXT, UNIQUE(provider,event_id)
+    );
+    CREATE TABLE IF NOT EXISTS phone_verification_challenges (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+      phone_e164 TEXT NOT NULL, phone_hash TEXT NOT NULL, code_hash TEXT,
+      provider TEXT, provider_message_id TEXT,
+      status TEXT NOT NULL DEFAULT 'pending_provider',
+      attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5,
+      expires_at TEXT NOT NULL, verified_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS push_devices (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+      provider TEXT NOT NULL DEFAULT 'fcm', platform TEXT NOT NULL,
+      token TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'active', last_seen_at TEXT NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS notification_deliveries (
+      id TEXT PRIMARY KEY, notification_id TEXT NOT NULL REFERENCES notifications(id),
+      user_id TEXT NOT NULL REFERENCES users(id), device_id TEXT REFERENCES push_devices(id),
+      channel TEXT NOT NULL DEFAULT 'fcm', status TEXT NOT NULL DEFAULT 'pending_provider',
+      provider_message_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      UNIQUE(notification_id,device_id,channel)
     );
     CREATE TABLE IF NOT EXISTS ledger (
       id TEXT PRIMARY KEY, user_id TEXT, order_id TEXT, type TEXT NOT NULL, amount REAL NOT NULL,
@@ -138,7 +175,7 @@ function initDb(dbPath, options = {}) {
     );
     CREATE TABLE IF NOT EXISTS notifications (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
-      order_id TEXT, is_read INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+      order_id TEXT, is_read INTEGER NOT NULL DEFAULT 0, read_at TEXT, created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS ratings (
       id TEXT PRIMARY KEY, order_id TEXT NOT NULL, rater_id TEXT NOT NULL, ratee_id TEXT NOT NULL,
@@ -147,7 +184,7 @@ function initDb(dbPath, options = {}) {
     );
     CREATE TABLE IF NOT EXISTS complaints (
       id TEXT PRIMARY KEY, order_id TEXT, reporter_id TEXT NOT NULL, against_id TEXT,
-      category TEXT NOT NULL, details TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+      category TEXT NOT NULL, details TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', resolution_note TEXT, resolution_outcome TEXT, resolved_by TEXT, resolved_at TEXT,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS fee_tiers (
@@ -166,17 +203,35 @@ function initDb(dbPath, options = {}) {
 
   const orderColumns = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   for (const [name, definition] of [
-    ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['ride_vehicle_type', 'TEXT'], ['preferred_captain_gender', "TEXT DEFAULT 'any'"], ['passenger_gender','TEXT'], ['passenger_relationship','TEXT'], ['passenger_name','TEXT'], ['passenger_phone','TEXT'], ['recipient_name','TEXT'], ['recipient_phone','TEXT'], ['stops', 'TEXT'],
+    ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['ride_vehicle_type', 'TEXT'], ['preferred_captain_gender', "TEXT DEFAULT 'any'"], ['passenger_gender','TEXT'], ['passenger_relationship','TEXT'], ['passenger_name','TEXT'], ['passenger_phone','TEXT'], ['recipient_name','TEXT'], ['recipient_phone','TEXT'], ['stops', 'TEXT'], ['pre_dispute_status','TEXT'],
   ]) {
     if (!orderColumns.includes(name)) db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
   }
   const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   for (const [name, definition] of [
-    ['gender', 'TEXT'], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'],
+    ['gender', 'TEXT'], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'], ['phone_verified_at','TEXT'], ['phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"], ['verification_document_reference','TEXT'], ['verification_note','TEXT'], ['verification_reviewed_at','TEXT'], ['verification_reviewed_by','TEXT'],
   ]) {
     if (!userColumns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
   }
+  for (const [table, name, definition] of [
+    ['notifications','read_at','TEXT'], ['complaints','resolution_note','TEXT'],
+    ['complaints','resolution_outcome','TEXT'], ['complaints','resolved_by','TEXT'], ['complaints','resolved_at','TEXT'],
+  ]) {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+  }
+  const purchaseColumns = db.prepare('PRAGMA table_info(point_purchases)').all().map((c) => c.name);
+  for (const [name, definition] of [
+    ['provider','TEXT'], ['provider_checkout_id','TEXT'], ['provider_status','TEXT'],
+    ['currency',"TEXT NOT NULL DEFAULT 'EGP'"], ['idempotency_key','TEXT'],
+    ['checkout_url','TEXT'], ['expires_at','TEXT'], ['confirmed_at','TEXT'],
+  ]) if (!purchaseColumns.includes(name)) db.exec(`ALTER TABLE point_purchases ADD COLUMN ${name} ${definition}`);
   db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_point_purchases_idempotency ON point_purchases(idempotency_key) WHERE idempotency_key IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_provider_events_entity ON provider_events(entity_type,entity_id,received_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_phone_challenges_user ON phone_verification_challenges(user_id,created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_push_devices_user ON push_devices(user_id,status);
+    CREATE INDEX IF NOT EXISTS idx_notification_deliveries_status ON notification_deliveries(status,next_attempt_at);
     CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
     CREATE INDEX IF NOT EXISTS idx_audit_entity_created ON audit_log(entity, entity_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders(customer_id, created_at DESC);
@@ -223,6 +278,8 @@ function initDb(dbPath, options = {}) {
 }
 
 function createApp(options = {}) {
+  const env = { ...process.env, ...(options.env || {}) };
+  const providerAdapters = providers.createProviderAdapters(env, options.providerAdapters || {});
   const dbPath = options.dbPath || process.env.DATABASE_PATH || path.join(ROOT, 'data', 'ingobia.sqlite');
   const db = initDb(dbPath === ':memory:' ? ':memory:' : path.resolve(ROOT, dbPath), options);
   const authAttempts = new Map();
@@ -238,11 +295,54 @@ function createApp(options = {}) {
   const audit = (actorId, entity, entityId, action, metadata = {}) =>
     run('INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)', id('aud'), actorId, entity, entityId, action, JSON.stringify(metadata), nowIso());
   const notify = (userId, title, body, orderId = null) => {
-    if (userId) run('INSERT INTO notifications VALUES(?,?,?,?,?,0,?)', id('ntf'), userId, title, body, orderId, nowIso());
+    if (!userId) return null;
+    const notificationId = id('ntf');
+    run('INSERT INTO notifications(id,user_id,title,body,order_id,is_read,created_at) VALUES(?,?,?,?,?,0,?)', notificationId, userId, title, body, orderId, nowIso());
+    // FCM outbox: queue honestly; a future worker/adapter sends. Never mark sent here.
+    const deliveryStatus = providerAdapters.status.push.configured ? 'pending_provider' : 'skipped_provider_not_configured';
+    for (const device of all("SELECT id FROM push_devices WHERE user_id=? AND status='active'", userId)) {
+      run(`INSERT OR IGNORE INTO notification_deliveries
+        (id,notification_id,user_id,device_id,channel,status,attempts,created_at,updated_at)
+        VALUES(?,?,?,?, 'fcm', ?,0,?,?)`, id('dlv'), notificationId, userId, device.id, deliveryStatus, nowIso(), nowIso());
+    }
+    return notificationId;
+  };
+  const purchaseView = (purchase) => purchase ? {
+    ...purchase,
+    checkout: {
+      status: purchase.status === 'pending'
+        ? (purchase.provider_status || (purchase.provider ? 'pending_provider' : 'pending_manual_review'))
+        : purchase.status,
+      provider: purchase.provider || null,
+      providerCheckoutId: purchase.provider_checkout_id || null,
+      checkoutUrl: purchase.checkout_url || null,
+      currency: purchase.currency || 'EGP',
+      nextAction: purchase.status !== 'pending' ? 'none'
+        : purchase.checkout_url ? 'redirect_to_provider' : 'awaiting_confirmation',
+    },
+  } : null;
+  const confirmPointPurchase = (purchase, actorId, method, reference = null) => {
+    const changed = run(`UPDATE point_purchases
+      SET status='confirmed', confirmed_by=?, payment_reference=COALESCE(?,payment_reference),
+          provider_status=?, confirmed_at=?, updated_at=?
+      WHERE id=? AND status='pending'`, actorId, reference, method, nowIso(), nowIso(), purchase.id);
+    if (!changed.changes) return false;
+    run('INSERT INTO point_wallets VALUES(?,?) ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance', purchase.captain_id, purchase.points);
+    run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), purchase.captain_id, null,
+      'negotiation_points_purchase', purchase.amount, `point_purchase:${purchase.id}`,
+      JSON.stringify({ points: purchase.points, method }), nowIso());
+    notify(purchase.captain_id, 'تمت إضافة نقاط التفاوض', `أُضيفت ${purchase.points} نقطة إلى رصيدك.`);
+    return true;
   };
   const flag = (userId, orderId, reason, severity = 'medium') =>
     run('INSERT INTO fraud_flags VALUES(?,?,?,?,?,?,?)', id('flg'), userId, orderId, reason, severity, 'open', nowIso());
 
+  const csvCell = (value) => {
+    let text = value === null || value === undefined ? '' : String(value);
+    if (/^[=+\-@]/.test(text)) text = `'${text}`;
+    return `"${text.replaceAll('"', '""')}"`;
+  };
+  const toCsv = (rows, columns) => [columns.join(','), ...rows.map((row) => columns.map((c) => csvCell(row[c])).join(','))].join('\n');
   function feeTiers() {
     return all('SELECT * FROM fee_tiers WHERE active=1 ORDER BY min_fare').map((t) => ({
       id: t.id, minFare: t.min_fare, maxFare: t.max_fare, fee: t.fee, createdAt: t.created_at,
@@ -325,9 +425,12 @@ function createApp(options = {}) {
       id: user.id, role: user.role, name: user.name,
       phone: String(user.phone || '').startsWith('google:') ? '' : user.phone,
       needsPhone: String(user.phone || '').startsWith('google:'),
+      phoneVerified: Boolean(user.phone_verified_at),
+      phoneVerificationStatus: user.phone_verification_status || 'unverified',
+      phoneVerifiedAt: user.phone_verified_at || null,
       authProvider: one("SELECT provider FROM auth_identities WHERE user_id=?", user.id)?.provider || 'password',
       email: user.email,
-      status: user.status, verificationStatus: user.verification_status,
+      status: user.status, verificationStatus: user.verification_status, verificationNote: user.verification_note || null, verificationDocumentReference: user.verification_document_reference || null, verificationReviewedAt: user.verification_reviewed_at || null,
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
       gender: user.gender || null, needsGender: !validGender(user.gender),
       orderSuspension: orderSuspension(user),
@@ -428,7 +531,8 @@ function createApp(options = {}) {
   async function handleApi(req, res, url) {
     const method = req.method;
     const pathname = url.pathname;
-    let body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readJson(req) : {};
+    const rawBody = ['POST', 'PUT', 'PATCH'].includes(method) ? await readRawBody(req) : '';
+    let body = rawBody.trim() ? parseJsonBody(rawBody) : {};
     const user = authenticate(req);
 
     if (method === 'GET' && (pathname === '/api/health' || pathname === '/api/version')) {
@@ -451,10 +555,59 @@ function createApp(options = {}) {
         extraNegotiationPrice: domain.EXTRA_NEGOTIATION_PRICE,
         feeTiers: feeTiers(), feeAbove200Configured: feeTiers().some((t) => t.minFare > 200 || t.maxFare === null || t.maxFare > 200),
         mapsProvider: process.env.GOOGLE_MAPS_API_KEY ? 'google-configured' : 'openstreetmap-manual-fallback',
-        paymentProviderConfigured: Boolean(process.env.PAYMENT_PROVIDER && process.env.PAYMENT_API_KEY),
-        pushConfigured: Boolean(process.env.FCM_SERVER_KEY),
+        paymentProviderConfigured: providerAdapters.status.payment.configured,
+        phoneVerificationConfigured: providerAdapters.status.phoneVerification.configured,
+        pushConfigured: providerAdapters.status.push.configured,
+        providers: providerAdapters.status,
         googleSignInConfigured: true,
       });
+    }
+
+
+    const paymentWebhook = pathname.match(/^\/api\/webhooks\/payment\/([a-z0-9_-]+)$/i);
+    if (method === 'POST' && paymentWebhook) {
+      rateLimit(req, 'webhook', paymentWebhook[1].toLowerCase());
+      const provider = paymentWebhook[1].toLowerCase();
+      const status = providerAdapters.status.payment;
+      if (!status.configured || status.provider !== provider) {
+        const error = httpError(503, 'بوابة الدفع غير مفعلة'); error.code = 'provider_not_configured'; throw error;
+      }
+      if (!providers.verifyHmacWebhook({ rawBody,
+        signature: req.headers['x-ingobia-signature'] || req.headers['x-payment-signature'],
+        timestamp: req.headers['x-ingobia-timestamp'] || req.headers['x-payment-timestamp'],
+        secret: env.PAYMENT_WEBHOOK_SECRET })) {
+        const error = httpError(401, 'توقيع إشعار الدفع غير صحيح'); error.code = 'invalid_webhook_signature'; throw error;
+      }
+      const event = providers.normalizePaymentWebhookEvent(body);
+      if (!event.eventId || !event.status) throw httpError(422, 'حدث دفع غير مكتمل');
+      const result = tx(() => {
+        const existingEvent = one('SELECT * FROM provider_events WHERE provider=? AND event_id=?', provider, event.eventId);
+        if (existingEvent) return { duplicate: true, status: existingEvent.status };
+        const purchase = event.purchaseId ? one('SELECT * FROM point_purchases WHERE id=?', event.purchaseId)
+          : event.providerCheckoutId ? one('SELECT * FROM point_purchases WHERE provider=? AND provider_checkout_id=?', provider, event.providerCheckoutId) : null;
+        const eventRowId = id('evt');
+        run(`INSERT INTO provider_events (id,provider,event_id,event_type,entity_type,entity_id,payload_hash,status,received_at)
+          VALUES(?,?,?,?, 'point_purchase', ?, ?, 'received', ?)`,
+          eventRowId, provider, event.eventId, event.type, purchase?.id || null, sha256(rawBody), nowIso());
+        let outcome = 'ignored';
+        if (purchase && purchase.status === 'pending') {
+          const amountMatches = event.amount !== null && Math.abs(event.amount - purchase.amount) < 0.005;
+          const currencyMatches = event.currency === (purchase.currency || 'EGP');
+          if (event.status === 'confirmed' && amountMatches && currencyMatches) {
+            outcome = confirmPointPurchase(purchase, null, 'provider_webhook', event.providerCheckoutId) ? 'processed' : 'ignored';
+          } else if (event.status === 'rejected') {
+            const changed = run("UPDATE point_purchases SET status='rejected', provider_status='provider_rejected', updated_at=? WHERE id=? AND status='pending'", nowIso(), purchase.id);
+            outcome = changed.changes ? 'processed' : 'ignored';
+          } else if (event.status === 'pending') {
+            run("UPDATE point_purchases SET provider_status='pending_provider', updated_at=? WHERE id=? AND status='pending'", nowIso(), purchase.id);
+            outcome = 'processed';
+          } else { outcome = 'rejected_mismatch'; flag(purchase.captain_id, null, 'Payment webhook amount/currency mismatch', 'high'); }
+        }
+        run('UPDATE provider_events SET status=?, processed_at=? WHERE id=?', outcome, nowIso(), eventRowId);
+        audit(null, 'provider_event', eventRowId, `payment_webhook_${outcome}`, { provider, eventId: event.eventId, purchaseId: purchase?.id || null, status: event.status });
+        return { duplicate: false, status: outcome, purchaseId: purchase?.id || null };
+      });
+      return sendJson(res, 200, { ok: true, ...result });
     }
 
     if (method === 'POST' && pathname === '/api/auth/register') {
@@ -569,7 +722,11 @@ function createApp(options = {}) {
       }
       const gender = body.gender === undefined ? user.gender : validGender(body.gender);
       if (body.gender !== undefined && !gender) throw httpError(422, 'اختر النوع');
-      run('UPDATE users SET phone=?, gender=? WHERE id=?', phone, gender, user.id);
+      const phoneChanged = phone !== user.phone;
+      run(`UPDATE users SET phone=?, gender=?,
+        phone_verified_at=CASE WHEN ? THEN NULL ELSE phone_verified_at END,
+        phone_verification_status=CASE WHEN ? THEN 'unverified' ELSE phone_verification_status END
+        WHERE id=?`, phone, gender, phoneChanged ? 1 : 0, phoneChanged ? 1 : 0, user.id);
       audit(user.id, 'user', user.id, 'phone_updated', {});
       return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', user.id)) });
     }
@@ -585,9 +742,97 @@ function createApp(options = {}) {
       return sendJson(res, 200, {
         user: publicUser(user),
         points: user.role === 'captain' ? pointState(user.id) : null,
-        notifications: all('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 30', user.id),
+        notifications: all('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 30', user.id), unreadNotifications: one('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id).c,
       });
     }
+    if (pathname === '/api/me/notifications' && method === 'GET') {
+      requireRole(user, ['customer', 'captain', 'admin']);
+      const unreadOnly = url.searchParams.get('unread') === '1';
+      const rows = all(`SELECT * FROM notifications WHERE user_id=? ${unreadOnly ? 'AND is_read=0' : ''} ORDER BY created_at DESC LIMIT 100`, user.id);
+      return sendJson(res, 200, { notifications: rows, unreadNotifications: one('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id).c });
+    }
+    if (pathname === '/api/me/notifications/read-all' && method === 'POST') {
+      requireRole(user, ['customer', 'captain', 'admin']);
+      run('UPDATE notifications SET is_read=1, read_at=COALESCE(read_at,?) WHERE user_id=? AND is_read=0', nowIso(), user.id);
+      return sendJson(res, 200, { ok: true, unreadNotifications: 0 });
+    }
+    const notificationRead = pathname.match(/^\/api\/me\/notifications\/([^/]+)\/read$/);
+    if (notificationRead && method === 'POST') {
+      requireRole(user, ['customer', 'captain', 'admin']);
+      const row = one('SELECT * FROM notifications WHERE id=? AND user_id=?', notificationRead[1], user.id);
+      if (!row) throw httpError(404, 'الإشعار غير موجود');
+      run('UPDATE notifications SET is_read=1, read_at=COALESCE(read_at,?) WHERE id=?', nowIso(), row.id);
+      return sendJson(res, 200, { ok: true, unreadNotifications: one('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id).c });
+    }
+
+    if (method === 'POST' && pathname === '/api/me/phone/verification/start') {
+      requireRole(user, ['customer', 'captain', 'admin']); rateLimit(req, 'phone-verification', user.id);
+      const phoneE164 = providers.normalizeEgyptPhone(body.phone || user.phone);
+      if (!phoneE164) throw httpError(422, 'اكتب رقم هاتف مصري صحيح');
+      const status = providerAdapters.status.phoneVerification;
+      const challengeId = id('phv');
+      const expiresAt = new Date(Date.now() + status.codeTtlSeconds * 1000).toISOString();
+      tx(() => {
+        run("UPDATE phone_verification_challenges SET status='expired', updated_at=? WHERE user_id=? AND status IN ('pending','pending_provider')", nowIso(), user.id);
+        run(`INSERT INTO phone_verification_challenges
+          (id,user_id,phone_e164,phone_hash,code_hash,provider,status,attempts,max_attempts,expires_at,created_at,updated_at)
+          VALUES(?,?,?,?,NULL,?,'pending_provider',0,?,?,?,?)`,
+          challengeId, user.id, phoneE164, providers.hashSecretValue(phoneE164, env.PHONE_VERIFICATION_PEPPER || ''),
+          status.provider, status.maxAttempts, expiresAt, nowIso(), nowIso());
+        run("UPDATE users SET phone_verification_status='pending_provider' WHERE id=?", user.id);
+        audit(user.id, 'phone_verification', challengeId, 'created_pending_provider', { provider: status.provider, configured: status.configured });
+      });
+      return sendJson(res, 202, { challenge: { id: challengeId, status: 'pending_provider', expiresAt, provider: status.provider },
+        message: status.configured ? 'طلب التحقق مسجل بانتظار تفعيل مزود الرسائل.' : 'طلب التحقق مسجل بانتظار مراجعة الإدارة؛ لم يُرسل رمز بعد.' });
+    }
+    if (method === 'POST' && pathname === '/api/me/phone/verification/verify') {
+      requireRole(user, ['customer', 'captain', 'admin']); rateLimit(req, 'phone-verification', user.id);
+      const challenge = one('SELECT * FROM phone_verification_challenges WHERE id=? AND user_id=?', String(body.challengeId || ''), user.id);
+      if (!challenge) throw httpError(404, 'طلب التحقق غير موجود');
+      if (challenge.status === 'verified') return sendJson(res, 200, { ok: true, status: 'verified' });
+      if (!challenge.code_hash) { const e = httpError(409, 'لم يُرسل رمز تحقق بعد'); e.code = 'verification_not_sent'; throw e; }
+      if (new Date(challenge.expires_at) <= new Date()) {
+        run("UPDATE phone_verification_challenges SET status='expired', updated_at=? WHERE id=?", nowIso(), challenge.id);
+        throw httpError(410, 'انتهت صلاحية رمز التحقق');
+      }
+      if (challenge.attempts >= challenge.max_attempts) throw httpError(429, 'تجاوزت محاولات التحقق');
+      const ok = providers.verifyPhoneCodeHash({ challengeId: challenge.id, phoneE164: challenge.phone_e164,
+        code: body.code, expectedHash: challenge.code_hash, pepper: env.PHONE_VERIFICATION_PEPPER || '' });
+      if (!ok) {
+        const attempts = challenge.attempts + 1;
+        run('UPDATE phone_verification_challenges SET attempts=?, status=?, updated_at=? WHERE id=?',
+          attempts, attempts >= challenge.max_attempts ? 'failed' : challenge.status, nowIso(), challenge.id);
+        throw httpError(422, 'رمز التحقق غير صحيح');
+      }
+      tx(() => {
+        run("UPDATE phone_verification_challenges SET status='verified', verified_at=?, updated_at=? WHERE id=?", nowIso(), nowIso(), challenge.id);
+        run("UPDATE users SET phone=?, phone_verified_at=?, phone_verification_status='verified' WHERE id=?", challenge.phone_e164, nowIso(), user.id);
+        audit(user.id, 'phone_verification', challenge.id, 'verified', { method: 'otp' });
+      });
+      return sendJson(res, 200, { ok: true, status: 'verified', user: publicUser(one('SELECT * FROM users WHERE id=?', user.id)) });
+    }
+    if (method === 'POST' && pathname === '/api/me/push-devices') {
+      requireRole(user, ['customer', 'captain', 'admin']);
+      const device = providers.validatePushDevice(body);
+      if (!device.ok) throw httpError(422, device.error);
+      const existing = one('SELECT * FROM push_devices WHERE token_hash=?', device.tokenHash);
+      const deviceId = existing?.id || id('dev');
+      if (existing) run("UPDATE push_devices SET user_id=?, platform=?, token=?, status='active', last_seen_at=?, updated_at=? WHERE id=?",
+        user.id, device.platform, device.token, nowIso(), nowIso(), deviceId);
+      else run(`INSERT INTO push_devices (id,user_id,provider,platform,token,token_hash,status,last_seen_at,created_at,updated_at)
+        VALUES(?,?,'fcm',?,?,?,'active',?,?,?)`, deviceId, user.id, device.platform, device.token, device.tokenHash, nowIso(), nowIso(), nowIso());
+      audit(user.id, 'push_device', deviceId, existing ? 'refreshed' : 'registered', { platform: device.platform });
+      return sendJson(res, existing ? 200 : 201, { device: { id: deviceId, provider: 'fcm', platform: device.platform, status: 'active' }, push: providerAdapters.status.push });
+    }
+    const pushDeviceMatch = pathname.match(/^\/api\/me\/push-devices\/([^/]+)$/);
+    if (method === 'DELETE' && pushDeviceMatch) {
+      requireRole(user, ['customer', 'captain', 'admin']);
+      const changed = run("UPDATE push_devices SET status='disabled', updated_at=? WHERE id=? AND user_id=?", nowIso(), pushDeviceMatch[1], user.id);
+      if (!changed.changes) throw httpError(404, 'جهاز الإشعارات غير موجود');
+      audit(user.id, 'push_device', pushDeviceMatch[1], 'disabled', {});
+      return sendJson(res, 200, { ok: true });
+    }
+
     if (pathname === '/api/me/passengers' && method === 'GET') {
       requireRole(user, ['customer', 'admin']);
       const rows = user.role === 'admin' ? all('SELECT * FROM saved_passengers ORDER BY created_at DESC LIMIT 200') : all('SELECT * FROM saved_passengers WHERE owner_id=? ORDER BY created_at DESC', user.id);
@@ -623,8 +868,10 @@ function createApp(options = {}) {
       }
       const gender = body.gender === undefined ? user.gender : validGender(body.gender);
       if (!gender) throw httpError(422, 'اختر النوع لإتمام التحقق');
-      run('UPDATE users SET vehicle_type=COALESCE(?,vehicle_type), vehicle_plate=COALESCE(?,vehicle_plate), gender=?, verification_status=? WHERE id=?',
-        body.vehicleType || null, body.vehiclePlate || null, gender, 'pending', user.id);
+      const documentReference = String(body.documentReference || '').trim().slice(0, 120) || null;
+      run(`UPDATE users SET vehicle_type=COALESCE(?,vehicle_type), vehicle_plate=COALESCE(?,vehicle_plate), gender=?, verification_status='pending',
+        verification_document_reference=COALESCE(?,verification_document_reference), verification_note=NULL, verification_reviewed_at=NULL, verification_reviewed_by=NULL WHERE id=?`,
+        body.vehicleType || null, body.vehiclePlate || null, gender, documentReference, user.id);
       audit(user.id, 'user', user.id, 'verification_submitted', { hasDocumentReference: Boolean(body.documentReference) });
       return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', user.id)), message: 'تم إرسال طلب التحقق للإدارة' });
     }
@@ -633,6 +880,7 @@ function createApp(options = {}) {
       requireRole(user, ['customer']);
       rateLimit(req, 'orders', user.id);
       if (String(user.phone || '').startsWith('google:')) throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
+      if (providerAdapters.status.phoneVerification.required && !user.phone_verified_at) throw httpError(422, 'وثّق رقم هاتفك قبل إرسال الطلب');
       if (body.type === 'ride' && body.savedPassengerId) {
         const saved = one('SELECT * FROM saved_passengers WHERE id=? AND owner_id=?', body.savedPassengerId, user.id);
         if (!saved) throw httpError(404, 'الراكب المحفوظ غير موجود');
@@ -956,8 +1204,10 @@ function createApp(options = {}) {
         requireRole(user, ['customer', 'captain']);
         const order = getOrder(orderId);
         if (order.customer_id !== user.id && order.captain_id !== user.id) throw httpError(403, 'لست طرفًا في هذا الطلب');
+        if (['completed','cancelled','disputed'].includes(order.status)) throw httpError(409, 'لا يمكن فتح نزاع على طلب منتهي أو متنازع عليه بالفعل');
+        run('UPDATE orders SET pre_dispute_status=? WHERE id=?', order.status, orderId);
         const updated = setOrderStatus(order, 'disputed', user.id, { reason: body.reason || null });
-        run('INSERT INTO complaints VALUES(?,?,?,?,?,?,?,?,?)', id('cmp'), orderId, user.id,
+        run('INSERT INTO complaints(id,order_id,reporter_id,against_id,category,details,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)', id('cmp'), orderId, user.id,
           user.id === order.customer_id ? order.captain_id : order.customer_id,
           'dispute', String(body.reason || 'نزاع على الطلب'), 'open', nowIso(), nowIso());
         return sendJson(res, 200, { order: orderView(updated, user) });
@@ -984,7 +1234,7 @@ function createApp(options = {}) {
         const order = getOrder(orderId);
         if (order.customer_id !== user.id && order.captain_id !== user.id) throw httpError(403, 'لست طرفًا في هذا الطلب');
         const complaintId = id('cmp');
-        run('INSERT INTO complaints VALUES(?,?,?,?,?,?,?,?,?)', complaintId, orderId, user.id,
+        run('INSERT INTO complaints(id,order_id,reporter_id,against_id,category,details,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)', complaintId, orderId, user.id,
           user.id === order.customer_id ? order.captain_id : order.customer_id,
           String(body.category || 'general'), String(body.details || '').trim() || 'بدون تفاصيل', 'open', nowIso(), nowIso());
         audit(user.id, 'complaint', complaintId, 'created', { orderId });
@@ -996,7 +1246,7 @@ function createApp(options = {}) {
       requireRole(user, ['captain']);
       return sendJson(res, 200, {
         points: pointState(user.id),
-        purchases: all('SELECT * FROM point_purchases WHERE captain_id=? ORDER BY created_at DESC', user.id),
+        purchases: all('SELECT * FROM point_purchases WHERE captain_id=? ORDER BY created_at DESC', user.id).map(purchaseView),
         ledger: all('SELECT * FROM ledger WHERE user_id=? ORDER BY created_at DESC LIMIT 100', user.id),
       });
     }
@@ -1005,26 +1255,36 @@ function createApp(options = {}) {
       rateLimit(req, 'point-purchase', user.id);
       const points = Number(body.points || 1);
       if (!Number.isInteger(points) || points < 1 || points > 100) throw httpError(422, 'عدد النقاط من 1 إلى 100');
-      const purchaseId = id('pay');
       const amount = points * domain.EXTRA_NEGOTIATION_PRICE;
-      run('INSERT INTO point_purchases VALUES(?,?,?,?,?,?,?,?,?)', purchaseId, user.id, points, amount,
-        'pending', body.paymentReference || null, null, nowIso(), nowIso());
-      audit(user.id, 'point_purchase', purchaseId, 'created_pending_payment', { points, amount });
-      return sendJson(res, 201, {
-        purchase: one('SELECT * FROM point_purchases WHERE id=?', purchaseId),
-        message: process.env.PAYMENT_PROVIDER
-          ? 'تم إنشاء طلب الشراء بانتظار تأكيد بوابة الدفع.'
-          : 'تم تسجيل طلب شراء النقاط. ستُضاف النقاط بعد تأكيد الدفع.',
-      });
+      const idempotencyKey = String(req.headers['idempotency-key'] || body.idempotencyKey || '').trim().slice(0, 160) || null;
+      if (idempotencyKey) {
+        const existing = one('SELECT * FROM point_purchases WHERE idempotency_key=?', idempotencyKey);
+        if (existing) {
+          if (existing.captain_id !== user.id || existing.points !== points) throw httpError(409, 'مفتاح عدم التكرار مستخدم لطلب مختلف');
+          return sendJson(res, 200, { purchase: purchaseView(existing), duplicatePrevented: true, message: 'طلب الشراء مسجل بالفعل بانتظار التأكيد.' });
+        }
+      }
+      const purchaseId = id('pay');
+      const payment = providerAdapters.status.payment;
+      const providerStatus = payment.configured ? 'pending_provider' : 'pending_manual_review';
+      run(`INSERT INTO point_purchases
+        (id,captain_id,points,amount,status,payment_reference,provider,provider_status,currency,idempotency_key,created_at,updated_at)
+        VALUES(?,?,?,?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
+        purchaseId, user.id, points, amount, body.paymentReference || null,
+        payment.provider, providerStatus, payment.currency, idempotencyKey, nowIso(), nowIso());
+      audit(user.id, 'point_purchase', purchaseId, 'created_pending_payment', { points, amount, provider: payment.provider, providerStatus });
+      return sendJson(res, 201, { purchase: purchaseView(one('SELECT * FROM point_purchases WHERE id=?', purchaseId)),
+        message: payment.configured ? 'تم إنشاء طلب الشراء بانتظار تأكيد بوابة الدفع.'
+          : 'تم تسجيل طلب شراء النقاط. ستُضاف النقاط بعد تأكيد الدفع أو مراجعة الإدارة.' });
     }
 
     if (method === 'GET' && pathname === '/api/rankings/captains') {
       const captains = all("SELECT * FROM users WHERE role='captain' AND status='active'").map(publicUser)
-        .map(({ gender, needsGender, orderSuspension, ...c }) => c).filter((c) => c.rankingEligible).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
+        .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, ...c }) => c).filter((c) => c.rankingEligible).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
       return sendJson(res, 200, { captains, minimumCompletedOrders: domain.RANKING_MIN_COMPLETED });
     }
     if (method === 'GET' && pathname === '/api/rankings/customers') {
-      const customers = all("SELECT * FROM users WHERE role='customer' AND status='active'").map(publicUser).map(({ gender, needsGender, orderSuspension, ...c }) => c)
+      const customers = all("SELECT * FROM users WHERE role='customer' AND status='active'").map(publicUser).map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, ...c }) => c)
         .filter((c) => c.stats.customerCompletedOrders > 0).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
       return sendJson(res, 200, { customers });
     }
@@ -1047,6 +1307,24 @@ function createApp(options = {}) {
     if (pathname.startsWith('/api/admin/')) {
       requireRole(user, ['admin']);
       rateLimit(req, 'admin', user.id);
+      const adminExport = pathname.match(/^\/api\/admin\/export\/(orders|users|ledger|complaints)\.csv$/);
+      if (method === 'GET' && adminExport) {
+        const datasets = {
+          orders: ['SELECT id,customer_id,captain_id,type,status,purchase_estimate,proposed_fare,final_fare,platform_fee,created_at,completed_at FROM orders ORDER BY created_at DESC LIMIT 5000',
+            ['id','customer_id','captain_id','type','status','purchase_estimate','proposed_fare','final_fare','platform_fee','created_at','completed_at']],
+          users: ['SELECT id,role,name,phone,email,status,verification_status,vehicle_type,vehicle_plate,fee_exempt_orders,created_at FROM users ORDER BY created_at DESC LIMIT 5000',
+            ['id','role','name','phone','email','status','verification_status','vehicle_type','vehicle_plate','fee_exempt_orders','created_at']],
+          ledger: ['SELECT id,user_id,order_id,type,amount,reference,created_at FROM ledger ORDER BY created_at DESC LIMIT 5000',
+            ['id','user_id','order_id','type','amount','reference','created_at']],
+          complaints: ['SELECT id,order_id,reporter_id,against_id,category,details,status,resolution_note,resolution_outcome,created_at,updated_at,resolved_at FROM complaints ORDER BY created_at DESC LIMIT 5000',
+            ['id','order_id','reporter_id','against_id','category','details','status','resolution_note','resolution_outcome','created_at','updated_at','resolved_at']],
+        };
+        const [sql, columns] = datasets[adminExport[1]];
+        const rows = all(sql);
+        audit(user.id, 'export', adminExport[1], 'csv_exported', { rows: rows.length });
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="ingobia-${adminExport[1]}.csv"`, 'Cache-Control': 'no-store' });
+        return res.end(`\ufeff${toCsv(rows, columns)}`);
+      }
       if (method === 'GET' && pathname === '/api/admin/dashboard') {
         return sendJson(res, 200, {
           stats: {
@@ -1058,31 +1336,72 @@ function createApp(options = {}) {
             openComplaints: one("SELECT COUNT(*) c FROM complaints WHERE status='open'").c,
             platformFees: one("SELECT COALESCE(SUM(-amount),0) s FROM ledger WHERE type='platform_fee'").s,
             pendingPointPurchases: one("SELECT COUNT(*) c FROM point_purchases WHERE status='pending'").c,
+            disputedOrders: one("SELECT COUNT(*) c FROM orders WHERE status='disputed'").c,
+            verificationChangesRequested: one("SELECT COUNT(*) c FROM users WHERE role='captain' AND verification_status='changes_requested'").c,
+            verificationRejected: one("SELECT COUNT(*) c FROM users WHERE role='captain' AND verification_status='rejected'").c,
+            openFraudFlags: one("SELECT COUNT(*) c FROM fraud_flags WHERE status='open'").c,
           },
           users: all('SELECT * FROM users ORDER BY created_at DESC LIMIT 200').map(publicUser),
           orders: all('SELECT * FROM orders ORDER BY created_at DESC LIMIT 200').map((o) => orderView(o, user)),
           complaints: all('SELECT * FROM complaints ORDER BY created_at DESC LIMIT 100'),
           fraudFlags: all('SELECT * FROM fraud_flags ORDER BY created_at DESC LIMIT 100'),
           safetyViolations: all('SELECT * FROM safety_violations ORDER BY created_at DESC LIMIT 100'),
-          pointPurchases: all('SELECT * FROM point_purchases ORDER BY created_at DESC LIMIT 100'),
+          pointPurchases: all('SELECT * FROM point_purchases ORDER BY created_at DESC LIMIT 100').map(purchaseView),
+          providers: providerAdapters.status,
+          providerEvents: all('SELECT id,provider,event_id,event_type,entity_type,entity_id,status,received_at,processed_at FROM provider_events ORDER BY received_at DESC LIMIT 100'),
+          phoneVerificationChallenges: all(`SELECT id,user_id,phone_e164,provider,status,attempts,max_attempts,expires_at,verified_at,created_at FROM phone_verification_challenges ORDER BY created_at DESC LIMIT 100`),
+          notificationDeliveries: all(`SELECT id,notification_id,user_id,device_id,channel,status,attempts,next_attempt_at,last_error,created_at,updated_at FROM notification_deliveries ORDER BY created_at DESC LIMIT 100`),
           feeTiers: feeTiers(),
           audit: all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100'),
           ledger: all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 100'),
         });
       }
-      const adminUser = pathname.match(/^\/api\/admin\/users\/([^/]+)\/(verify|suspend|activate|lift-order-suspension)$/);
+      const adminUser = pathname.match(/^\/api\/admin\/users\/([^/]+)\/(verify|reject-verification|request-verification-changes|suspend|activate|lift-order-suspension)$/);
       if (method === 'POST' && adminUser) {
         const [, userId, action] = adminUser;
-        if (action === 'verify') {
-          run("UPDATE users SET verification_status='verified' WHERE id=? AND role='captain'", userId);
-          maybeGrantReferral(userId);
+        const target = one('SELECT * FROM users WHERE id=?', userId);
+        if (!target) throw httpError(404, 'المستخدم غير موجود');
+        if (['verify','reject-verification','request-verification-changes'].includes(action)) {
+          if (target.role !== 'captain') throw httpError(422, 'التحقق للكباتن فقط');
+          if (target.verification_status !== 'pending') throw httpError(409, 'لا يوجد طلب تحقق بانتظار المراجعة');
+          const note = String(body.note || '').trim().slice(0, 500);
+          if (action !== 'verify' && note.length < 3) throw httpError(422, 'اكتب سبب الرفض أو التعديل المطلوب');
+          const next = action === 'verify' ? 'verified' : action === 'reject-verification' ? 'rejected' : 'changes_requested';
+          run('UPDATE users SET verification_status=?, verification_note=?, verification_reviewed_at=?, verification_reviewed_by=? WHERE id=?',
+            next, note || null, nowIso(), user.id, userId);
+          notify(userId, next === 'verified' ? 'تم اعتماد حسابك ككابتن' : next === 'rejected' ? 'لم يتم اعتماد التحقق' : 'مطلوب تعديل بيانات التحقق', note || 'يمكنك الآن استقبال الطلبات.');
+          if (next === 'verified') maybeGrantReferral(userId);
         }
         if (action === 'suspend') run("UPDATE users SET status='suspended' WHERE id=? AND role<>'admin'", userId);
         if (action === 'activate') run("UPDATE users SET status='active' WHERE id=?", userId);
         if (action === 'lift-order-suspension') run('UPDATE users SET order_suspended_until=NULL, suspension_reason=NULL WHERE id=?', userId);
-        audit(user.id, 'user', userId, `admin_${action}`, {});
+        audit(user.id, 'user', userId, `admin_${action}`, { note: String(body.note || '').trim().slice(0, 500) || null });
         return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', userId)) });
       }
+
+      const adminPhone = pathname.match(/^\/api\/admin\/users\/([^/]+)\/phone-verification\/(confirm|reject)$/);
+      if (method === 'POST' && adminPhone) {
+        const [, userId, action] = adminPhone;
+        const target = one('SELECT * FROM users WHERE id=?', userId);
+        if (!target) throw httpError(404, 'المستخدم غير موجود');
+        const phoneE164 = providers.normalizeEgyptPhone(body.phone || target.phone);
+        if (!phoneE164) throw httpError(422, 'رقم هاتف مصري صحيح مطلوب للتأكيد اليدوي');
+        const note = String(body.note || '').trim().slice(0, 500);
+        if (note.length < 3) throw httpError(422, 'اكتب سبب التأكيد أو الرفض اليدوي');
+        tx(() => {
+          if (action === 'confirm') {
+            run("UPDATE users SET phone=?, phone_verified_at=?, phone_verification_status='verified' WHERE id=?", phoneE164, nowIso(), userId);
+            run("UPDATE phone_verification_challenges SET status='verified', verified_at=?, updated_at=? WHERE user_id=? AND status IN ('pending','pending_provider')", nowIso(), nowIso(), userId);
+          } else {
+            run("UPDATE users SET phone_verified_at=NULL, phone_verification_status='failed' WHERE id=?", userId);
+            run("UPDATE phone_verification_challenges SET status='failed', updated_at=? WHERE user_id=? AND status IN ('pending','pending_provider')", nowIso(), userId);
+          }
+          audit(user.id, 'phone_verification', userId, `admin_${action}`, { note, method: 'manual_admin_fallback' });
+          notify(userId, action === 'confirm' ? 'تم توثيق رقم هاتفك' : 'لم يتم توثيق رقم هاتفك', note);
+        });
+        return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', userId)) });
+      }
+
       const adminPurchase = pathname.match(/^\/api\/admin\/point-purchases\/([^/]+)\/(confirm|reject)$/);
       if (method === 'POST' && adminPurchase) {
         const [, purchaseId, action] = adminPurchase;
@@ -1090,21 +1409,13 @@ function createApp(options = {}) {
           const purchase = one('SELECT * FROM point_purchases WHERE id=?', purchaseId);
           if (!purchase) throw httpError(404, 'طلب الشراء غير موجود');
           if (purchase.status !== 'pending') return purchase;
-          if (action === 'confirm') {
-            run("UPDATE point_purchases SET status='confirmed', confirmed_by=?, updated_at=? WHERE id=?", user.id, nowIso(), purchaseId);
-            run('INSERT INTO point_wallets VALUES(?,?) ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance',
-              purchase.captain_id, purchase.points);
-            run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), purchase.captain_id, null,
-              'negotiation_points_purchase', purchase.amount, `point_purchase:${purchaseId}`,
-              JSON.stringify({ points: purchase.points }), nowIso());
-            notify(purchase.captain_id, 'تمت إضافة نقاط التفاوض', `أُضيفت ${purchase.points} نقطة إلى رصيدك.`);
-          } else {
-            run("UPDATE point_purchases SET status='rejected', confirmed_by=?, updated_at=? WHERE id=?", user.id, nowIso(), purchaseId);
-          }
-          audit(user.id, 'point_purchase', purchaseId, `admin_${action}`, { points: purchase.points, amount: purchase.amount });
+          if (action === 'confirm') confirmPointPurchase(purchase, user.id, 'manual_admin_fallback', body.paymentReference || null);
+          else run("UPDATE point_purchases SET status='rejected', confirmed_by=?, provider_status='admin_rejected', updated_at=? WHERE id=? AND status='pending'", user.id, nowIso(), purchaseId);
+          audit(user.id, 'point_purchase', purchaseId, `admin_${action}`, { points: purchase.points, amount: purchase.amount,
+            method: 'manual_admin_fallback', note: String(body.note || '').trim().slice(0, 500) || null });
           return one('SELECT * FROM point_purchases WHERE id=?', purchaseId);
         });
-        return sendJson(res, 200, { purchase: result });
+        return sendJson(res, 200, { purchase: purchaseView(result) });
       }
       if (method === 'POST' && pathname === '/api/admin/fee-tiers') {
         const minFare = domain.money(body.minFare); const maxFare = body.maxFare === null || body.maxFare === '' ? null : domain.money(body.maxFare);
@@ -1119,13 +1430,46 @@ function createApp(options = {}) {
         audit(user.id, 'fee_tier', tierId, 'created', { minFare, maxFare, fee });
         return sendJson(res, 201, { feeTiers: feeTiers() });
       }
+      const adminFeeTier = pathname.match(/^\/api\/admin\/fee-tiers\/([^/]+)\/deactivate$/);
+      if (method === 'POST' && adminFeeTier) {
+        const tier = one('SELECT * FROM fee_tiers WHERE id=? AND active=1', adminFeeTier[1]);
+        if (!tier) throw httpError(404, 'شريحة الرسوم غير موجودة أو غير نشطة');
+        run('UPDATE fee_tiers SET active=0 WHERE id=?', tier.id);
+        audit(user.id, 'fee_tier', tier.id, 'deactivated', { minFare: tier.min_fare, maxFare: tier.max_fare, fee: tier.fee });
+        return sendJson(res, 200, { feeTiers: feeTiers() });
+      }
       const adminComplaint = pathname.match(/^\/api\/admin\/complaints\/([^/]+)\/status$/);
       if (method === 'POST' && adminComplaint) {
         const status = body.status;
         if (!['open', 'reviewing', 'proven', 'rejected', 'resolved'].includes(status)) throw httpError(422, 'حالة شكوى غير صحيحة');
-        run('UPDATE complaints SET status=?, updated_at=? WHERE id=?', status, nowIso(), adminComplaint[1]);
-        audit(user.id, 'complaint', adminComplaint[1], `status:${status}`, {});
-        return sendJson(res, 200, { ok: true });
+        const complaint = one('SELECT * FROM complaints WHERE id=?', adminComplaint[1]);
+        if (!complaint) throw httpError(404, 'الشكوى غير موجودة');
+        const terminal = ['proven','rejected','resolved'].includes(status);
+        const note = String(body.note || '').trim().slice(0, 1000);
+        if (terminal && note.length < 3) throw httpError(422, 'اكتب ملخص قرار الإدارة');
+        const outcome = body.outcome || null;
+        if (outcome && !['resume','cancel'].includes(outcome)) throw httpError(422, 'نتيجة النزاع غير صحيحة');
+        const result = tx(() => {
+          run(`UPDATE complaints SET status=?, resolution_note=?, resolution_outcome=?, resolved_by=?, resolved_at=?, updated_at=? WHERE id=?`,
+            status, terminal ? note : complaint.resolution_note, outcome, terminal ? user.id : complaint.resolved_by,
+            terminal ? nowIso() : complaint.resolved_at, nowIso(), complaint.id);
+          let order = complaint.order_id ? one('SELECT * FROM orders WHERE id=?', complaint.order_id) : null;
+          if (terminal && complaint.category === 'dispute' && order?.status === 'disputed') {
+            const nextStatus = outcome === 'cancel' ? 'cancelled' : (order.pre_dispute_status || (order.captain_id ? 'captain_selected' : 'published'));
+            run('UPDATE orders SET status=?, cancelled_by=?, pre_dispute_status=NULL, updated_at=? WHERE id=?',
+              nextStatus, nextStatus === 'cancelled' ? user.id : order.cancelled_by, nowIso(), order.id);
+            if (nextStatus === 'cancelled') run("UPDATE offers SET status='rejected', updated_at=? WHERE order_id=? AND status='pending'", nowIso(), order.id);
+            audit(user.id, 'order', order.id, 'dispute_resolved', { complaintId: complaint.id, status, outcome: outcome || 'resume', nextStatus, note });
+            order = one('SELECT * FROM orders WHERE id=?', order.id);
+          }
+          audit(user.id, 'complaint', complaint.id, `status:${status}`, { note: note || null, outcome });
+          if (terminal) {
+            notify(complaint.reporter_id, 'قرار الإدارة في الشكوى', note, complaint.order_id);
+            if (complaint.against_id && complaint.against_id !== complaint.reporter_id) notify(complaint.against_id, 'قرار الإدارة في الشكوى', note, complaint.order_id);
+          }
+          return { complaint: one('SELECT * FROM complaints WHERE id=?', complaint.id), order: order ? orderView(order, user) : null };
+        });
+        return sendJson(res, 200, { ok: true, ...result });
       }
     }
 
@@ -1214,21 +1558,40 @@ function cookieValue(req, name) {
   const found = cookies.find((c) => c.startsWith(`${name}=`));
   return found ? decodeURIComponent(found.slice(name.length + 1)) : null;
 }
-function readJson(req) {
+function readRawBody(req) {
   return new Promise((resolve, reject) => {
-    let size = 0; const chunks = [];
+    let size = 0; const chunks = []; let rejected = false;
     req.on('data', (chunk) => {
+      if (rejected) return;
       size += chunk.length;
-      if (size > 3_500_000) reject(httpError(413, 'حجم الطلب كبير جدًا'));
+      if (size > 3_500_000) { rejected = true; reject(httpError(413, 'حجم الطلب كبير جدًا')); }
       else chunks.push(chunk);
     });
-    req.on('end', () => {
-      if (!chunks.length) return resolve({});
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
-      catch { reject(httpError(400, 'JSON غير صحيح')); }
-    });
+    req.on('end', () => { if (!rejected) resolve(Buffer.concat(chunks).toString('utf8')); });
     req.on('error', reject);
   });
+}
+function parseJsonBody(rawBody) {
+  try {
+    const parsed = JSON.parse(rawBody);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not-object');
+    return parsed;
+  } catch { throw httpError(400, 'JSON غير صحيح'); }
+}
+async function readRawBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = []; let rejected = false;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 3_500_000 && !rejected) { rejected = true; reject(httpError(413, 'حجم الطلب كبير جدًا')); }
+      else if (!rejected) chunks.push(chunk);
+    });
+    req.on('end', () => { if (!rejected) resolve(Buffer.concat(chunks).toString('utf8')); });
+    req.on('error', reject);
+  });
+}
+function parseJsonBody(rawBody) {
+  try { return JSON.parse(rawBody); } catch { throw httpError(400, 'JSON غير صحيح'); }
 }
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload);
@@ -1254,7 +1617,7 @@ function setSecurityHeaders(req, res) {
   if (origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id, Idempotency-Key');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset');
     res.setHeader('Vary', 'Origin');
@@ -1278,4 +1641,4 @@ if (require.main === module) {
   createApp().listen(port, host, () => console.log(`انجوبيا تعمل على http://${host}:${port}`));
 }
 
-module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken, allowedCorsOrigin, APP_VERSION, RATE_LIMITS };
+module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken, allowedCorsOrigin, APP_VERSION, RATE_LIMITS, providers };

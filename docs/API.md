@@ -17,9 +17,13 @@
 - `POST /api/auth/login` — `{ identifier, password }`
 - `POST /api/auth/logout`
 - `POST /api/auth/google` — `{ idToken, role: customer|captain, referralCode? }`. يتحقق الخادم من توقيع Firebase ID token ومصدره وجمهوره وانتهائه عبر Google JWKS، ولا يثق ببريد أو معرّف يرسله العميل وحده. مستخدم جديد يُنشأ عميلًا أو كابتنًا بانتظار التحقق؛ لا يمكن إنشاء إدارة عبر Google. إذا كان البريد مرتبطًا بحساب كلمة مرور غير مرتبط بـ Google يرجع `409` مع `code: account_exists` دون ربط تلقائي؛ يسجل المستخدم دخوله أولًا ثم يربط Google من حسابه. عند الربط أثناء تسجيل الدخول يبقى دور الحساب الحالي كما هو.
-- `GET /api/me`
-- `POST|PATCH /api/me/phone` — `{ phone }` لإكمال رقم الهاتف بعد تسجيل Google قبل نشر طلب أو إرسال تحقق كابتن.
-- `POST /api/me/verification` — كابتن فقط.
+- `GET /api/me` — يشمل `unreadNotifications`.
+- `GET /api/me/notifications?unread=1` و`POST /api/me/notifications/:id/read` و`POST /api/me/notifications/read-all` — مركز إشعارات صاحب الحساب فقط.
+- `POST|PATCH /api/me/phone` — `{ phone }` لإكمال رقم الهاتف بعد تسجيل Google قبل نشر طلب أو إرسال تحقق كابتن. تغيير الرقم يلغي توثيقه السابق.
+- `POST /api/me/phone/verification/start` — ينشئ challenge مصري E.164 بحالة `pending_provider`؛ لا يدّعي إرسال OTP قبل adapter فعلي.
+- `POST /api/me/phone/verification/verify` — `{ challengeId, code }`؛ يرفض بـ`409 verification_not_sent` إذا لم يُرسل رمز فعليًا.
+- `POST /api/me/push-devices` و`DELETE /api/me/push-devices/:id` — تسجيل/تعطيل جهاز FCM دون إعادة token في الرد.
+- `POST /api/me/verification` — كابتن فقط؛ يحفظ `documentReference?` ويعيد الحالة إلى `pending` ويمسح ملاحظة المراجعة السابقة.
 - `GET|POST /api/me/passengers` و`DELETE /api/me/passengers/:id` — ركاب محفوظون لصاحب الحساب فقط (والإدارة للاطلاع): `{ name, relationship: self|son|daughter|husband|wife|relative|other, gender: male|female, phone? }`.
 
 ## الطلبات والمزاد
@@ -46,20 +50,24 @@
 ## نقاط الكابتن
 
 - `GET /api/captain/points`
-- `POST /api/captain/points/purchase` — `{ points }`، السعر 5 جنيهات للنقطة، والحالة `pending` حتى تأكيد الدفع/الإدارة.
+- `POST /api/captain/points/purchase` — `{ points, idempotencyKey? }` أو ترويسة `Idempotency-Key`، السعر 5 جنيهات للنقطة، والحالة `pending` مع `checkout.status` إما `pending_provider` أو `pending_manual_review` حتى webhook موقّع مطابق أو تأكيد إدارة.
+- `POST /api/webhooks/payment/:provider` — HMAC على raw body مع timestamp، وidempotency على `(provider,event_id)`؛ راجع `docs/PROVIDERS.md`.
 
 ## الإدارة
 
-- `GET /api/admin/dashboard`
-- `POST /api/admin/users/:id/verify|suspend|activate`
-- `POST /api/admin/point-purchases/:id/confirm|reject`
+- `GET /api/admin/dashboard` — يشمل مؤشرات النزاعات ومراجعة التحقق والاحتيال.
+- `POST /api/admin/users/:id/verify|reject-verification|request-verification-changes|suspend|activate|lift-order-suspension` — قرارات التحقق من `pending` فقط؛ الرفض/طلب التعديل يتطلبان `note` ويُبلَّغ الكابتن.
+- `POST /api/admin/point-purchases/:id/confirm|reject` — بديل يدوي مدقق؛ التأكيد لا يضيف النقاط مرتين.
+- `POST /api/admin/users/:id/phone-verification/confirm|reject` — بديل يدوي لتوثيق الهاتف، يتطلب `note`.
 - `POST /api/admin/fee-tiers` — إضافة شريحة غير متداخلة، خصوصًا فوق 200 جنيه.
-- `POST /api/admin/complaints/:id/status`
+- `POST /api/admin/fee-tiers/:id/deactivate` — تعطيل شريحة مع تدقيق؛ الأجور داخلها تحتاج بديلًا قبل قبول عروضها.
+- `POST /api/admin/complaints/:id/status` — `{ status, note?, outcome?: resume|cancel }`. الحالات النهائية تتطلب `note`؛ نزاع الطلب يعود لحالته قبل النزاع عند `resume` أو يُلغى عند `cancel`، ويُبلَّغ الطرفان.
+- `GET /api/admin/export/orders|users|ledger|complaints.csv` — تصدير CSV إداري محدود ومدقق، مع حماية من صيغ جداول البيانات.
 
 ## حدود المعدل والطلبات
 
 - ردود API تحمل `X-Request-Id`؛ أرسله في تقارير الأعطال دون بيانات حساسة.
-- حدود منفصلة للتسجيل والدخول وGoogle وإنشاء الطلبات والعروض وشراء النقاط وبحث الأماكن والإدارة.
+- حدود منفصلة للتسجيل والدخول وGoogle وإنشاء الطلبات والعروض وشراء النقاط والتحقق من الهاتف وwebhooks وبحث الأماكن والإدارة.
 - عند التجاوز يرجع `429` مع `code: rate_limited` و`Retry-After` وترويسات `X-RateLimit-*`.
 - حدود Worker داخل الذاكرة هي حماية إضافية فقط؛ حد الإنتاج العالمي يكون بقواعد Cloudflare WAF/Rate Limiting.
 

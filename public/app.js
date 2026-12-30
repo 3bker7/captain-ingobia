@@ -15,7 +15,7 @@ const emptyDraft = () => ({
 const state = {
   token: localStorage.getItem('ingobia_token') || '',
   apiBase: localStorage.getItem('ingobia_api_base') || window.CAPTAIN_INGOBIA_API_BASE || '',
-  user: null, points: null, notifications: [], config: null,
+  user: null, points: null, notifications: [], unreadNotifications: 0, config: null,
   view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
   authMode: 'login', registerRole: 'customer', registerGender: '', googleReferralCode: '',
   myOrders: [], openOrders: [], savedPassengers: [], rankings: [], admin: null, places: [],
@@ -147,6 +147,7 @@ function netForFare(fare) {
 }
 
 
+const verificationLabel = (status) => ({ verified: 'موثّق', pending: 'قيد المراجعة', changes_requested: 'مطلوب تعديل', rejected: 'غير معتمد', not_required: 'غير مطلوب' }[status] || 'قيد المراجعة');
 function googleErrorMessage(error) {
   const messages = {
     'auth/popup-closed-by-user': 'أغلقت نافذة Google قبل إكمال الدخول.',
@@ -235,7 +236,7 @@ async function boot() {
 }
 async function loadMe() {
   const data = await api('/api/me');
-  state.user = data.user; state.points = data.points; state.notifications = data.notifications || [];
+  state.user = data.user; state.points = data.points; state.notifications = data.notifications || []; state.unreadNotifications = data.unreadNotifications ?? state.notifications.filter((n) => !n.is_read).length;
 }
 async function loadOrders() {
   const mine = await api('/api/orders/mine');
@@ -270,7 +271,7 @@ function navItems() {
   ];
 }
 function shell(content) {
-  const unread = state.notifications.filter((n) => !n.is_read).length;
+  const unread = state.unreadNotifications || 0;
   return `<div class="app-shell">
     <header class="topbar">
       <button type="button" class="brand" data-view="home" aria-label="انجوبيا — الرئيسية"><img class="brand-lockup" src="/logo-lockup.svg" alt=""></button>
@@ -381,7 +382,7 @@ function captainHome() {
   const net = completed.reduce((sum, o) => sum + Number(o.finalFare || 0) - Number(o.platformFee || 0), 0);
   return `<section class="captain-summary">
       <div><small>أهلًا</small><h1>${esc(state.user.name)}</h1></div>
-      <span class="badge ${state.user.verificationStatus === 'verified' ? '' : 'warn'}">${state.user.verificationStatus === 'verified' ? 'موثّق' : 'قيد المراجعة'}</span>
+      <span class="badge ${state.user.verificationStatus === 'verified' ? '' : 'warn'}">${verificationLabel(state.user.verificationStatus)}</span>
     </section>
     ${state.user.orderSuspension ? `<article class="notice-card"><b>موقوف عن استقبال الطلبات</b><p>${esc(state.user.orderSuspension.reason || '')} حتى ${esc(new Date(state.user.orderSuspension.until).toLocaleString('ar-EG'))}.</p></article>` : ''}
     ${state.user.verificationStatus !== 'verified' ? `<article class="notice-card"><b>كمّل التحقق</b><p>سنراجع بياناتك، ثم تظهر لك الطلبات المتاحة.</p><button class="btn wide" data-view="profile">بيانات التحقق</button></article>` : ''}
@@ -920,7 +921,8 @@ function profileView() {
       ${menuRow('captainGuide', 'box', 'دليل الكباتن')}
     </section>
     ${state.user.role === 'captain' ? `<section class="form-card"><h2>التحقق والوسيلة</h2>
-      <p class="one-line">الحالة: <b>${state.user.verificationStatus === 'verified' ? 'موثّق' : 'قيد المراجعة'}</b></p>
+      <p class="one-line">الحالة: <b>${verificationLabel(state.user.verificationStatus)}</b></p>
+      ${state.user.verificationNote ? `<div class="notice-card compact"><b>ملاحظة الإدارة</b><p>${esc(state.user.verificationNote)}</p></div>` : ''}
       <form id="verification-form">
         ${state.user.needsPhone ? '<label for="captain-phone">رقم الهاتف</label><input id="captain-phone" name="phone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">' : ''}
         ${state.user.needsGender ? '<label for="captain-gender">النوع</label><select id="captain-gender" name="gender" required><option value="">اختر النوع</option><option value="female">أنثى</option><option value="male">ذكر</option></select>' : ''}
@@ -928,7 +930,7 @@ function profileView() {
           ${[['taxi','تاكسي'],['private_car','عربية ملاكي'],['microbus','ميكروباص'],['motorcycle','موتسيكل']].map(([value,label]) => `<option value="${value}" ${state.user.vehicleType === value ? 'selected' : ''}>${label}</option>`).join('')}
         </select>
         <label for="vehicle-plate">رقم اللوحة</label><input id="vehicle-plate" name="vehiclePlate" value="${esc(state.user.vehiclePlate || '')}">
-        <label for="document-reference">رقم مستند التحقق</label><input id="document-reference" name="documentReference" placeholder="رقم المستند">
+        <label for="document-reference">رقم مستند التحقق</label><input id="document-reference" name="documentReference" maxlength="120" value="${esc(state.user.verificationDocumentReference || '')}" placeholder="رقم المستند">
         <button class="btn light wide">ابعت للإدارة</button></form>
       <div class="copy-line"><span>كود دعوتك <b>${esc(state.user.referralCode || '')}</b></span><button class="ghost" data-action="copy-referral">انسخ</button></div>
     </section>` : ''}
@@ -940,8 +942,9 @@ function profileView() {
         <div><label>النوع<select name="gender" required><option value="">اختر</option><option value="male">راجل</option><option value="female">ست</option></select></label></div></div>
         <label>رقم الهاتف <small>(اختياري)</small><input name="phone" inputmode="tel" maxlength="20"></label>
         <button class="btn light wide">احفظ الراكب</button></form></details></section>` : ''}
-    <section class="form-card"><h2>الإشعارات</h2>
-      ${state.notifications.length ? state.notifications.slice(0, 10).map((n) => `<div class="notice-line"><b>${esc(n.title)}</b><small>${esc(n.body)}</small></div>`).join('') : '<p class="one-line">مفيش إشعارات لسه.</p>'}
+    <section class="form-card"><div class="section-head"><h2>الإشعارات ${state.unreadNotifications ? `(${state.unreadNotifications} جديدة)` : ''}</h2>
+      ${state.unreadNotifications ? '<button class="btn light small-btn" data-action="read-all-notifications">علّم الكل كمقروء</button>' : ''}</div>
+      ${state.notifications.length ? state.notifications.slice(0, 20).map((n) => `<button class="notice-line ${n.is_read ? '' : 'unread'}" data-action="read-notification" data-id="${esc(n.id)}"><b>${esc(n.title)}</b><small>${esc(n.body)}</small><small>${esc(elapsed(n.created_at))}${n.is_read ? '' : ' · جديد'}</small></button>`).join('') : '<p class="one-line">مفيش إشعارات لسه.</p>'}
     </section>
     <button class="btn danger wide" data-action="logout">تسجيل الخروج</button>`;
 }
@@ -950,18 +953,21 @@ function adminView() {
   const d = state.admin;
   return `<section class="page-title"><h1>الإدارة</h1></section>
     <section class="stat-grid admin-stats">
-      ${[['عملاء', d.stats.customers], ['كباتن', d.stats.captains], ['تحقق مستني', d.stats.pendingCaptains], ['طلبات', d.stats.orders], ['خلصت', d.stats.completedOrders], ['شكاوى مفتوحة', d.stats.openComplaints], ['رسوم محصلة', egp(d.stats.platformFees)], ['شراء نقاط مستني', d.stats.pendingPointPurchases]]
+      ${[['عملاء', d.stats.customers], ['كباتن', d.stats.captains], ['تحقق مستني', d.stats.pendingCaptains], ['طلبات', d.stats.orders], ['خلصت', d.stats.completedOrders], ['شكاوى مفتوحة', d.stats.openComplaints], ['رسوم محصلة', egp(d.stats.platformFees)], ['شراء نقاط مستني', d.stats.pendingPointPurchases], ['نزاعات مفتوحة', d.stats.disputedOrders ?? 0], ['تعديل تحقق مطلوب', d.stats.verificationChangesRequested ?? 0], ['تحقق مرفوض', d.stats.verificationRejected ?? 0], ['تنبيهات احتيال', d.stats.openFraudFlags ?? 0]]
         .map(([label, value]) => `<div class="stat-card"><b>${value}</b><small>${label}</small></div>`).join('')}
     </section>
+    <section class="form-card"><h2>تقارير وتصدير</h2><div class="actions wrap-actions">
+      ${[['orders','الطلبات'],['users','المستخدمين'],['ledger','سجل المال'],['complaints','الشكاوى']].map(([dataset,label]) => `<button class="btn light small-btn" data-action="admin-export" data-dataset="${dataset}">تنزيل ${label} CSV</button>`).join('')}
+    </div></section>
     <section class="form-card"><h2>المستخدمين</h2><div class="table-scroll"><table>
       <thead><tr><th>الاسم</th><th>الدور</th><th>النوع</th><th>الهاتف</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>
-      ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.role)}</td><td>${u.gender === 'female' ? 'أنثى' : u.gender === 'male' ? 'ذكر' : 'غير مسجل'}</td><td>${esc(u.phone)}</td><td>${esc(u.status)} / ${esc(u.verificationStatus)}${u.orderSuspension ? `<small>إيقاف طلبات حتى ${esc(u.orderSuspension.until)} — ${esc(u.orderSuspension.reason || '')}</small>` : ''}</td><td>
-        ${u.role === 'captain' && u.verificationStatus !== 'verified' ? `<button class="btn light small-btn" data-action="admin-verify" data-user="${u.id}">اعتمد</button>` : ''}
+      ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.role)}</td><td>${u.gender === 'female' ? 'أنثى' : u.gender === 'male' ? 'ذكر' : 'غير مسجل'}</td><td>${esc(u.phone)}</td><td>${esc(u.status)} / ${esc(verificationLabel(u.verificationStatus))}${u.verificationDocumentReference ? `<small>مستند: ${esc(u.verificationDocumentReference)}</small>` : ''}${u.verificationNote ? `<small>${esc(u.verificationNote)}</small>` : ''}${u.orderSuspension ? `<small>إيقاف طلبات حتى ${esc(u.orderSuspension.until)} — ${esc(u.orderSuspension.reason || '')}</small>` : ''}</td><td>
+        ${u.role === 'captain' && u.verificationStatus === 'pending' ? `<span class="actions"><button class="btn light small-btn" data-action="admin-verify" data-user="${u.id}">اعتمد</button><button class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${u.id}">اطلب تعديل</button><button class="btn danger small-btn" data-action="admin-reject-verification" data-user="${u.id}">ارفض التحقق</button></span>` : ''}
         ${u.orderSuspension ? `<button class="btn light small-btn" data-action="admin-lift-order-suspension" data-user="${u.id}">رفع إيقاف الطلبات</button>` : ''}
         ${u.role !== 'admin' ? `<button class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${u.id}">${u.status === 'active' ? 'إيقاف' : 'تفعيل'}</button>` : ''}
       </td></tr>`).join('')}</tbody></table></div></section>
     <section class="form-card"><h2>رسوم المنصة</h2>
-      ${(d.feeTiers || []).map((t) => `<div class="fee-line"><span>${t.minFare}–${t.maxFare ?? 'أكتر'} ج</span><b>${egp(t.fee)}</b></div>`).join('')}
+      ${(d.feeTiers || []).map((t) => `<div class="fee-line"><span>${t.minFare}–${t.maxFare ?? 'أكتر'} ج</span><span class="actions"><b>${egp(t.fee)}</b><button class="btn danger small-btn" data-action="admin-deactivate-fee-tier" data-id="${esc(t.id)}">تعطيل</button></span></div>`).join('')}
       <form id="fee-tier-form" class="admin-form">
         <div><label>من أجرة</label><input name="minFare" type="number" min="30" required placeholder="201"></div>
         <div><label>لأجرة</label><input name="maxFare" type="number" placeholder="فاضي = أكتر"></div>
@@ -973,8 +979,11 @@ function adminView() {
         <button class="btn danger small-btn" data-action="admin-reject-purchase" data-id="${p.id}">ارفض</button></span>` : ''}</div>`).join('') : '<p class="one-line">مفيش طلبات شراء.</p>'}</section>
     <section class="form-card"><h2>الشكاوى والاحتيال</h2>
       ${d.complaints.map((c) => `<div class="admin-line"><span><b>${esc(c.category)}</b> — ${esc(c.details)}<small>${esc(c.status)}</small></span>
+        ${c.resolution_note ? `<small>قرار الإدارة: ${esc(c.resolution_note)}${c.resolution_outcome ? ` · ${c.resolution_outcome === 'cancel' ? 'إلغاء الطلب' : 'استكمال الطلب'}` : ''}</small>` : ''}
         <form class="complaint-status-form inline-form" data-id="${c.id}"><select name="status" aria-label="حالة الشكوى">
         <option value="reviewing">مراجعة</option><option value="proven">مثبتة</option><option value="rejected">مرفوضة</option><option value="resolved">اتحلت</option></select>
+        ${c.category === 'dispute' ? '<select name="outcome" aria-label="نتيجة النزاع"><option value="resume">استكمال الطلب</option><option value="cancel">إلغاء الطلب</option></select>' : ''}
+        <input name="note" placeholder="ملخص القرار" aria-label="ملخص القرار">
         <button class="btn light small-btn">حفظ</button></form></div>`).join('') || '<p class="one-line">مفيش شكاوى.</p>'}
       ${d.fraudFlags.map((f) => `<div class="notice-card compact"><b>تنبيه احتيال</b><p>${esc(f.reason)} · ${esc(f.severity)}</p></div>`).join('')}
     </section>
@@ -1421,7 +1430,26 @@ document.addEventListener('click', async (event) => {
       await api(`/api/orders/${button.dataset.order}/dispute`, { method: 'POST', body: { reason } });
       await refresh('فتحنا النزاع للإدارة');
     }
+    if (action === 'read-notification') { const r = await api(`/api/me/notifications/${button.dataset.id}/read`, { method: 'POST', body: {} }); state.unreadNotifications = r.unreadNotifications; await refresh(); }
+    if (action === 'read-all-notifications') { await api('/api/me/notifications/read-all', { method: 'POST', body: {} }); state.unreadNotifications = 0; await refresh('اتعلمت الإشعارات كمقروءة'); }
     if (action === 'delete-passenger') { await api(`/api/me/passengers/${button.dataset.id}`, { method: 'DELETE' }); await refresh('اتحذف الراكب المحفوظ'); }
+    if (action === 'admin-export') {
+      const response = await fetch(`${state.apiBase}/api/admin/export/${button.dataset.dataset}.csv`, { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} });
+      if (!response.ok) throw new Error('تعذر تنزيل التقرير');
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a'); link.href = url; link.download = `ingobia-${button.dataset.dataset}.csv`; link.click(); URL.revokeObjectURL(url);
+    }
+    if (action === 'admin-request-verification-changes' || action === 'admin-reject-verification') {
+      const note = prompt(action === 'admin-reject-verification' ? 'سبب رفض التحقق' : 'التعديل المطلوب من الكابتن');
+      if (!note) return;
+      await api(`/api/admin/users/${button.dataset.user}/${action === 'admin-reject-verification' ? 'reject-verification' : 'request-verification-changes'}`, { method: 'POST', body: { note } });
+      await refresh('اتسجل قرار التحقق وبعتناه للكابتن');
+    }
+    if (action === 'admin-deactivate-fee-tier') {
+      if (!confirm('تعطيل شريحة الرسوم دي؟ الأجور داخلها هتحتاج شريحة بديلة.')) return;
+      await api(`/api/admin/fee-tiers/${button.dataset.id}/deactivate`, { method: 'POST', body: {} });
+      state.config = await api('/api/config'); await refresh('اتعطلت شريحة الرسوم');
+    }
     if (action === 'admin-verify') { await api(`/api/admin/users/${button.dataset.user}/verify`, { method: 'POST', body: {} }); await refresh('اعتمدنا الكابتن'); }
     if (action === 'admin-suspend') { await api(`/api/admin/users/${button.dataset.user}/suspend`, { method: 'POST', body: {} }); await refresh('وقفنا الحساب'); }
     if (action === 'admin-activate') { await api(`/api/admin/users/${button.dataset.user}/activate`, { method: 'POST', body: {} }); await refresh('فعّلنا الحساب'); }
@@ -1527,7 +1555,7 @@ document.addEventListener('submit', async (event) => {
       state.config = await api('/api/config'); await refresh('اتزودت شريحة الرسوم');
     }
     if (form.classList.contains('complaint-status-form')) {
-      await api(`/api/admin/complaints/${form.dataset.id}/status`, { method: 'POST', body: { status: data.status } });
+      await api(`/api/admin/complaints/${form.dataset.id}/status`, { method: 'POST', body: { status: data.status, note: data.note, outcome: data.outcome } });
       await refresh('اتحدثت الشكوى');
     }
   } catch (error) { toast(error.message); }
