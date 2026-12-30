@@ -15,10 +15,9 @@ npx cap sync android
 npx cap open android
 ```
 
-The generated `android/` directory is intentionally gitignored in the current
-web-first phase. Before a store release, decide whether to commit the native
-project (recommended once native plugins/permissions diverge) and remove that
-ignore rule deliberately.
+The generated `android/` directory is committed so the direct-download APK is
+reproducible; build outputs, `local.properties`, keystores, and
+`android/app/google-services.json` stay gitignored.
 
 ## Required native decisions before release
 
@@ -92,9 +91,14 @@ Users install it from the website download button, open the downloaded file,
 and allow installs from their browser/file manager when Android asks. Keep
 the PWA/web version available for iPhone and for anyone who does not want a
 direct APK. A debug APK is signed with the local debug key; changing that key
-later requires uninstall/reinstall for testers. Before public scale, create a
-real release keystore outside Git, back it up encrypted, build a signed
-release APK/AAB, and keep versionCode increasing.
+later requires uninstall/reinstall for testers, so every direct-download
+build must reuse the same debug keystore kept outside Git (in this workspace:
+`~/workspace/.android-cache/ingobia-debug.keystore`, certificate SHA-1
+`AC:F0:7E:A1:77:DD:6E:91:2C:B1:B1:E0:BC:02:01:23:B6:F7:2F:B9` — use this
+fingerprint when registering the Android app in Firebase). Back that keystore
+up encrypted. Before public scale, create a real release keystore outside
+Git, back it up encrypted, build a signed release APK/AAB, and keep
+versionCode increasing.
 
 ## Notifications in the APK
 

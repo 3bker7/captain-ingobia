@@ -419,9 +419,12 @@ function installInstructions() {
   return ['افتح قائمة المتصفح.', 'اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية» لو ظهرت.', 'أكّد الإضافة.'];
 }
 function installCard() {
-  if (isStandaloneApp()) return '';
+  if (isStandaloneApp() || window.Capacitor?.isNativePlatform?.()) return '';
+  const isAndroid = /Android/i.test(navigator.userAgent || '');
   return `<section class="form-card install-card"><h2>تثبيت انجوبيا</h2>
     <p class="one-line">افتحها من شاشة جهازك زي أي تطبيق.</p>
+    ${isAndroid ? `<a class="btn wide" href="/download/captain-ingobia.apk" download>تنزيل تطبيق أندرويد (APK)</a>
+    <p class="one-line">بعد التنزيل افتح الملف، ولو أندرويد سألك اسمح بالتثبيت من المتصفح. الموقع يفضل شغال زي ما هو لو مش عايز تثبّت.</p>` : ''}
     ${state.installPrompt ? '<button class="btn wide" data-action="install-app">تثبيت الآن</button>'
       : `<button class="btn light wide" data-action="toggle-install-help" aria-expanded="${state.installHelpOpen}">طريقة التثبيت على جهازي</button>
         ${state.installHelpOpen ? `<ol class="install-steps">${installInstructions().map((step) => `<li>${esc(step)}</li>`).join('')}</ol>` : ''}`}
