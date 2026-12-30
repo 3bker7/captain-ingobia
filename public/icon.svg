@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="كابتن انجوبيا">
+  <rect width="512" height="512" rx="112" fill="#0F766E"/>
+  <!-- the route: one line from the client to the captain -->
+  <path d="M132 352 C 196 352, 214 300, 252 262 S 330 214, 360 196"
+        fill="none" stroke="#FFFFFF" stroke-width="36" stroke-linecap="round"/>
+  <!-- the client -->
+  <circle cx="128" cy="356" r="34" fill="#F59E0B"/>
+  <!-- the captain: a badge with a check -->
+  <rect x="318" y="128" width="120" height="120" rx="34" fill="#F59E0B"/>
+  <path d="M350 190 l20 22 36 -42" fill="none" stroke="#0B4F49" stroke-width="19"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
