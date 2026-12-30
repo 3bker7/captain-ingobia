@@ -101,6 +101,7 @@ npx cap open android
 
 Cloudflare Git integration: the `captain-ingobia` repository must remain selected in the GitHub Cloudflare Workers and Pages app so pushes to `main` trigger both Pages and Worker builds.
 After adding the repository to the Cloudflare GitHub app, the next push to `main` starts the first automatic Worker build.
+Worker build settings must use root directory `worker`, install command `npm install`, and deploy command `npm run deploy` (or `npx wrangler deploy`). Wrangler is declared in `worker/package.json`; do not build the Worker from the repository root, whose `wrangler.toml` is the Pages configuration.
 
 
 ## المراقبة والصحة

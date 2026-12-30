@@ -18,7 +18,7 @@ const state = {
   apiBase: window.CAPTAIN_INGOBIA_API_BASE || '', // api-config.js is authoritative; stale overrides are cleared there
   user: null, points: null, notifications: [], unreadNotifications: 0, config: null,
   view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
-  authMode: 'login', registerRole: 'customer', registerGender: '', googleReferralCode: '',
+  registerRole: 'customer', captainDocuments: [], captainDocumentUploadsEnabled: false,
   myOrders: [], openOrders: [], savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: [], admin: null, places: [], placesAttribution: '', geoStatus: {}, addressPin: null,
   createStep: 1, draft: { ...emptyDraft(), ...(savedDraft || {}), ...({ purchase: { type: 'purchase' }, ride: { type: 'ride', purchaseEstimate: '0' } }[new URLSearchParams(location.search).get('service')] || {}) },
   pendingCreate: false, locationEdit: false, location: savedLocation,
@@ -99,43 +99,43 @@ function safeUserMessage(message, fallback = 'حصلت مشكلة. جرّب تا
 function friendlyErrorMessage(error, fallback = 'حصلت مشكلة. جرّب تاني.') {
   const code = String(error?.code || '');
   const byCode = {
-    'auth/internal-error': 'تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني بعد لحظات، أو ادخل بالبريد وكلمة المرور.',
+    'auth/internal-error': 'تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني بعد لحظات.',
     'auth/popup-closed-by-user': 'أغلقت نافذة Google قبل إكمال الدخول.',
     'auth/cancelled-popup-request': 'أغلقت نافذة Google قبل إكمال الدخول.',
-    'auth/popup-blocked': 'المتصفح منع نافذة Google. اسمح بالنوافذ المنبثقة أو ادخل بالبريد وكلمة المرور.',
-    'auth/unauthorized-domain': 'تسجيل Google غير متاح على هذا النطاق حاليًا. ادخل بالبريد وكلمة المرور.',
-    'auth/operation-not-allowed': 'تسجيل Google غير متاح حاليًا. ادخل بالبريد وكلمة المرور.',
+    'auth/popup-blocked': 'المتصفح منع نافذة Google. اسمح بالنوافذ المنبثقة وجرّب تاني.',
+    'auth/unauthorized-domain': 'تسجيل Google غير متاح على هذا النطاق حاليًا. جرّب تاني بعد لحظات.',
+    'auth/operation-not-allowed': 'تسجيل Google غير متاح حاليًا. جرّب تاني بعد لحظات.',
     'auth/network-request-failed': 'تعذر الاتصال. تحقق من الإنترنت وحاول مرة أخرى.',
     'auth/too-many-requests': 'محاولات كثيرة. استنى شوية وجرّب تاني.',
     'auth/user-disabled': 'الحساب ده موقوف. تواصل مع الإدارة.',
-    'auth/operation-not-supported-in-this-environment': 'المتصفح ده مش بيدعم نافذة Google. جرّب متصفح تاني أو ادخل بالبريد وكلمة المرور.',
-    'auth/account-exists-with-different-credential': 'البريد ده له حساب بطريقة دخول تانية. سجّل دخولك الأول، وبعدين اربط Google من حسابك.',
+    'auth/operation-not-supported-in-this-environment': 'المتصفح ده مش بيدعم تسجيل Google. جرّب متصفح تاني.',
+    'auth/account-exists-with-different-credential': 'البريد ده مسجل بحساب تاني. جرّب حساب Google مختلف.',
     'auth/credential-already-in-use': 'حساب Google ده مرتبط بحساب تاني.',
     'auth/invalid-credential': 'بيانات الدخول مش صحيحة. جرّب تاني.',
-    'auth/invalid-api-key': 'تسجيل Google غير متاح حاليًا. ادخل بالبريد وكلمة المرور.',
-    'auth/app-deleted': 'تسجيل Google غير متاح حاليًا. ادخل بالبريد وكلمة المرور.',
-    'auth/web-storage-unsupported': 'المتصفح مانع حفظ جلسة الدخول. فعّل ملفات تعريف الارتباط أو ادخل بالبريد وكلمة المرور.',
+    'auth/invalid-api-key': 'تسجيل Google غير متاح حاليًا. جرّب تاني بعد لحظات.',
+    'auth/app-deleted': 'تسجيل Google غير متاح حاليًا. جرّب تاني بعد لحظات.',
+    'auth/web-storage-unsupported': 'المتصفح مانع حفظ جلسة الدخول. فعّل ملفات تعريف الارتباط وجرّب تاني.',
     'auth/timeout': 'الدخول أخد وقت طويل. جرّب تاني.',
     'auth/missing-initial-state': 'جلسة الدخول انتهت قبل ما تكمل. جرّب تاني من نفس المتصفح.',
-    'google/not-configured': 'تسجيل Google غير متاح حاليًا. ادخل بالبريد وكلمة المرور.',
-    account_exists: 'البريد ده له حساب بكلمة مرور. سجّل دخولك الأول، وبعدين اربط Google من حسابك.',
-    google_account_exists: 'البريد ده له حساب بكلمة مرور. سجّل دخولك الأول، وبعدين اربط Google من حسابك.',
+    'google/not-configured': 'تسجيل Google غير متاح حاليًا. جرّب تاني بعد لحظات.',
+    account_exists: 'البريد ده مسجل بحساب تاني. جرّب حساب Google مختلف.',
+    google_account_exists: 'البريد ده مسجل بحساب تاني. جرّب حساب Google مختلف.',
     google_identity_conflict: 'حساب Google ده مرتبط بحساب تاني.',
     google_email_mismatch: 'بريد Google مختلف عن بريد حسابك الحالي.',
     google_account_suspended: 'الحساب ده موقوف. تواصل مع الإدارة.',
     google_role_invalid: 'اختر عميل أو كابتن الأول.',
     google_referral_invalid: 'كود الدعوة مش صحيح.',
     invalid_google_token: 'جلسة Google انتهت. اضغط المتابعة باستخدام Google مرة واحدة تاني.',
-    google_backend_unavailable: 'تعذر إكمال الدخول دلوقتي. جرّب بعد لحظات أو ادخل بالبريد وكلمة المرور.',
+    google_backend_unavailable: 'تعذر إكمال الدخول دلوقتي. جرّب بعد لحظات.',
     google_attempt_expired: 'محاولة الدخول انتهت. اضغط المتابعة باستخدام Google مرة واحدة تاني.',
     google_attempt_in_progress: 'جاري إكمال تسجيل الدخول…',
     google_timeout: 'نافذة Google أخدت وقت طويل. اقفلها واضغط المتابعة باستخدام Google مرة واحدة تاني.',
-    google_cancelled: 'ألغيت محاولة الدخول. تقدر تجرب تاني أو تدخل بالبريد وكلمة المرور.',
+    google_cancelled: 'ألغيت محاولة الدخول. تقدر تجرب تاني.',
     offline: 'مفيش إنترنت دلوقتي. طلبك محفوظ، جرّب لما النت يرجع.',
     rate_limited: 'محاولات كثيرة. استنى شوية وجرّب تاني.',
   };
   if (byCode[code]) return byCode[code];
-  if (code.startsWith('auth/')) return 'تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني، أو ادخل بالبريد وكلمة المرور.';
+  if (code.startsWith('auth/')) return 'تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني بعد لحظات.';
   if (error?.name === 'TypeError' || /failed to fetch|networkerror|load failed/i.test(String(error?.message || ''))) {
     return 'تعذر الاتصال. تحقق من الإنترنت وحاول مرة أخرى.';
   }
@@ -215,8 +215,10 @@ function netForFare(fare) {
 
 
 const verificationLabel = (status) => ({ verified: 'موثّق', pending: 'قيد المراجعة', changes_requested: 'مطلوب تعديل', rejected: 'غير معتمد', not_required: 'غير مطلوب' }[status] || 'قيد المراجعة');
+const profileIncomplete = (user = state.user) => Boolean(user && user.role !== 'admin' && (user.needsPhone || user.needsGender || !String(user.name || '').trim()));
+const captainProfileIncomplete = (user = state.user) => Boolean(user?.role === 'captain' && (profileIncomplete(user) || !user.vehicleType || !String(user.vehiclePlate || '').trim()));
 function googleErrorMessage(error) {
-  return friendlyErrorMessage(error, 'تعذر تسجيل الدخول باستخدام Google. ادخل بالبريد وكلمة المرور.');
+  return friendlyErrorMessage(error, 'تعذر تسجيل الدخول باستخدام Google. جرّب تاني بعد لحظات.');
 }
 const GOOGLE_PENDING_KEY = 'ingobia_google_pending';
 const GOOGLE_PENDING_TTL_MS = 10 * 60 * 1000;
@@ -243,12 +245,11 @@ async function finishGoogleSignIn(idToken, options = {}) {
   if (state.googleAuthState === 'exchanging' || state.googleAuthState === 'done') return;
   state.googleAuthState = 'exchanging';
   const role = options.role || state.registerRole || 'customer';
-  const referralCode = options.referralCode ?? document.getElementById('google-referral')?.value?.trim() ?? '';
   let result;
   try {
     result = await api('/api/auth/google', {
       method: 'POST',
-      body: { idToken, role, gender: options.gender || state.registerGender || '', referralCode: role === 'captain' ? referralCode : '' },
+      body: { idToken, role },
     });
   } catch (error) {
     state.googleAuthState = 'failed';
@@ -261,9 +262,13 @@ async function finishGoogleSignIn(idToken, options = {}) {
   try { localStorage.setItem('ingobia_token', state.token); } catch { /* session remains in memory */ }
   clearGooglePending();
   try { await loadOrders(); } catch { /* refresh interval will retry data, not auth */ }
-  if (state.pendingCreate && result.user.role === 'customer') {
+  if (result.user.role === 'customer' && profileIncomplete(result.user)) {
+    // Keep the guest draft and pendingCreate intact; completion returns to step 3.
+    setView('profile');
+  } else if (state.pendingCreate && result.user.role === 'customer') {
     state.pendingCreate = false; state.createStep = 3; setView('create');
-  } else setView(result.user.role === 'admin' ? 'admin' : 'home');
+  } else if (result.user.role === 'captain' && captainProfileIncomplete(result.user)) setView('profile');
+  else setView(result.user.role === 'admin' ? 'admin' : 'home');
   toast(`أهلًا ${result.user.name}`);
 }
 function consumeGoogleRedirect() {
@@ -281,7 +286,7 @@ function consumeGoogleRedirect() {
     if (!window.ingobiaGoogleRedirectToken) {
       state.googleAuthState = 'failed';
       setView('auth');
-      toast('تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني، أو ادخل بالبريد وكلمة المرور.');
+      toast('تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني بعد لحظات.');
       return;
     }
     try {
@@ -294,11 +299,10 @@ function consumeGoogleRedirect() {
       }
       state.googleAttemptId = pending.attemptId;
       state.pendingCreate = Boolean(pending.pendingCreate);
-      state.registerRole = pending.role || 'customer'; state.registerGender = pending.gender || '';
+      state.registerRole = pending.role || 'customer';
       await finishGoogleSignIn(idToken, pending);
     } catch (error) {
       state.googleAuthState = 'failed';
-      if (error.code === 'account_exists' || error.code === 'google_account_exists') state.authMode = 'login';
       setView('auth');
       toast(googleErrorMessage(error));
     }
@@ -363,6 +367,11 @@ async function loadOrders() {
     state.savedAddresses = addresses.addresses || [];
     state.recentPlaces = recent.places || [];
   } else { state.savedAddresses = []; state.recentPlaces = []; }
+  if (state.user?.role === 'captain') {
+    const docs = await api('/api/me/documents').catch(() => ({ documents: [], uploadsEnabled: false }));
+    state.captainDocuments = docs.documents || [];
+    state.captainDocumentUploadsEnabled = Boolean(docs.uploadsEnabled || state.user.captainDocumentUploadsEnabled);
+  } else { state.captainDocuments = []; state.captainDocumentUploadsEnabled = false; }
   if (state.user?.role === 'admin') state.admin = await api('/api/admin/dashboard');
 }
 async function loadRankings() {
@@ -420,7 +429,8 @@ function installCard() {
 }
 function shell(content) {
   const unread = state.unreadNotifications || 0;
-  return `<div class="app-shell">
+  const authScreen = !state.user && ['auth', 'orders', 'profile', 'points', 'admin'].includes(state.view);
+  return `<div class="app-shell ${authScreen ? 'auth-shell' : ''}">
     <header class="topbar">
       <button type="button" class="brand" data-view="home" aria-label="انجوبيا — الرئيسية"><img class="brand-lockup" src="/logo-lockup.svg" alt=""></button>
       <div class="top-actions">
@@ -429,17 +439,17 @@ function shell(content) {
       </div>
     </header>
     ${!state.online ? '<div class="connection-banner" role="status">مفيش إنترنت دلوقتي — تقدر تراجع طلبك، والإرسال هيشتغل لما النت يرجع.</div>' : ''}
-    ${state.view === 'home' && state.installPrompt && !state.installDismissed ? `<div class="install-banner" role="status"><span><b>ثبّت انجوبيا</b><small>افتحها بسرعة من شاشة موبايلك</small></span><button class="btn small-btn" data-action="install-app">تثبيت</button><button class="ghost small-btn" data-action="dismiss-install" aria-label="إخفاء اقتراح التثبيت">لاحقًا</button></div>` : ''}
-    <main class="wrap" id="main-content" tabindex="-1">${content}
-      <footer class="site-footer"><nav aria-label="روابط مهمة">
+    ${!authScreen && state.view === 'home' && state.installPrompt && !state.installDismissed ? `<div class="install-banner" role="status"><span><b>ثبّت انجوبيا</b><small>افتحها بسرعة من شاشة موبايلك</small></span><button class="btn small-btn" data-action="install-app">تثبيت</button><button class="ghost small-btn" data-action="dismiss-install" aria-label="إخفاء اقتراح التثبيت">لاحقًا</button></div>` : ''}
+    <main class="wrap ${authScreen ? 'auth-main' : ''}" id="main-content" tabindex="-1">${content}
+      ${authScreen ? '' : `<footer class="site-footer"><nav aria-label="روابط مهمة">
         <a href="/privacy" data-view="privacy">سياسة الخصوصية</a>
         <a href="/customer-terms" data-view="customerTerms">بنود العملاء</a>
         <a href="/captain-guide" data-view="captainGuide">دليل الكباتن</a></nav>
-      </footer>
+      </footer>`}
     </main>
-    <nav class="bottom-nav" aria-label="التنقل الرئيسي">${navItems().map(([view, label, ic]) => `
+    ${authScreen ? '' : `<nav class="bottom-nav" aria-label="التنقل الرئيسي">${navItems().map(([view, label, ic]) => `
       <button data-view="${view}" class="${state.view === view ? 'active' : ''} ${view === 'create' ? 'center-action' : ''}" ${state.view === view ? 'aria-current="page"' : ''}>${icon(ic)}<span>${label}</span></button>`).join('')}
-    </nav>
+    </nav>`}
   </div>`;
 }
 function sectionHead(title, action = '') {
@@ -534,6 +544,7 @@ function homeCustomer() {
     ['tools', 'مستلزمات', { type: 'purchase', placeName: '', details: '' }],
   ];
   return `<h1 class="sr-only">انجوبيا</h1>${locationStrip()}
+    ${profileIncomplete() ? `<article class="notice-card profile-nudge"><b>كمّل بياناتك في ثواني</b><p>الاسم والهاتف والنوع مطلوبين قبل إرسال أول طلب. تقدر تتصفح الخدمات دلوقتي.</p><button class="btn wide" data-view="profile">استكمال البيانات</button></article>` : ''}
     ${active.length ? `<section>${sectionHead('طلبك دلوقتي', '<button class="text-btn" data-view="orders">كل الطلبات</button>')}${active.slice(0, 2).map(activeOrderCard).join('')}</section>` : ''}
     ${withOffers.length ? `<button class="offers-banner" data-view="orders">${icon('bell')}<span><b>وصلتك عروض</b><small>${withOffers.reduce((n, o) => n + pendingOffers(o).length, 0)} عرض مستني اختيارك</small></span>${icon('chevron')}</button>` : ''}
     <form id="home-search" class="search-box" role="search">
@@ -569,7 +580,7 @@ function captainHome() {
       <span class="badge ${state.user.verificationStatus === 'verified' ? '' : 'warn'}">${verificationLabel(state.user.verificationStatus)}</span>
     </section>
     ${state.user.orderSuspension ? `<article class="notice-card"><b>موقوف عن استقبال الطلبات</b><p>${esc(state.user.orderSuspension.reason || '')} حتى ${esc(new Date(state.user.orderSuspension.until).toLocaleString('ar-EG'))}.</p></article>` : ''}
-    ${state.user.verificationStatus !== 'verified' ? `<article class="notice-card"><b>كمّل التحقق</b><p>سنراجع بياناتك، ثم تظهر لك الطلبات المتاحة.</p><button class="btn wide" data-view="profile">بيانات التحقق</button></article>` : ''}
+    ${state.user.verificationStatus !== 'verified' ? `<article class="notice-card"><b>${captainProfileIncomplete() ? 'كمّل بيانات الكابتن' : 'بياناتك قيد المراجعة'}</b><p>${captainProfileIncomplete() ? 'الاسم والهاتف والنوع والوسيلة واللوحة ومستند التحقق مطلوبين قبل ظهور الطلبات.' : 'سنراجع بياناتك، ثم تظهر لك الطلبات المتاحة.'}</p><button class="btn wide" data-view="profile">${captainProfileIncomplete() ? 'استكمال البيانات' : 'حالة التحقق'}</button></article>` : ''}
     ${assigned.length ? `<section>${sectionHead('شغلك دلوقتي')}${assigned.map(activeOrderCard).join('')}</section>` : ''}
     <section class="stat-grid">
       <button class="stat-card" data-view="orders"><b>${state.openOrders.length}</b><small>طلبات متاحة</small></button>
@@ -609,18 +620,14 @@ function homeView() {
 }
 
 function roleChoice() {
-  return `<span class="field-label">هتستخدم انجوبيا إزاي؟</span>
-    <div class="role-choice" role="group" aria-label="نوع الحساب">
-      <button type="button" data-register-role="customer" class="${state.registerRole === 'customer' ? 'active' : ''}" aria-pressed="${state.registerRole === 'customer'}">${icon('bag')}<b>عميل</b><small>أطلب وأختار</small></button>
-      <button type="button" data-register-role="captain" class="${state.registerRole === 'captain' ? 'active' : ''}" aria-pressed="${state.registerRole === 'captain'}">${icon('box')}<b>كابتن</b><small>أنفذ وأكسب</small></button>
+  return `<div class="auth-role-choice" role="group" aria-label="هتستخدم انجوبيا إزاي؟">
+      <button type="button" data-register-role="customer" class="${state.registerRole === 'customer' ? 'active' : ''}" aria-pressed="${state.registerRole === 'customer'}">
+        ${icon('bag')}<b>عميل / راكب</b><small>اطلب أو اركب</small>
+      </button>
+      <button type="button" data-register-role="captain" class="${state.registerRole === 'captain' ? 'active' : ''}" aria-pressed="${state.registerRole === 'captain'}">
+        ${icon('car')}<b>كابتن</b><small>اشتغل واكسب</small>
+      </button>
     </div>`;
-}
-function genderChoice(name = '') {
-  return `<span class="field-label">النوع</span>
-    <div class="gender-choice" role="group" aria-label="النوع">
-      <button type="button" data-register-gender="female" class="${state.registerGender === 'female' ? 'active' : ''}" aria-pressed="${state.registerGender === 'female'}"><b>ست</b></button>
-      <button type="button" data-register-gender="male" class="${state.registerGender === 'male' ? 'active' : ''}" aria-pressed="${state.registerGender === 'male'}"><b>راجل</b></button>
-    </div>${name ? `<input type="hidden" name="${name}" value="${esc(state.registerGender)}">` : ''}`;
 }
 function googleButton(label = 'المتابعة باستخدام Google') {
   const busy = ['starting', 'redirecting', 'returning', 'exchanging'].includes(state.googleAuthState);
@@ -629,42 +636,18 @@ function googleButton(label = 'المتابعة باستخدام Google') {
     ${busy ? '<button type="button" class="btn ghost wide" data-action="google-cancel">إلغاء المحاولة</button>' : ''}`;
 }
 function authView() {
-  const isLogin = state.authMode === 'login';
   const legal = state.registerRole === 'captain'
     ? '<a href="/captain-guide" data-view="captainGuide">دليل الكباتن</a>'
     : '<a href="/customer-terms" data-view="customerTerms">بنود العملاء</a>';
-  return `<section class="auth-wrap">
-    <div class="page-title"><h1>${state.pendingCreate ? 'خطوة أخيرة' : 'أهلًا بيك في انجوبيا'}</h1>
-      <p>${state.pendingCreate ? 'سجّل دخولك عشان تبعت طلبك.' : 'ادخل بسرعة واطلب أو اشتغل ككابتن.'}</p></div>
-    <div class="form-card google-card">
-      ${roleChoice()}
-      ${genderChoice()}
-      ${state.registerRole === 'captain' ? `<label for="google-referral">كود دعوة <small>(اختياري)</small></label>
-        <input id="google-referral" value="${esc(state.googleReferralCode)}" placeholder="ING-XXXXXXXX" autocomplete="off">` : ''}
-      ${googleButton()}
-      <p class="one-line">بالمتابعة أنت موافق على ${legal} و<a href="/privacy" data-view="privacy">سياسة الخصوصية</a>.</p>
+  return `<section class="auth-wrap" aria-labelledby="auth-title">
+    <div class="auth-intro">
+      <h1 id="auth-title">${state.pendingCreate ? 'خطوة أخيرة لطلبك' : 'أهلًا بيك في انجوبيا'}</h1>
+      <p>اختار هتستخدمها إزاي، وكمل بحساب Google.</p>
     </div>
-    <div class="auth-divider"><span>أو بالبريد وكلمة المرور</span></div>
-    <div class="tabs" role="group" aria-label="طريقة الدخول بالبريد">
-      <button data-auth-mode="login" class="${isLogin ? 'active' : ''}" aria-pressed="${isLogin}">دخول</button>
-      <button data-auth-mode="register" class="${!isLogin ? 'active' : ''}" aria-pressed="${!isLogin}">حساب جديد</button>
-    </div>
-    ${isLogin ? `<form id="login-form" class="form-card">
-      <label for="login-id">رقم الهاتف أو البريد</label><input id="login-id" name="identifier" required autocomplete="username">
-      <label for="login-password">كلمة المرور</label><input id="login-password" name="password" type="password" required autocomplete="current-password">
-      <button class="btn wide">دخول</button></form>`
-    : `<form id="register-form" class="form-card">
-      <input type="hidden" name="role" value="${state.registerRole}">
-      <input type="hidden" name="gender" value="${esc(state.registerGender)}">
-      <label for="reg-name">الاسم</label><input id="reg-name" name="name" required autocomplete="name">
-      <label for="reg-phone">رقم الهاتف</label><input id="reg-phone" name="phone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">
-      <label for="reg-email">البريد <small>(اختياري)</small></label><input id="reg-email" name="email" type="email" autocomplete="email">
-      <label for="reg-password">كلمة المرور</label><input id="reg-password" name="password" type="password" required minlength="8" autocomplete="new-password">
-      ${state.registerRole === 'captain' ? `
-        <label for="reg-vehicle">وسيلة النقل</label><select id="reg-vehicle" name="vehicleType"><option value="taxi">تاكسي</option><option value="private_car">عربية ملاكي</option><option value="microbus">ميكروباص</option><option value="motorcycle">موتسيكل</option></select>
-        <label for="reg-plate">رقم اللوحة <small>(لو موجود)</small></label><input id="reg-plate" name="vehiclePlate">
-        <label for="reg-referral">كود دعوة <small>(اختياري)</small></label><input id="reg-referral" name="referralCode" placeholder="ING-XXXXXXXX">` : ''}
-      <button class="btn wide">اعمل الحساب</button></form>`}
+    ${roleChoice()}
+    ${googleButton()}
+    <p class="auth-legal">بالمتابعة أنت موافق على ${legal} و<a href="/privacy" data-view="privacy">سياسة الخصوصية</a>.</p>
+    <p class="auth-returning">عندك حساب؟ هندخلك بنفس نوع حسابك.</p>
   </section>`;
 }
 
@@ -721,9 +704,14 @@ function createOrderView() {
         <div class="fare-chips">${[30, 40, 50, 70, 100].map((value) => `<button type="button" data-fare-value="${value}" class="${fare === value ? 'active' : ''}">${value} ج</button>`).join('')}<button type="button" class="fare-other ${fare > 105 ? 'active' : ''}" data-fare-other aria-pressed="${fare > 105}">أكتر من 105 ج</button></div>
         
         <p class="one-line" id="fare-hint">${fare < 30 ? 'أقل أجرة 30 ج.' : isRide ? 'الكابتن يقبل أجرتك أو يفاوض، وأنت تختار.' : 'تمن الحاجة لوحده، وأجرة الكابتن لوحدها.'}</p>`;
-  const phoneField = `${state.user?.needsPhone ? `<label for="customer-phone">رقم هاتفك</label>
-          <input id="customer-phone" name="customerPhone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">` : ''}
-`;
+  const phoneField = `${profileIncomplete() ? `<section class="order-profile-completion" aria-label="استكمال البيانات قبل إرسال الطلب">
+          <b>كمّل بياناتك قبل الإرسال</b>
+          <label for="customer-name">الاسم بالكامل</label>
+          <input id="customer-name" name="customerName" required minlength="2" maxlength="80" autocomplete="name" value="${esc(state.user.name || '')}">
+          <label for="customer-phone">رقم هاتفك</label>
+          <input id="customer-phone" name="customerPhone" required inputmode="tel" autocomplete="tel" value="${esc(state.user.phone || '')}" placeholder="01xxxxxxxxx">
+          ${genderRadioChoice('customerGender', state.user.gender || '')}
+        </section>` : ''}`;
   return `<section class="create-wrap">
     <div class="create-head"><button class="icon-btn" data-action="create-back" aria-label="رجوع">${icon('chevronBack')}</button>
       <div><small>${isRide ? 'وصلني جديد' : 'طلب جديد'} · ${step} من 3</small><h1>${titles[step - 1]}</h1></div></div>
@@ -860,6 +848,7 @@ function syncDraftFromForm() {
   const form = document.getElementById('order-form');
   if (!form) return;
   state.draft = { ...state.draft, ...formData(form) };
+  delete state.draft.customerName; delete state.draft.customerPhone; delete state.draft.customerGender;
   for (const prefix of ['pickup', 'dropoff']) {
     const checkbox = form.querySelector(`#${prefix}-pin-confirmed`);
     if (checkbox) state.draft[`${prefix}PinConfirmed`] = checkbox.checked ? 'true' : '';
@@ -1160,17 +1149,74 @@ function rankingsView() {
 function menuRow(view, ic, title, sub = '') {
   return `<button class="menu-row" data-view="${view}">${icon(ic)}<span><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}</span>${icon('chevron')}</button>`;
 }
+
+function genderRadioChoice(name = 'gender', current = state.user?.gender || '') {
+  return `<span class="field-label" id="${name}-label">النوع</span>
+    <div class="profile-gender-choice" role="radiogroup" aria-labelledby="${name}-label">
+      ${[['female', 'ست'], ['male', 'راجل']].map(([value, label]) => `<label class="${current === value ? 'active' : ''}"><input type="radio" name="${name}" value="${value}" ${current === value ? 'checked' : ''} required><span>${label}</span></label>`).join('')}
+    </div>`;
+}
+function basicProfileFields(prefix) {
+  return `<label for="${prefix}-name">الاسم بالكامل</label>
+    <input id="${prefix}-name" name="name" required minlength="2" maxlength="80" autocomplete="name" value="${esc(state.user.name || '')}" placeholder="اسمك">
+    <label for="${prefix}-phone">رقم الهاتف</label>
+    <input id="${prefix}-phone" name="phone" required inputmode="tel" autocomplete="tel" value="${esc(state.user.phone || '')}" placeholder="01xxxxxxxxx">
+    ${genderRadioChoice('gender')}`;
+}
+function customerProfileCard() {
+  const incomplete = profileIncomplete();
+  return `<section class="form-card profile-completion">
+    <div class="completion-head"><div><h2>${incomplete ? 'كمّل بياناتك' : 'بياناتي'}</h2><p>${incomplete ? 'خطوة واحدة قبل إرسال أول طلب.' : 'راجع بياناتك وعدّلها وقت ما تحتاج.'}</p></div><span class="badge ${incomplete ? 'warn' : ''}">${incomplete ? 'لسه ناقص' : 'مكتملة'}</span></div>
+    <form id="customer-profile-form">
+      ${basicProfileFields('customer')}
+      ${state.savedAddresses.length ? '' : `<label for="customer-address">عنوانك الأساسي <small>(اختياري)</small></label>
+        <input id="customer-address" name="address" maxlength="300" autocomplete="street-address" placeholder="الشارع والمنطقة وعلامة مميزة">`}
+      <button class="btn wide">${state.pendingCreate ? 'حفظ وكمّل طلبك' : 'حفظ البيانات'}</button>
+    </form>
+  </section>`;
+}
+function captainDocumentFields() {
+  const types = [['national_id', 'البطاقة الشخصية'], ['driving_license', 'رخصة القيادة'], ['vehicle_license', 'رخصة الوسيلة'], ['vehicle_photo', 'صورة الوسيلة']];
+  const byType = Object.fromEntries(state.captainDocuments.map((doc) => [doc.documentType, doc]));
+  if (!state.captainDocumentUploadsEnabled) {
+    return `<label for="document-reference">رقم مستند التحقق</label>
+      <input id="document-reference" name="documentReference" required maxlength="120" value="${esc(state.user.verificationDocumentReference || '')}" placeholder="رقم البطاقة أو الرخصة">
+      <p class="one-line">اكتب رقم المستند دلوقتي، والإدارة هتراجع بياناتك قبل اعتماد الحساب.</p>`;
+  }
+  return `<span class="field-label">مستندات التحقق</span>
+    <div class="document-grid">${types.map(([value, label]) => {
+      const doc = byType[value];
+      return `<label class="document-upload"><span><b>${label}</b><small>${doc ? `مرفوع · ${verificationLabel(doc.status)}` : 'صورة JPG أو PNG أو WebP'}</small></span>
+        <input type="file" name="document_${value}" accept="image/jpeg,image/png,image/webp" ${doc ? '' : 'required'}></label>`;
+    }).join('')}</div>
+    <input type="hidden" name="documentReference" value="${esc(state.user.verificationDocumentReference || '')}">`;
+}
+function captainProfileCard() {
+  const incomplete = captainProfileIncomplete();
+  return `<section class="form-card profile-completion">
+    <div class="completion-head"><div><h2>${incomplete ? 'كمّل بيانات الكابتن' : 'بيانات الكابتن والتحقق'}</h2><p>الطلبات هتظهر بعد مراجعة الإدارة واعتماد حسابك.</p></div><span class="badge ${state.user.verificationStatus === 'verified' ? '' : 'warn'}">${verificationLabel(state.user.verificationStatus)}</span></div>
+    ${state.user.verificationNote ? `<div class="notice-card compact"><b>ملاحظة الإدارة</b><p>${esc(state.user.verificationNote)}</p></div>` : ''}
+    <form id="verification-form">
+      ${basicProfileFields('captain')}
+      <span class="field-label">وسيلة النقل</span>
+      <div class="vehicle-choice profile-vehicle-choice" role="radiogroup" aria-label="وسيلة النقل">
+        ${[['taxi', 'تاكسي'], ['private_car', 'عربية ملاكي'], ['microbus', 'ميكروباص'], ['motorcycle', 'موتسيكل']].map(([value, label]) => `<label class="${state.user.vehicleType === value ? 'active' : ''}"><input type="radio" name="vehicleType" value="${value}" ${state.user.vehicleType === value ? 'checked' : ''} required><span>${label}</span></label>`).join('')}
+      </div>
+      <label for="vehicle-plate">رقم اللوحة</label>
+      <input id="vehicle-plate" name="vehiclePlate" required maxlength="30" value="${esc(state.user.vehiclePlate || '')}" placeholder="رقم اللوحة">
+      ${captainDocumentFields()}
+      <button class="btn wide">حفظ وابعت للمراجعة</button>
+    </form>
+    <div class="copy-line"><span>كود دعوتك <b>${esc(state.user.referralCode || '')}</b></span><button class="ghost" data-action="copy-referral">انسخ</button></div>
+  </section>`;
+}
 function profileView() {
   if (!state.user) return authView();
   const roleLabel = { customer: 'عميل', captain: 'كابتن', admin: 'إدارة' }[state.user.role];
   return `<section class="profile-head"><span class="avatar large">${esc(state.user.name.trim().charAt(0))}</span>
       <div><h1>${esc(state.user.name)}</h1><p>${roleLabel}${state.user.phone ? ` · ${esc(state.user.phone)}` : state.user.email ? ` · ${esc(state.user.email)}` : ''}</p>
       <small>${state.user.stats?.ratingsCount ? `${state.user.stats.averageRating} ★ · ${state.user.stats.ratingsCount} تقييم` : 'لسه مفيش تقييمات'}</small></div></section>
-    ${(state.user.needsPhone || state.user.needsGender) ? `<section class="form-card"><h2>أكمل حسابك</h2>
-      <form id="phone-form">
-      ${state.user.needsPhone ? '<label for="profile-phone">رقم الهاتف</label><input id="profile-phone" name="phone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">' : ''}
-      ${state.user.needsGender ? '<label for="profile-gender">النوع</label><select id="profile-gender" name="gender" required><option value="">اختر النوع</option><option value="female">أنثى</option><option value="male">ذكر</option></select>' : ''}
-      <button class="btn wide">حفظ</button></form></section>` : ''}
+    ${state.user.role === 'customer' ? customerProfileCard() : state.user.role === 'captain' ? captainProfileCard() : ''}
     ${state.user.orderSuspension ? `<section class="notice-card"><b>موقوف عن استقبال الطلبات</b><p>${esc(state.user.orderSuspension.reason || '')} حتى ${esc(new Date(state.user.orderSuspension.until).toLocaleString('ar-EG'))}.</p></section>` : ''}
     ${state.user.role !== 'admin' ? `<section class="form-card"><h2>ثقتي</h2>${trustSummary(state.user, 'نقاط الثقة')}<p class="one-line">بتزيد بطلبات حقيقية مكتملة وتقييم كويس والتزام بالوقت وقلة الإلغاء. شراء نقاط التفاوض لا يرفعها.</p></section>` : ''}
     ${state.user.authProvider !== 'google' ? `<section class="form-card"><h2>تسجيل أسرع</h2>${googleButton('ربط حساب Google')}</section>` : ''}
@@ -1183,20 +1229,6 @@ function profileView() {
       ${menuRow('customerTerms', 'orders', 'بنود العملاء')}
       ${menuRow('captainGuide', 'box', 'دليل الكباتن')}
     </section>
-    ${state.user.role === 'captain' ? `<section class="form-card"><h2>التحقق والوسيلة</h2>
-      <p class="one-line">الحالة: <b>${verificationLabel(state.user.verificationStatus)}</b></p>
-      ${state.user.verificationNote ? `<div class="notice-card compact"><b>ملاحظة الإدارة</b><p>${esc(state.user.verificationNote)}</p></div>` : ''}
-      <form id="verification-form">
-        ${state.user.needsPhone ? '<label for="captain-phone">رقم الهاتف</label><input id="captain-phone" name="phone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">' : ''}
-        ${state.user.needsGender ? '<label for="captain-gender">النوع</label><select id="captain-gender" name="gender" required><option value="">اختر النوع</option><option value="female">أنثى</option><option value="male">ذكر</option></select>' : ''}
-        <label for="vehicle-type">وسيلة النقل</label><select id="vehicle-type" name="vehicleType">
-          ${[['taxi','تاكسي'],['private_car','عربية ملاكي'],['microbus','ميكروباص'],['motorcycle','موتسيكل']].map(([value,label]) => `<option value="${value}" ${state.user.vehicleType === value ? 'selected' : ''}>${label}</option>`).join('')}
-        </select>
-        <label for="vehicle-plate">رقم اللوحة</label><input id="vehicle-plate" name="vehiclePlate" value="${esc(state.user.vehiclePlate || '')}">
-        <label for="document-reference">رقم مستند التحقق</label><input id="document-reference" name="documentReference" maxlength="120" value="${esc(state.user.verificationDocumentReference || '')}" placeholder="رقم المستند">
-        <button class="btn light wide">ابعت للإدارة</button></form>
-      <div class="copy-line"><span>كود دعوتك <b>${esc(state.user.referralCode || '')}</b></span><button class="ghost" data-action="copy-referral">انسخ</button></div>
-    </section>` : ''}
     ${state.user.role === 'customer' ? `<section class="form-card"><h2>عناوين محفوظة</h2>
       ${state.savedAddresses.length ? state.savedAddresses.map((address) => `<div class="admin-line saved-address-line"><span><b>${esc(address.label)}${address.isDefault ? ' · الأساسي' : ''}</b><small>${esc(addressKindLabel(address.kind))} · ${esc(address.address)}${address.lat !== null && address.lat !== undefined ? ` · دبوس ${address.pinConfirmed ? 'مؤكد' : 'غير مؤكد'}` : ''}${address.notes ? ` · ${esc(address.notes)}` : ''}</small></span><span class="actions">${address.isDefault ? '' : `<button class="btn light small-btn" data-action="default-address" data-id="${esc(address.id)}">اجعله أساسيًا</button>`}<button class="btn danger small-btn" data-action="delete-address" data-id="${esc(address.id)}">حذف</button></span></div>`).join('') : '<p class="one-line">احفظ البيت أو الشغل عشان تختاره بسرعة في أي طلب.</p>'}
       <details class="more-details"><summary>إضافة عنوان محفوظ</summary><form id="saved-address-form">
@@ -1447,7 +1479,7 @@ function captainGuideView() {
 
 function focusSelector(el) {
   if (!el || el === document.body) return '';
-  const keys = ['action','view','authMode','registerRole','registerGender','captainPreference','passengerPreset','passengerGender','vehicleType','ordersFilter','orderType','fareValue','fareOther'];
+  const keys = ['action','view','registerRole','captainPreference','passengerPreset','passengerGender','vehicleType','ordersFilter','orderType','fareValue','fareOther'];
   for (const key of keys) if (el.dataset?.[key] !== undefined) return `[data-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(el.dataset[key])}"]`;
   return el.id ? `#${CSS.escape(el.id)}` : '';
 }
@@ -1586,12 +1618,8 @@ document.addEventListener('change', (event) => {
 document.addEventListener('click', async (event) => {
   const viewButton = event.target.closest('[data-view]');
   if (viewButton) { event.preventDefault(); setView(viewButton.dataset.view); return; }
-  const authButton = event.target.closest('[data-auth-mode]');
-  if (authButton) { state.authMode = authButton.dataset.authMode; render(); return; }
   const roleButton = event.target.closest('[data-register-role]');
-  if (roleButton) { state.googleReferralCode = document.getElementById('google-referral')?.value || state.googleReferralCode; state.registerRole = roleButton.dataset.registerRole; render(); return; }
-  const genderButton = event.target.closest('[data-register-gender]');
-  if (genderButton) { state.googleReferralCode = document.getElementById('google-referral')?.value || state.googleReferralCode; state.registerGender = genderButton.dataset.registerGender; render(); return; }
+  if (roleButton) { state.registerRole = roleButton.dataset.registerRole; render(); return; }
   const preferenceButton = event.target.closest('[data-captain-preference]');
   if (preferenceButton && !preferenceButton.disabled) {
     syncDraftFromForm(); state.draft.preferredCaptainGender = preferenceButton.dataset.captainPreference;
@@ -1728,7 +1756,7 @@ document.addEventListener('click', async (event) => {
     }
     if (action === 'google-cancel') {
       clearGooglePending(); state.googleAttemptId = null; state.googleAuthState = 'failed'; render();
-      toast('ألغيت محاولة الدخول. تقدر تجرب تاني أو تدخل بالبريد وكلمة المرور.');
+      toast('ألغيت محاولة الدخول. تقدر تجرب تاني.');
       return;
     }
     if (action === 'google-sign-in') {
@@ -1743,7 +1771,6 @@ document.addEventListener('click', async (event) => {
           attemptId: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
           startedAt: Date.now(), stage: 'starting',
           role: state.user?.role || state.registerRole || 'customer',
-          referralCode: document.getElementById('google-referral')?.value?.trim() || '', gender: state.user?.gender || state.registerGender || '',
           pendingCreate: state.pendingCreate,
         };
         state.googleAttemptId = pending.attemptId;
@@ -1762,7 +1789,7 @@ document.addEventListener('click', async (event) => {
       } catch (error) {
         clearGooglePending();
         state.googleAuthState = 'failed';
-        if (error.code === 'account_exists' || error.code === 'google_account_exists') { state.authMode = 'login'; render(); }
+        render();
         toast(googleErrorMessage(error));
       } finally {
         if (state.googleAuthState === 'failed' || state.googleAuthState === 'idle') {
@@ -1775,7 +1802,7 @@ document.addEventListener('click', async (event) => {
     if (action === 'logout') {
       await api('/api/auth/logout', { method: 'POST', body: {} }).catch(() => {});
       await window.ingobiaGoogleSignOut?.().catch(() => {});
-      state.token=''; state.user=null; state.myOrders=[]; state.openOrders=[]; state.admin=null; state.savedAddresses=[]; state.recentPlaces=[]; state.geoStatus={}; state.addressPin=null; state.savedPassengers=[];
+      state.token=''; state.user=null; state.myOrders=[]; state.openOrders=[]; state.admin=null; state.savedAddresses=[]; state.recentPlaces=[]; state.geoStatus={}; state.addressPin=null; state.savedPassengers=[]; state.captainDocuments=[]; state.captainDocumentUploadsEnabled=false;
       localStorage.removeItem('ingobia_token'); clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null; setView('home');
     }
     if (action === 'search-places') {
@@ -1886,37 +1913,40 @@ document.addEventListener('submit', async (event) => {
       if (!label) { toast('اكتب عنوان التوصيل'); return; }
       setSavedLocation(label); state.locationEdit = false; render(); toast('اتحفظ العنوان'); return;
     }
-    if (form.id === 'login-form' || form.id === 'register-form') {
-      const result = await api(form.id === 'login-form' ? '/api/auth/login' : '/api/auth/register', { method: 'POST', body: data });
-      state.token = result.token; state.user = result.user; state.points = result.points;
-      localStorage.setItem('ingobia_token', state.token);
-      await loadOrders();
-      if (state.pendingCreate && result.user.role === 'customer') {
-        state.pendingCreate = false; state.createStep = 3; setView('create');
-      } else setView(result.user.role === 'admin' ? 'admin' : 'home');
-      toast(`أهلًا ${result.user.name}`);
-      return;
-    }
     if (form.id === 'saved-passenger-form') {
       await api('/api/me/passengers', { method:'POST', body:data }); await refresh('اتحفظ الراكب'); return;
     }
-    if (form.id === 'phone-form') {
-      const updated = await api('/api/me/profile', { method: 'POST', body: data });
-      state.user = updated.user; render(); toast('اتحفظت بيانات الحساب'); return;
+    if (form.id === 'customer-profile-form') {
+      const { address, ...profile } = data;
+      const updated = await api('/api/me/profile', { method: 'POST', body: profile });
+      state.user = updated.user;
+      if (String(address || '').trim()) {
+        await api('/api/me/addresses', { method: 'POST', body: { label: 'البيت', kind: 'home', address: String(address).trim(), notes: '', isDefault: true } });
+      }
+      await loadOrders();
+      if (state.pendingCreate && !profileIncomplete()) {
+        state.pendingCreate = false; state.createStep = 3; setView('create');
+        toast('بياناتك اكتملت. راجع طلبك وابعه');
+      } else { render(); toast('اتحفظت بياناتك'); }
+      return;
     }
     if (form.id === 'order-form') {
       if (!validateStep(1) || !validateStep(2) || !validateStep(3)) return;
       if (!state.user) {
-        state.pendingCreate = true; state.authMode = 'register'; setView('auth');
+        state.pendingCreate = true; state.registerRole = 'customer'; setView('auth');
         toast('سجّل عشان تبعت طلبك'); return;
       }
-      if (state.user.needsPhone) {
-        const phone = document.getElementById('customer-phone')?.value?.trim();
-        if (!phone) { toast('أضف رقم هاتفك'); return; }
-        const updated = await api('/api/me/profile', { method: 'POST', body: { phone } });
+      if (profileIncomplete()) {
+        const profile = {
+          name: document.getElementById('customer-name')?.value?.trim(),
+          phone: document.getElementById('customer-phone')?.value?.trim(),
+          gender: form.querySelector('[name="customerGender"]:checked')?.value || '',
+        };
+        if (!profile.name || !profile.phone || !profile.gender) { toast('كمّل الاسم والهاتف والنوع قبل إرسال الطلب'); return; }
+        const updated = await api('/api/me/profile', { method: 'POST', body: profile });
         state.user = updated.user;
       }
-      const { customerPhone, savePassenger, ...orderDraft } = state.draft;
+      const { customerName, customerPhone, customerGender, savePassenger, ...orderDraft } = state.draft;
       await api('/api/orders', { method: 'POST', body: orderDraft });
       if (savePassenger && orderDraft.type === 'ride' && orderDraft.passengerName && orderDraft.passengerGender && !orderDraft.savedPassengerId) {
         await api('/api/me/passengers', { method:'POST', body:{ name:orderDraft.passengerName, relationship:orderDraft.passengerRelationship || 'other', gender:orderDraft.passengerGender, phone:orderDraft.passengerPhone || '' } }).catch(() => {});
@@ -1956,8 +1986,23 @@ document.addEventListener('submit', async (event) => {
       toast(safeUserMessage(result.message, 'اتسجل طلب شراء النقاط')); await refresh();
     }
     if (form.id === 'verification-form') {
-      await api('/api/me/verification', { method: 'POST', body: data });
-      await refresh('اتبعت بيانات التحقق');
+      const { name, phone, gender, vehicleType, vehiclePlate, documentReference } = data;
+      const updated = await api('/api/me/profile', { method: 'POST', body: { name, phone, gender } });
+      state.user = updated.user;
+      if (state.captainDocumentUploadsEnabled) {
+        for (const type of ['national_id', 'driving_license', 'vehicle_license', 'vehicle_photo']) {
+          const file = form.querySelector(`[name="document_${type}"]`)?.files?.[0];
+          if (!file) continue;
+          if (file.size > 2000000) throw new Error('حجم صورة المستند يجب ألا يتجاوز 2 ميجابايت');
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(file);
+          });
+          await api('/api/me/documents', { method: 'POST', body: { documentType: type, dataUrl, fileName: file.name } });
+        }
+      }
+      const verified = await api('/api/me/verification', { method: 'POST', body: { phone, gender, vehicleType, vehiclePlate, documentReference } });
+      state.user = verified.user;
+      await refresh('اتبعت بياناتك للمراجعة. الطلبات هتظهر بعد الاعتماد');
     }
     if (form.id === 'fee-tier-form') {
       await api('/api/admin/fee-tiers', { method: 'POST', body: { minFare: data.minFare, maxFare: data.maxFare || null, fee: data.fee } });

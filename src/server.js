@@ -930,7 +930,7 @@ function createApp(options = {}) {
         return sendAuth(res, found, 200);
       }
       if (one('SELECT id FROM users WHERE email=?', identity.email)) {
-        const error = httpError(409, 'لديك حساب بهذا البريد. سجّل الدخول أولًا ثم اربط Google من حسابك.');
+        const error = httpError(409, 'البريد ده مسجل بحساب تاني. جرّب حساب Google مختلف.');
         error.code = 'google_account_exists';
         throw error;
       }
@@ -968,7 +968,7 @@ function createApp(options = {}) {
           return sendAuth(res, found, 200);
         }
         if (one('SELECT id FROM users WHERE email=?', identity.email)) {
-          throw httpError(409, 'لديك حساب بهذا البريد. سجّل الدخول أولًا ثم اربط Google من حسابك.', 'google_account_exists');
+          throw httpError(409, 'البريد ده مسجل بحساب تاني. جرّب حساب Google مختلف.', 'google_account_exists');
         }
         throw httpError(503, 'تعذر إكمال الدخول دلوقتي. جرّب بعد لحظات.', 'google_backend_unavailable');
       }
@@ -983,12 +983,14 @@ function createApp(options = {}) {
       }
       const gender = body.gender === undefined ? user.gender : validGender(body.gender);
       if (body.gender !== undefined && !gender) throw httpError(422, 'اختر النوع');
+      const name = body.name === undefined ? user.name : String(body.name || '').trim();
+      if (name.length < 2 || name.length > 80) throw httpError(422, 'اكتب اسمك بالكامل');
       const phoneChanged = phone !== user.phone;
-      run(`UPDATE users SET phone=?, gender=?,
+      run(`UPDATE users SET name=?, phone=?, gender=?,
         phone_verified_at=CASE WHEN ? THEN NULL ELSE phone_verified_at END,
         phone_verification_status=CASE WHEN ? THEN 'unverified' ELSE phone_verification_status END
-        WHERE id=?`, phone, gender, phoneChanged ? 1 : 0, phoneChanged ? 1 : 0, user.id);
-      audit(user.id, 'user', user.id, 'phone_updated', {});
+        WHERE id=?`, name, phone, gender, phoneChanged ? 1 : 0, phoneChanged ? 1 : 0, user.id);
+      audit(user.id, 'user', user.id, 'profile_updated', {});
       return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', user.id)) });
     }
     if (method === 'POST' && pathname === '/api/auth/logout') {
@@ -1266,6 +1268,7 @@ function createApp(options = {}) {
       requireRole(user, ['customer']);
       rateLimit(req, 'orders', user.id);
       if (String(user.phone || '').startsWith('google:')) throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
+      if (!validGender(user.gender)) throw httpError(422, 'اختر النوع قبل إرسال الطلب');
       if (providerAdapters.status.phoneVerification.required && !user.phone_verified_at) throw httpError(422, 'وثّق رقم هاتفك قبل إرسال الطلب');
       if (body.type === 'ride' && body.savedPassengerId) {
         const saved = one('SELECT * FROM saved_passengers WHERE id=? AND owner_id=?', body.savedPassengerId, user.id);

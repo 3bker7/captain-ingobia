@@ -52,12 +52,14 @@ test('standalone legal pages have shareable routes and formal copy', () => {
 test('public copy contains no owner or internal notes', () => {
   assert.doesNotMatch(app, /احمد|أحمد|مزودي خدمة فعليين|دون مفاتيح|حسابك في انجوبيا|العميل ينشر ويختار|عنوان API|الدفع لسه مش مفعّل|الصافي يحتاج إعداد إدارة|تشغيلية أولية/);
   assert.match(app, /المتابعة باستخدام Google/);
-  assert.match(app, /أو بالبريد وكلمة المرور/);
 });
 
 test('Google sign-in uses Firebase popup with redirect fallback and backend exchange', () => {
   assert.match(googleAuth, /signInWithPopup/);
   assert.match(googleAuth, /signInWithRedirect/);
+  assert.match(googleAuth, /window\.innerWidth <= 768/);
+  assert.match(googleAuth, /max-width: 768px/);
+  assert.match(googleAuth, /navigator\.maxTouchPoints/);
   assert.match(googleAuth, /getRedirectResult/);
   assert.match(googleAuth, /getIdToken\(true\)/);
   assert.match(app, /\/api\/auth\/google/);
@@ -72,7 +74,7 @@ test('no fake trust, ETA, nearby-count, or featured-offer claims', () => {
 test('all existing API-backed actions remain wired', () => {
   const endpoints = [
     '/api/config', '/api/me', '/api/orders/mine', '/api/orders/open', '/api/rankings/captains',
-    '/api/auth/login', '/api/auth/register', '/api/auth/google', '/api/auth/logout', '/api/me/profile', '/api/orders',
+    '/api/auth/google', '/api/auth/logout', '/api/me/profile', '/api/me/documents', '/api/orders',
     '/offers', '/accept-offer', '/reject-offer', '/transition', '/purchase',
     '/price-approval', '/confirm-receipt', '/cancel', '/dispute', '/rating', '/complaint',
     '/api/captain/points/purchase', '/api/me/verification', '/api/places/search',
@@ -89,7 +91,7 @@ test('design tokens, touch targets, safe area, and cache version are present', (
   assert.match(css, /min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.match(sw, /ingobia-v13/);
+  assert.match(sw, /ingobia-v14/);
 });
 
 test('passenger ride is a primary service with 3-step creation and safety copy', () => {
@@ -135,7 +137,7 @@ test('mobile audit: clear hierarchy, custom fare, collapsed optional ride fields
   assert.match(app, /aria-describedby="fare-hint"/);
   assert.match(app, /prefers-color-scheme: dark/);
   assert.match(app, /addEventListener\?\.\('change'/);
-  assert.equal((app.match(/data-register-gender=/g) || []).length, 2, 'one gender choice only');
+  assert.equal((app.match(/data-register-gender=/g) || []).length, 0, 'gender is completed inside, never on auth');
 });
 
 test('Google auth CSP, same-domain helper proxy, and Arabic-only errors', () => {
@@ -262,4 +264,33 @@ test('production API base always targets Worker and auth proxy routes are explic
   assert.match(app, /data-action="google-cancel"/);
   assert.match(app, /إلغاء المحاولة/);
   assert.match(app, /googleAttemptId !== pending\.attemptId/);
+});
+
+
+test('auth is Google-only: role choice then Google, completion inside by role', () => {
+  const authStart = app.indexOf('function roleChoice()');
+  const authEnd = app.indexOf('const passengerPresets =', authStart);
+  const auth = app.slice(authStart, authEnd);
+  assert.match(auth, /عميل \/ راكب/);
+  assert.match(auth, /data-register-role="captain"/);
+  assert.match(auth, /googleButton\(\)/);
+  assert.ok(auth.indexOf('roleChoice()') < auth.indexOf('googleButton()'), 'role choice must come before Google');
+  for (const forbidden of ['login-form', 'register-form', 'type="password"', 'كلمة المرور', 'حساب جديد', 'genderChoice', 'google-referral', 'رقم الهاتف']) {
+    assert.ok(!auth.includes(forbidden), `auth must not show ${forbidden}`);
+  }
+  assert.doesNotMatch(app, /\/api\/auth\/(?:login|register)/);
+  const server = fs.readFileSync(path.join(root, 'src/server.js'), 'utf8');
+  const worker = fs.readFileSync(path.join(root, 'worker/src/index.js'), 'utf8');
+  for (const backend of [server, worker]) {
+    assert.match(backend, /\/api\/auth\/login/);
+    assert.match(backend, /\/api\/auth\/register/);
+  }
+  for (const copy of ['كمّل بياناتك', 'عنوانك الأساسي', 'كمّل بيانات الكابتن', 'وسيلة النقل', 'رقم اللوحة', 'مستندات التحقق', 'حفظ وكمّل طلبك', 'هندخلك بنفس نوع حسابك']) {
+    assert.ok(app.includes(copy), `missing completion copy ${copy}`);
+  }
+  assert.match(app, /profileIncomplete\(result\.user\)/);
+  assert.match(app, /state\.pendingCreate = false; state\.createStep = 3/);
+  assert.match(css, /\.auth-main\{[^}]*100dvh/);
+  assert.match(css, /\.auth-role-choice\{[^}]*grid-template-columns:1fr 1fr/);
+  assert.match(css, /@media\(max-width:340px\)/);
 });

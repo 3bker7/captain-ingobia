@@ -499,3 +499,61 @@ input,select,textarea{background:var(--surface-2);color:var(--text);border:1px s
 .trust-incident{align-items:flex-start}
 .trust-incident-form{flex-wrap:wrap}
 @media (max-width:480px){.trust-panel{padding:.6rem}.trust-head b{font-size:1.05rem}}
+
+/* Google-only entry: one mobile viewport, then role-based completion inside. */
+.auth-shell{min-height:100dvh}
+.auth-shell .topbar{padding-block:8px}
+.auth-main{min-height:calc(100dvh - 65px);display:flex;align-items:center;padding:14px 16px calc(18px + env(safe-area-inset-bottom))}
+.auth-wrap{width:min(100%,430px);margin:0 auto;display:grid;gap:16px;animation:enter var(--motion-enter) cubic-bezier(.05,.7,.1,1) both}
+.auth-intro{text-align:center}
+.auth-intro h1{font-size:clamp(1.55rem,7vw,2rem);line-height:1.35;margin:0 0 6px;color:var(--text)}
+.auth-intro p{margin:0;color:var(--muted);font-size:1rem}
+.auth-role-choice{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.auth-role-choice button{min-height:132px;border:1.5px solid var(--line);border-radius:24px;background:var(--surface);color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;padding:16px 10px;box-shadow:var(--shadow-sm);transition:transform var(--motion-fast),border-color var(--motion-base),background-color var(--motion-base)}
+.auth-role-choice button .icon{width:36px;height:36px;color:var(--primary);margin-bottom:4px}
+.auth-role-choice button b{font-size:1.18rem;line-height:1.35}
+.auth-role-choice button small{font-size:.9rem}
+.auth-role-choice button.active{border-color:var(--primary);background:var(--primary-soft);color:var(--primary-dark);box-shadow:0 0 0 3px var(--focus-soft)}
+.auth-role-choice button:active{transform:scale(.985)}
+.auth-wrap .google-btn{min-height:58px;font-size:1.05rem;border-radius:18px}
+.auth-legal,.auth-returning{margin:0;text-align:center;color:var(--muted);font-size:.88rem;line-height:1.7}
+.auth-returning{margin-top:-8px}
+.profile-nudge{margin-bottom:16px}
+.profile-nudge p{margin-bottom:12px}
+.profile-completion{border-color:var(--primary)}
+.completion-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:4px}
+.completion-head h2{margin:0 0 3px}
+.completion-head p{margin:0;color:var(--muted);font-size:.92rem}
+.profile-gender-choice,.profile-vehicle-choice{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0 4px}
+.profile-gender-choice label,.profile-vehicle-choice label{min-height:52px;margin:0;border:1.5px solid var(--line);border-radius:16px;background:var(--surface-2);display:flex;align-items:center;justify-content:center;cursor:pointer}
+.profile-gender-choice input,.profile-vehicle-choice input{position:absolute;opacity:0;pointer-events:none}
+.profile-gender-choice label:has(input:checked),.profile-vehicle-choice label:has(input:checked){border-color:var(--primary);background:var(--primary-soft);color:var(--primary-dark)}
+.profile-gender-choice label:has(input:focus-visible),.profile-vehicle-choice label:has(input:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
+.document-grid{display:grid;gap:10px;margin:8px 0 4px}
+.document-upload{min-height:64px;margin:0;border:1.5px dashed var(--line);border-radius:16px;background:var(--surface-2);padding:11px 13px;display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer}
+.document-upload span{display:flex;flex-direction:column}
+.document-upload input{width:auto;max-width:46%;min-height:44px;border:0;background:transparent;padding:6px 0;font-size:.82rem}
+.order-profile-completion{border:1.5px solid var(--primary);border-radius:18px;background:var(--primary-soft);padding:14px;margin-top:16px}
+.order-profile-completion>b{color:var(--primary-dark)}
+@media(max-width:430px){
+  .auth-main{padding-inline:14px}
+  .auth-role-choice{gap:10px}
+  .auth-role-choice button{min-height:124px;border-radius:22px;padding-inline:8px}
+  .auth-role-choice button b{font-size:1.08rem}
+}
+@media(max-width:340px){
+  .auth-main{padding:10px 12px calc(12px + env(safe-area-inset-bottom))}
+  .auth-wrap{gap:12px}
+  .auth-intro h1{font-size:1.45rem}
+  .auth-role-choice button{min-height:112px}
+  .auth-role-choice button .icon{width:31px;height:31px}
+  .auth-wrap .google-btn{min-height:54px}
+  .document-upload{align-items:flex-start;flex-direction:column}
+  .document-upload input{max-width:100%}
+}
+@media(max-height:620px){
+  .auth-main{align-items:flex-start;padding-top:10px}
+  .auth-wrap{gap:11px}
+  .auth-role-choice button{min-height:104px}
+  .auth-intro p{font-size:.94rem}
+}

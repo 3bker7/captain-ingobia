@@ -61,8 +61,11 @@ function preferRedirect() {
   // Mobile popup windows can open as a detached tab and never hand control
   // back to the app (observed in Brave). One full-page redirect is the
   // single, predictable attempt on touch devices; desktop keeps popup.
-  return Boolean(window.matchMedia?.('(pointer: coarse)').matches)
-    || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  return window.innerWidth <= 768
+    || Boolean(window.matchMedia?.('(max-width: 768px)').matches)
+    || Boolean(window.matchMedia?.('(pointer: coarse)').matches)
+    || Number(navigator.maxTouchPoints || 0) > 0
+    || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
 }
 
 // Exactly one Firebase attempt per user click. In particular, an

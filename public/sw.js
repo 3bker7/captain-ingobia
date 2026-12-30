@@ -1,4 +1,4 @@
-const CACHE = 'ingobia-v13';
+const CACHE = 'ingobia-v14';
 const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/api-config.js', '/firebase-config.js', '/google-auth.js', '/native-notifications.js', '/privacy', '/customer-terms', '/captain-guide', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg'];
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));

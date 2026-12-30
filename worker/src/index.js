@@ -1447,7 +1447,7 @@ export async function handleRequest(request, env = {}) {
       return ctx.sendAuth(found, 200);
     }
     if (await ctx.db.one('SELECT id FROM users WHERE email=?', identity.email)) {
-      const error = httpError(409, 'لديك حساب بهذا البريد. سجّل الدخول أولًا ثم اربط Google من حسابك.');
+      const error = httpError(409, 'البريد ده مسجل بحساب تاني. جرّب حساب Google مختلف.');
       error.code = 'google_account_exists';
       throw error;
     }
@@ -1497,7 +1497,7 @@ export async function handleRequest(request, env = {}) {
         return ctx.sendAuth(found, 200);
       }
       if (await ctx.db.one('SELECT id FROM users WHERE email=?', identity.email)) {
-        throw httpError(409, 'لديك حساب بهذا البريد. سجّل الدخول أولًا ثم اربط Google من حسابك.', 'google_account_exists');
+        throw httpError(409, 'البريد ده مسجل بحساب تاني. جرّب حساب Google مختلف.', 'google_account_exists');
       }
       throw httpError(503, 'تعذر إكمال الدخول دلوقتي. جرّب بعد لحظات.', 'google_backend_unavailable');
     }
@@ -1512,12 +1512,14 @@ export async function handleRequest(request, env = {}) {
     }
     const gender = body.gender === undefined ? user.gender : ctx.validGender(body.gender);
     if (body.gender !== undefined && !gender) throw httpError(422, 'اختر النوع');
+    const name = body.name === undefined ? user.name : String(body.name || '').trim();
+    if (name.length < 2 || name.length > 80) throw httpError(422, 'اكتب اسمك بالكامل');
     const phoneChanged = phone !== user.phone;
-    await ctx.db.run(`UPDATE users SET phone=?, gender=?,
+    await ctx.db.run(`UPDATE users SET name=?, phone=?, gender=?,
       phone_verified_at=CASE WHEN ? THEN NULL ELSE phone_verified_at END,
       phone_verification_status=CASE WHEN ? THEN 'unverified' ELSE phone_verification_status END
-      WHERE id=?`, phone, gender, phoneChanged ? 1 : 0, phoneChanged ? 1 : 0, user.id);
-    await ctx.audit(user.id, 'user', user.id, 'phone_updated', {});
+      WHERE id=?`, name, phone, gender, phoneChanged ? 1 : 0, phoneChanged ? 1 : 0, user.id);
+    await ctx.audit(user.id, 'user', user.id, 'profile_updated', {});
     return json(request, 200, {
       user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', user.id)),
     });
@@ -1743,9 +1745,10 @@ export async function handleRequest(request, env = {}) {
     ctx.requireRole(['customer']);
     rateLimit(request, 'orders', user.id);
     if (String(user.phone || '').startsWith('google:')) {
-      throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب')
-    if (ctx.providers.phoneVerification.required && !user.phone_verified_at) throw httpError(422, 'وثّق رقم هاتفك قبل إرسال الطلب');
+      throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
     }
+    if (!ctx.validGender(user.gender)) throw httpError(422, 'اختر النوع قبل إرسال الطلب');
+    if (ctx.providers.phoneVerification.required && !user.phone_verified_at) throw httpError(422, 'وثّق رقم هاتفك قبل إرسال الطلب');
     if (body.type === 'ride' && body.savedPassengerId) {
       const saved = await ctx.db.one('SELECT * FROM saved_passengers WHERE id=? AND owner_id=?', body.savedPassengerId, user.id);
       if (!saved) throw httpError(404, 'الراكب المحفوظ غير موجود');

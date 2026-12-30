@@ -56,7 +56,7 @@ test('Firebase Google ID token verification rejects invalid signature, audience,
   await assert.rejects(() => verifyFirebaseGoogleIdToken(token({ firebase: { sign_in_provider: 'password' } }), { jwks: [jwk] }), /تعذر التحقق/);
 });
 
-test('Google creates customer, preserves role on return, and requires phone before ordering', async () => {
+test('Google creates customer, preserves role on return, and requires completed profile before ordering', async () => {
   await withServer(async (req) => {
     const created = await req('/api/auth/google', {
       method: 'POST', body: { idToken: token(), role: 'customer' },
@@ -65,6 +65,7 @@ test('Google creates customer, preserves role on return, and requires phone befo
     assert.equal(created.data.user.role, 'customer');
     assert.equal(created.data.user.authProvider, 'google');
     assert.equal(created.data.user.needsPhone, true);
+    assert.equal(created.data.user.needsGender, true);
     assert.equal(created.data.user.phone, '');
 
     const blocked = await req('/api/orders', {
@@ -88,6 +89,35 @@ test('Google creates customer, preserves role on return, and requires phone befo
     });
     assert.equal(phone.status, 200, JSON.stringify(phone.data));
     assert.equal(phone.data.user.needsPhone, false);
+    assert.equal(phone.data.user.needsGender, true);
+
+    const genderBlocked = await req('/api/orders', {
+      method: 'POST', token: returned.data.token,
+      body: {
+        type: 'purchase', placeName: 'محل', pickupAddress: 'أ', dropoffAddress: 'ب',
+        details: 'طلب', purchaseEstimate: 100, proposedFare: 50,
+      },
+    });
+    assert.equal(genderBlocked.status, 422);
+    assert.match(genderBlocked.data.error, /النوع/);
+
+    const completed = await req('/api/me/profile', {
+      method: 'POST', token: returned.data.token,
+      body: { name: 'عميل مكتمل', phone: '01012345678', gender: 'male' },
+    });
+    assert.equal(completed.status, 200, JSON.stringify(completed.data));
+    assert.equal(completed.data.user.name, 'عميل مكتمل');
+    assert.equal(completed.data.user.needsPhone, false);
+    assert.equal(completed.data.user.needsGender, false);
+
+    const ordered = await req('/api/orders', {
+      method: 'POST', token: returned.data.token,
+      body: {
+        type: 'purchase', placeName: 'محل', pickupAddress: 'أ', dropoffAddress: 'ب',
+        details: 'طلب', purchaseEstimate: 100, proposedFare: 50,
+      },
+    });
+    assert.equal(ordered.status, 201, JSON.stringify(ordered.data));
   });
 });
 
@@ -104,6 +134,8 @@ test('Google creates captain pending verification and cannot create admin', asyn
     assert.equal(captain.data.user.role, 'captain');
     assert.equal(captain.data.user.verificationStatus, 'pending');
     assert.equal(captain.data.points.freeRemaining, 3);
+    const open = await req('/api/orders/open', { token: captain.data.token });
+    assert.equal(open.status, 403, 'captain must not see offers before verification');
 
     const adminAttempt = await req('/api/auth/google', {
       method: 'POST',
