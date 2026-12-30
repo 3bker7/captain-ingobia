@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#F4F7F6">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="انجوبيا">
   <script>(function(){try{var t=localStorage.getItem('ingobia_theme');if(t!=='light'&&t!=='dark'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=t==='dark'?'#101816':'#f4f7f6';var c=document.querySelector('meta[name="color-scheme"]');if(c)c.content=t;}catch(e){document.documentElement.dataset.theme='light';}})();</script>
   <meta name="description" content="انجوبيا — اشتريلي، وصّل حاجة، أو وصلني، واختار عرض الكابتن المناسب.">
   <title>انجوبيا | اشتريلي، وصّل حاجة، وصلني</title>
@@ -17,7 +21,9 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <div id="app" aria-live="polite"></div>
+  <a class="skip-link" href="#main-content">تخطي إلى المحتوى</a>
+  <div id="app"></div>
+  <noscript><p class="noscript">فعّل JavaScript لاستخدام انجوبيا.</p></noscript>
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="/api-config.js" defer></script>
   <script src="/firebase-config.js" defer></script>

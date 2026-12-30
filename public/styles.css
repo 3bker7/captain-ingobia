@@ -370,3 +370,64 @@ html[data-theme="dark"] .hero-action.primary,html[data-theme="dark"] .active-car
 .check-row{display:flex;align-items:center;gap:9px;font-weight:700}
 .check-row input{width:22px;height:22px;flex:0 0 auto}
 @media(max-width:420px){.passenger-presets{grid-template-columns:repeat(3,1fr)}}
+
+/* Mobile audit refinements */
+.skip-link{position:fixed;z-index:100;top:10px;inset-inline-start:10px;transform:translateY(-160%);background:var(--primary-dark);color:#fff;padding:10px 14px;border-radius:12px;text-decoration:none}
+.skip-link:focus{transform:none;color:#fff}
+.noscript{max-width:560px;margin:24px auto;padding:16px;background:var(--surface);border-radius:16px;text-align:center}
+#main-content:focus,#main-content h1:focus{outline:none}
+.wrap{padding-top:14px}
+.wrap>section,.wrap>article,.wrap>button{margin-bottom:16px}
+.location-wrap{margin-bottom:8px}
+.location-strip{min-height:52px}
+.search-box{margin-bottom:14px}
+.hero-actions.three{grid-template-columns:1fr 1fr}
+.hero-actions.three .hero-action:first-child{grid-column:1/-1;min-height:96px;position:relative;padding-inline-start:72px;justify-content:center;background:var(--primary-dark);border-color:var(--primary-dark);color:#fff}
+.hero-actions.three .hero-action:first-child .icon{position:absolute;inset-inline-start:20px;top:50%;transform:translateY(-50%);margin:0;color:var(--accent)}
+.hero-actions.three .hero-action:first-child small{color:var(--on-primary-muted)}
+.hero-actions.three .hero-action:not(:first-child){min-height:112px}
+.home-assurance{display:flex;align-items:center;justify-content:center;gap:8px;margin:-4px 0 16px;color:var(--muted);font-size:.86rem;font-weight:700;text-align:center}
+.home-assurance .icon{width:19px;height:19px;color:var(--primary)}
+.shortcut{min-height:78px}
+.fare-chips{display:grid;grid-template-columns:repeat(3,1fr)}
+.fare-chips button{min-height:48px;padding-inline:8px}
+.fare-chips .fare-other{grid-column:span 2;border:1.5px dashed var(--primary);background:var(--primary-soft);font-size:1rem}
+.fare-chips .fare-other.active{background:var(--primary);color:#fff;border-style:solid}
+.step-progress{list-style:none;padding:0}
+.step-progress li{height:6px;border-radius:999px;background:var(--line)}
+.step-progress li.done{background:var(--primary)}
+.ride-optional{border:1px solid var(--line);border-radius:15px;padding:0 14px 12px;margin-top:14px;background:var(--surface-2)}
+.ride-optional summary{justify-content:space-between}
+.ride-optional summary:after{content:"+";font-size:1.25rem}
+.ride-optional[open] summary:after{content:"−"}
+input,select,textarea{font-size:16px}
+input[readonly]{background:var(--bg);color:var(--muted)}
+.site-footer nav{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 18px}
+.legal-links a[aria-current="page"]{background:var(--primary-soft);color:var(--primary-dark);font-weight:700}
+@media(max-width:430px){
+  .brand-lockup{height:36px;max-width:150px}
+  .hero-actions.three .hero-action{padding:14px}
+  .hero-actions.three .hero-action:not(:first-child){min-height:104px}
+  .type-choice.three button{min-height:88px;padding:10px 4px}
+  .type-choice.three b{font-size:.92rem}
+  .gender-choice.three button{padding-inline:4px}
+  .review-list>div{padding-inline:12px}
+}
+@media(max-width:360px){
+  .topbar{padding-inline:10px}
+  .brand-lockup{max-width:128px}
+  .search-box{padding-inline-start:8px}
+  .search-box .btn{padding-inline:12px}
+  .shortcut-row{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .shortcut span{overflow-wrap:anywhere}
+  .money-split{grid-template-columns:1fr 1fr}
+  .money-split .total{grid-column:1/-1}
+  .review-list>div{flex-direction:column;gap:2px}
+  .review-list dd{text-align:start}
+  .legal{padding:20px 16px}
+}
+
+.connection-banner,.install-banner{max-width:760px;margin:10px auto 0;padding:10px 14px;border-radius:14px;background:var(--primary-soft);color:var(--primary-dark);font-weight:700;text-align:center}
+.install-banner{display:flex;align-items:center;gap:10px;text-align:start}
+.install-banner span{flex:1}.install-banner small{display:block;color:var(--muted);font-weight:600}
+@media(max-width:430px){.connection-banner,.install-banner{margin-inline:12px}}

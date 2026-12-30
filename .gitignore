@@ -12,3 +12,8 @@ android/
 ios/
 dist/
 coverage/
+backups/
+*.sql.gz
+android/app/build/
+android/.gradle/
+ios/App/Pods/

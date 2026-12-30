@@ -17,6 +17,21 @@ export const DEFAULT_FEE_TIERS = [
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
 const MAX_JSON_BYTES = 3_500_000;
 const rateBuckets = new Map();
+export const APP_VERSION = '0.1.0';
+export const RATE_LIMITS = {
+  register: { limit: 30, windowMs: 15 * 60 * 1000 },
+  login: { limit: 20, windowMs: 15 * 60 * 1000 },
+  'login-identity': { limit: 10, windowMs: 15 * 60 * 1000 },
+  google: { limit: 30, windowMs: 15 * 60 * 1000 },
+  orders: { limit: 30, windowMs: 60 * 60 * 1000 },
+  offers: { limit: 120, windowMs: 60 * 60 * 1000 },
+  'point-purchase': { limit: 20, windowMs: 60 * 60 * 1000 },
+  places: { limit: 60, windowMs: 15 * 60 * 1000 },
+  admin: { limit: 300, windowMs: 15 * 60 * 1000 },
+};
+const requestIds = new WeakMap();
+const requestEnvs = new WeakMap();
+const API_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 export const nowIso = () => new Date().toISOString();
 export const money = (value) => {
@@ -131,9 +146,10 @@ export function customerScore(stats = {}) {
     - Number(stats.provenComplaints || 0) * 8
   ) * 100) / 100;
 }
-export function allowedCorsOrigin(origin) {
+export function allowedCorsOrigin(origin, env = {}) {
   if (!origin) return null;
-  if (origin === 'https://ingobia.pages.dev') return origin;
+  const configured = String(env.CORS_ALLOWED_ORIGINS || '').split(',').map((v) => v.trim()).filter(Boolean);
+  if (origin === 'https://ingobia.pages.dev' || configured.includes(origin)) return origin;
   try {
     const url = new URL(origin);
     if ((url.hostname === 'localhost' || url.hostname === '127.0.0.1')
@@ -309,6 +325,14 @@ async function ensureSeedData(db, env) {
       await db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
   }
+  await db.batch([
+    ['CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_audit_entity_created ON audit_log(entity, entity_id, created_at DESC)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders(customer_id, created_at DESC)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_orders_captain_created ON orders(captain_id, created_at DESC)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC)', []],
+  ]);
   await db.batch(tiers.map(([id, min, max, fee]) => [
     `INSERT OR IGNORE INTO fee_tiers(id,min_fare,max_fare,fee,active,created_by,created_at)
      VALUES(?,?,?,?,1,'system',?)`,
@@ -318,39 +342,64 @@ async function ensureSeedData(db, env) {
   const admin = await db.one("SELECT id FROM users WHERE role='admin' LIMIT 1");
   if (!admin && env.ADMIN_EMAIL && env.ADMIN_PASSWORD) {
     const email = String(env.ADMIN_EMAIL).trim().toLowerCase();
-    await db.run(
-      `INSERT OR IGNORE INTO users
-       (id,role,name,phone,email,password_hash,status,verification_status,referral_code,created_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?)`,
-      newId('usr'), 'admin', 'إدارة انجوبيا', `admin:${email}`, email,
-      await hashPassword(env.ADMIN_PASSWORD), 'active', 'verified', referralCode(), nowIso(),
-    );
+    if (String(env.ADMIN_PASSWORD).length < 12) {
+      console.warn(JSON.stringify({ level: 'warn', event: 'admin_bootstrap_skipped', reason: 'weak_password' }));
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      console.warn(JSON.stringify({ level: 'warn', event: 'admin_bootstrap_skipped', reason: 'invalid_email' }));
+    } else {
+      const existing = await db.one('SELECT id, role FROM users WHERE email=? OR phone=?', email, `admin:${email}`);
+      if (existing) {
+        console.warn(JSON.stringify({ level: 'warn', event: 'admin_bootstrap_skipped', reason: 'email_in_use' }));
+      } else {
+        const adminId = newId('usr');
+        const result = await db.run(
+          `INSERT OR IGNORE INTO users
+           (id,role,name,phone,email,password_hash,status,verification_status,referral_code,created_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?)`,
+          adminId, 'admin', 'إدارة انجوبيا', `admin:${email}`, email,
+          await hashPassword(env.ADMIN_PASSWORD), 'active', 'verified', referralCode(), nowIso(),
+        );
+        if (changesOf(result) > 0) {
+          await db.run('INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)',
+            newId('aud'), adminId, 'user', adminId, 'admin_bootstrapped',
+            JSON.stringify({ method: 'configured_secret' }), nowIso());
+        }
+      }
+    }
   }
+
 }
 
-function corsHeaders(request) {
-  const origin = allowedCorsOrigin(request.headers.get('Origin'));
+function corsHeaders(request, env = {}) {
+  const origin = allowedCorsOrigin(request.headers.get('Origin'), { ...requestEnvs.get(request), ...env });
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
-    'Referrer-Policy': 'same-origin',
-    'Permissions-Policy': 'geolocation=(self), camera=(self)',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'geolocation=(self), camera=(self), microphone=(), payment=(), usb=()',
+    'Content-Security-Policy': API_CSP,
+    'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'X-Permitted-Cross-Domain-Policies': 'none',
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+    'X-Request-Id': requestIds.get(request) || 'unknown',
     'Cache-Control': 'no-store',
   };
   if (origin) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Credentials'] = 'true';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Request-Id';
+    headers['Access-Control-Expose-Headers'] = 'X-Request-Id, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset';
     headers['Access-Control-Allow-Methods'] = 'GET,POST,PUT,PATCH,DELETE,OPTIONS';
     headers.Vary = 'Origin';
   }
   return headers;
 }
-function json(request, status, payload, extraHeaders = {}) {
+function json(request, status, payload, extraHeaders = {}, env = {}) {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { ...corsHeaders(request), ...extraHeaders },
+    headers: { ...corsHeaders(request, env), ...extraHeaders },
   });
 }
 async function readJson(request) {
@@ -370,21 +419,39 @@ function cookieValue(request, name) {
   const found = cookies.find((c) => c.startsWith(`${name}=`));
   return found ? decodeURIComponent(found.slice(name.length + 1)) : null;
 }
-function rateLimit(request, bucket) {
-  // Best effort only: Workers isolates are ephemeral and distributed.
+function rateLimit(request, bucket, subject = '') {
+  // Best effort only: Workers isolates are ephemeral and distributed. Use
+  // Cloudflare WAF/rate-limit rules for a global production limit.
+  const config = RATE_LIMITS[bucket] || { limit: 100, windowMs: 15 * 60 * 1000 };
   const ip = request.headers.get('CF-Connecting-IP')
     || request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim()
     || 'local';
-  const key = `${bucket}:${ip}`;
-  const current = rateBuckets.get(key) || { count: 0, reset: Date.now() + 15 * 60 * 1000 };
-  if (Date.now() > current.reset) {
+  const key = `${bucket}:${ip}:${subject}`;
+  const now = Date.now();
+  const current = rateBuckets.get(key) || { count: 0, reset: now + config.windowMs };
+  if (now > current.reset) {
     current.count = 0;
-    current.reset = Date.now() + 15 * 60 * 1000;
+    current.reset = now + config.windowMs;
   }
   current.count += 1;
   rateBuckets.set(key, current);
-  if (rateBuckets.size > 10_000) rateBuckets.clear();
-  if (current.count > 100) throw httpError(429, 'محاولات كثيرة، حاول لاحقًا');
+  if (rateBuckets.size > 10_000) {
+    for (const [candidate, value] of rateBuckets) if (now > value.reset) rateBuckets.delete(candidate);
+    if (rateBuckets.size > 10_000) rateBuckets.clear();
+  }
+  const info = {
+    limit: config.limit,
+    remaining: Math.max(0, config.limit - current.count),
+    reset: Math.ceil(current.reset / 1000),
+  };
+  if (current.count > config.limit) {
+    const error = httpError(429, 'محاولات كثيرة، حاول لاحقًا');
+    error.code = 'rate_limited';
+    error.retryAfter = Math.max(1, Math.ceil((current.reset - now) / 1000));
+    error.rateLimit = info;
+    throw error;
+  }
+  return info;
 }
 
 class ApiContext {
@@ -679,12 +746,16 @@ class ApiContext {
 }
 
 export async function handleRequest(request, env = {}) {
+  const suppliedRequestId = request.headers.get('X-Request-Id') || '';
+  requestEnvs.set(request, env);
+  requestIds.set(request, /^[A-Za-z0-9._-]{8,80}$/.test(suppliedRequestId)
+    ? suppliedRequestId : crypto.randomUUID());
   const url = new URL(request.url);
   const { pathname } = url;
   const method = request.method.toUpperCase();
 
   if (method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: corsHeaders(request) });
+    return new Response(null, { status: 204, headers: corsHeaders(request, env) });
   }
   if (!pathname.startsWith('/api/')) {
     return json(request, 404, { error: 'المسار غير موجود' });
@@ -696,13 +767,23 @@ export async function handleRequest(request, env = {}) {
   await ctx.authenticate();
   const user = ctx.user;
 
-  if (method === 'GET' && pathname === '/api/health') {
-    return json(request, 200, { ok: true, app: 'انجوبيا', time: nowIso(), timezone: 'Africa/Cairo' });
+  if (method === 'GET' && (pathname === '/api/health' || pathname === '/api/version')) {
+    const started = Date.now();
+    let database = 'ok';
+    try { await ctx.db.one('SELECT 1 AS ok'); } catch { database = 'error'; }
+    return json(request, database === 'ok' ? 200 : 503, {
+      ok: database === 'ok', status: database === 'ok' ? 'ok' : 'degraded',
+      app: 'انجوبيا', version: env.APP_VERSION || APP_VERSION,
+      build: env.BUILD_SHA || env.GIT_SHA || null,
+      environment: env.ENVIRONMENT || 'production',
+      database, databaseLatencyMs: Date.now() - started,
+      time: nowIso(), timezone: 'Africa/Cairo', requestId: requestIds.get(request),
+    }, {}, env);
   }
   if (method === 'GET' && pathname === '/api/config') {
     const tiers = await ctx.feeTiers();
     return json(request, 200, {
-      appName: 'انجوبيا',
+      appName: 'انجوبيا', version: env.APP_VERSION || APP_VERSION, build: env.BUILD_SHA || env.GIT_SHA || null,
       minCaptainFare: MIN_CAPTAIN_FARE,
       freeNegotiationsPerDay: FREE_NEGOTIATIONS_PER_DAY,
       extraNegotiationPrice: EXTRA_NEGOTIATION_PRICE,
@@ -765,14 +846,17 @@ export async function handleRequest(request, env = {}) {
   if (method === 'POST' && pathname === '/api/auth/login') {
     rateLimit(request, 'login');
     const identifier = String(body.identifier || body.phone || body.email || '').trim();
+    rateLimit(request, 'login-identity', (await sha256Hex(identifier.toLowerCase())).slice(0, 24));
     const found = await ctx.db.one(
       'SELECT * FROM users WHERE phone=? OR email=?',
       identifier.replace(/[\s-]/g, ''), identifier.toLowerCase(),
     );
     if (!found || !(await verifyPassword(body.password || '', found.password_hash))) {
+      if (found) await ctx.audit(found.id, 'user', found.id, 'login_failed', { method: 'password' });
       throw httpError(401, 'بيانات الدخول غير صحيحة');
     }
     if (found.status !== 'active') throw httpError(403, 'الحساب موقوف');
+    await ctx.audit(found.id, 'user', found.id, 'login_success', { method: 'password' });
     return ctx.sendAuth(found, 200);
   }
   if (method === 'POST' && pathname === '/api/auth/google') {
@@ -862,6 +946,7 @@ export async function handleRequest(request, env = {}) {
   if (method === 'POST' && pathname === '/api/auth/logout') {
     const token = bearerToken(request) || cookieValue(request, 'ingobia_session');
     if (token) await ctx.db.run('DELETE FROM sessions WHERE token_hash=?', await sha256Hex(token));
+    if (user) await ctx.audit(user.id, 'user', user.id, 'logout', {});
     return json(request, 200, { ok: true }, {
       'Set-Cookie': 'ingobia_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax',
     });
@@ -930,6 +1015,7 @@ export async function handleRequest(request, env = {}) {
 
   if (method === 'POST' && pathname === '/api/orders') {
     ctx.requireRole(['customer']);
+    rateLimit(request, 'orders', user.id);
     if (String(user.phone || '').startsWith('google:')) {
       throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
     }
@@ -1044,6 +1130,7 @@ export async function handleRequest(request, env = {}) {
 
     if (method === 'POST' && action === 'offers') {
       ctx.requireRole(['captain']);
+      rateLimit(request, 'offers', user.id);
       if (user.verification_status !== 'verified') {
         throw httpError(403, 'حساب الكابتن بانتظار التحقق من الهوية');
       }
@@ -1519,6 +1606,7 @@ export async function handleRequest(request, env = {}) {
   }
   if (method === 'POST' && pathname === '/api/captain/points/purchase') {
     ctx.requireRole(['captain']);
+    rateLimit(request, 'point-purchase', user.id);
     const points = Number(body.points || 1);
     if (!Number.isInteger(points) || points < 1 || points > 100) {
       throw httpError(422, 'عدد النقاط من 1 إلى 100');
@@ -1557,6 +1645,7 @@ export async function handleRequest(request, env = {}) {
   }
   if (method === 'GET' && pathname === '/api/places/search') {
     ctx.requireRole(['customer', 'captain', 'admin']);
+    rateLimit(request, 'places', user.id);
     const q = String(url.searchParams.get('q') || '').trim();
     if (q.length < 2) throw httpError(422, 'اكتب اسم المكان');
     const response = await fetch(
@@ -1574,6 +1663,7 @@ export async function handleRequest(request, env = {}) {
 
   if (pathname.startsWith('/api/admin/')) {
     ctx.requireRole(['admin']);
+    rateLimit(request, 'admin', user.id);
     if (method === 'GET' && pathname === '/api/admin/dashboard') {
       const [
         customers, captains, pendingCaptains, ordersCount, completedOrders,
@@ -1731,11 +1821,22 @@ export default {
       return await handleRequest(request, env);
     } catch (error) {
       const status = error.status || 500;
-      if (status >= 500) console.error(error);
+      const requestId = requestIds.get(request) || crypto.randomUUID();
+      if (status >= 500) console.error(JSON.stringify({
+        level: 'error', requestId, method: request.method,
+        path: new URL(request.url).pathname, status, error: error.message,
+      }));
+      const headers = {};
+      if (error.retryAfter) headers['Retry-After'] = String(error.retryAfter);
+      if (error.rateLimit) {
+        headers['X-RateLimit-Limit'] = String(error.rateLimit.limit);
+        headers['X-RateLimit-Remaining'] = String(error.rateLimit.remaining);
+        headers['X-RateLimit-Reset'] = String(error.rateLimit.reset);
+      }
       return json(request, status, {
-        error: error.message || 'حدث خطأ غير متوقع',
+        error: error.message || 'حدث خطأ غير متوقع', requestId,
         ...(error.code ? { code: error.code } : {}), ...(error.orderSuspension ? { orderSuspension: error.orderSuspension } : {}),
-      });
+      }, headers, env);
     }
   },
 };

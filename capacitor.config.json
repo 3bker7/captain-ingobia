@@ -1,15 +1,36 @@
 {
   "appId": "com.captainingobia.app",
   "appName": "كابتن انجوبيا",
+  "webDir": "public",
+  "backgroundColor": "#f4f7f6",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false,
+    "allowNavigation": [
+      "ingobia.pages.dev",
+      "captain-ingobia.firebaseapp.com",
+      "accounts.google.com"
+    ]
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "ios": {
+    "contentInset": "always",
+    "limitsNavigationsToAppBoundDomains": true
+  },
   "plugins": {
     "SplashScreen": {
       "backgroundColor": "#0f766e",
-      "launchShowDuration": 1200
+      "launchShowDuration": 800,
+      "launchAutoHide": true,
+      "showSpinner": false
+    },
+    "Keyboard": {
+      "resize": "body",
+      "resizeOnFullScreen": true
     }
-  },
-  "server": {
-    "androidScheme": "https",
-    "cleartext": false
-  },
-  "webDir": "public"
+  }
 }

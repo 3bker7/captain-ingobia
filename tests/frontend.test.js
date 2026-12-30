@@ -89,7 +89,7 @@ test('design tokens, touch targets, safe area, and cache version are present', (
   assert.match(css, /min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.match(sw, /ingobia-v6/);
+  assert.match(sw, /ingobia-v8/);
 });
 
 test('passenger ride is a primary service with 3-step creation and safety copy', () => {
@@ -118,4 +118,22 @@ test('theme toggle: system default, persistence, pre-paint, meta and color-schem
   assert.match(css, /html\[data-theme="dark"\]/);
   assert.match(css, /color-scheme:dark/);
   assert.match(css, /color-scheme:light/);
+});
+
+
+test('mobile audit: clear hierarchy, custom fare, collapsed optional ride fields, accessible shell', () => {
+  assert.match(index, /skip-link/);
+  assert.doesNotMatch(index, /id="app" aria-live/);
+  assert.match(app, /id="main-content" tabindex="-1"/);
+  assert.match(app, /home-assurance/);
+  assert.doesNotMatch(app, /trust-card/);
+  assert.match(app, /أكتر من 105 ج/);
+  assert.match(css, /\.fare-chips \.fare-other\{grid-column:span 2/);
+  assert.match(app, /بيانات الراكب الاختيارية/);
+  assert.match(app, /محطة أو ملحوظة اختيارية/);
+  assert.match(app, /aria-current="step"/);
+  assert.match(app, /aria-describedby="fare-hint"/);
+  assert.match(app, /prefers-color-scheme: dark/);
+  assert.match(app, /addEventListener\?\.\('change'/);
+  assert.equal((app.match(/data-register-gender=/g) || []).length, 2, 'one gender choice only');
 });

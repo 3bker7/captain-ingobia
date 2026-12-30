@@ -4,7 +4,8 @@
 
 ## عام
 
-- `GET /api/health`
+- `GET /api/health` — حالة API وقاعدة البيانات والإصدار و`requestId`؛ يرجع `503` عند تعذر قاعدة البيانات.
+- `GET /api/version` — نفس بيانات الإصدار/الصحة لفحوص النشر والمراقبة.
 - `GET /api/config` — حدود الأجرة والنقاط وشرائح الرسوم وحالة مزودي الخرائط/الدفع/الإشعارات دون أسرار.
 - `GET /api/rankings/captains`
 - `GET /api/rankings/customers`
@@ -54,6 +55,13 @@
 - `POST /api/admin/point-purchases/:id/confirm|reject`
 - `POST /api/admin/fee-tiers` — إضافة شريحة غير متداخلة، خصوصًا فوق 200 جنيه.
 - `POST /api/admin/complaints/:id/status`
+
+## حدود المعدل والطلبات
+
+- ردود API تحمل `X-Request-Id`؛ أرسله في تقارير الأعطال دون بيانات حساسة.
+- حدود منفصلة للتسجيل والدخول وGoogle وإنشاء الطلبات والعروض وشراء النقاط وبحث الأماكن والإدارة.
+- عند التجاوز يرجع `429` مع `code: rate_limited` و`Retry-After` وترويسات `X-RateLimit-*`.
+- حدود Worker داخل الذاكرة هي حماية إضافية فقط؛ حد الإنتاج العالمي يكون بقواعد Cloudflare WAF/Rate Limiting.
 
 ## أخطاء مهمة
 

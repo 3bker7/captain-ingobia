@@ -6,10 +6,11 @@
   "name": "captain-ingobia",
   "private": true,
   "scripts": {
-    "check": "node --check src/server.js && node --check src/domain.js && node --check src/firebase-auth.js && node --check public/app.js && node --experimental-vm-modules -e \"const fs=require('fs'),vm=require('vm');new vm.SourceTextModule(fs.readFileSync('public/google-auth.js','utf8'))\" && node --check worker/src/index.js",
+    "check": "node --check src/server.js && node --check src/domain.js && node --check src/firebase-auth.js && node --check public/app.js && node --experimental-vm-modules -e \"const fs=require('fs'),vm=require('vm');new vm.SourceTextModule(fs.readFileSync('public/google-auth.js','utf8'))\" && node --check worker/src/index.js && bash -n scripts/backup-d1.sh",
     "dev": "node --watch src/server.js",
     "start": "node --env-file-if-exists=.env src/server.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "backup:d1": "bash scripts/backup-d1.sh"
   },
   "type": "commonjs",
   "version": "0.1.0"

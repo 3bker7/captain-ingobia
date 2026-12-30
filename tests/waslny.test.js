@@ -38,7 +38,7 @@ async function ride(customer, vehicleType = 'motorcycle', extra = {}) {
   return result.data.order;
 }
 test.before(async () => {
-  server = createApp({ dbPath: ':memory:' });
+  server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
   const login = await req('/api/auth/login', { method: 'POST', body: { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' } });

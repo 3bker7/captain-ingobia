@@ -61,6 +61,9 @@ GitHub Actions اليدوي في `.github/workflows/deploy-firebase-hosting.yml`
 ### ترحيلات D1
 
 - `worker/migrations/0001_google_auth.sql` — جدول `auth_identities` لربط Google.
+- `worker/migrations/0003_waslny_safety.sql` — نوع المستخدم وإيقاف الطلبات ومخالفات سلامة وصلني.
+- `worker/migrations/0004_passenger_gender.sql` — الراكب الفعلي والركاب المحفوظون والمستلم.
+- `worker/migrations/0005_hardening_indexes.sql` — فهارس الجلسات والطلبات والتدقيق والإشعارات.
 - `worker/migrations/0002_rides.sql` — إعادة بناء جدول `orders` في قواعد D1 القديمة حتى يسمح قيد النوع بـ `ride`، مع أعمدة الركاب وتفضيل السيارة ومحطات التوقف. **يجب تشغيله على D1 الإنتاجي قبل قبول مشاوير**؛ الـ Worker يضيف الأعمدة تلقائيًا لكنه لا يستطيع تعديل قيد CHECK القديم.
 
 قواعد Firestore وStorage مغلقة عمدًا: الخادم مصدر الحقيقة للفلوس والمزاد، ولا وصول مباشر من العميل حتى تُصمم قواعد دقيقة. FCM يحتاج مشروع Firebase ومفاتيح إشعارات وربط أجهزة المستخدمين؛ لا يُفعّل بمجرد وجود `firebase.json`.
@@ -97,3 +100,36 @@ npx cap open android
 
 Cloudflare Git integration: the `captain-ingobia` repository must remain selected in the GitHub Cloudflare Workers and Pages app so pushes to `main` trigger both Pages and Worker builds.
 After adding the repository to the Cloudflare GitHub app, the next push to `main` starts the first automatic Worker build.
+
+
+## المراقبة والصحة
+
+- افحص `GET https://captain-ingobia-api.a7med3bker.workers.dev/api/health` كل دقيقة من خدمة مراقبة خارجية؛ النجاح HTTP 200 و`status: "ok"` و`database: "ok"`.
+- افحص `GET https://ingobia.pages.dev/` منفصلًا حتى تفرّق بين عطل الواجهة وعطل API.
+- راقب أخطاء Worker وPages في Cloudflare، ونبّه عند 5xx متكرر أو فشل health مرتين متتاليتين.
+- كل رد API يحمل `X-Request-Id`؛ سجلات الأخطاء JSON ولا تتضمن كلمات مرور أو رموز جلسة.
+- حدّث `APP_VERSION` مع كل إصدار، واضبط `BUILD_SHA` في بيئة النشر إن أمكن حتى يظهر في `/api/version`.
+
+## نسخ D1 الاحتياطي والاستعادة
+
+قبل كل migration أو نشر حساس، ومن جهاز مصرح له فقط:
+
+```bash
+npm run backup:d1
+```
+
+ينشئ السكربت ملف SQL مؤرخًا وملف SHA-256 داخل `backups/d1/` (غير مرفوع إلى Git)، ويحتفظ محليًا 30 يومًا افتراضيًا. انسخ النسخة مشفرة إلى تخزين خارجي منفصل؛ النسخة على نفس الجهاز ليست خطة استعادة كاملة.
+
+للاستعادة: أنشئ قاعدة D1 تجريبية أولًا، استورد النسخة إليها، شغّل فحوص السلامة وعدد الصفوف واختبارات API، ولا تستبدل الإنتاج إلا بعد نسخة احتياطية جديدة وخطة رجوع موثقة. لا تشغّل الاستيراد على الإنتاج مباشرة أثناء حادث دون تأكيد النطاق والوقت المستهدف.
+
+## إنشاء الإدارة بأمان
+
+- لا توجد كلمة مرور إدارة افتراضية في الإنتاج أو Node أو Worker.
+- اضبط `ADMIN_EMAIL` و`ADMIN_PASSWORD` كأسرار بيئة فقط؛ كلمة المرور 12 حرفًا على الأقل، ولا تضعها في Git أو المحادثة.
+- ينشأ الحساب مرة واحدة فقط عند غياب أي إدارة. إذا كان البريد مستخدمًا لحساب قائم، لا يرقّيه النظام تلقائيًا.
+- بعد أول دخول، احذف `ADMIN_PASSWORD` من أسرار Worker/البيئة إن لم تعد هناك حاجة لإعادة الإنشاء، واحتفظ بها في مدير كلمات مرور.
+- التطوير المحلي فقط: `INGOBIA_ALLOW_DEV_ADMIN=1` يفعّل حسابًا محليًا معروفًا؛ لا تفعّله أبدًا على خادم عام.
+
+## حماية المعدل
+
+حدود التطبيق منفصلة حسب العملية، لكن ذاكرة Worker ليست عالمية. قبل الإطلاق التجاري فعّل Cloudflare WAF/Rate Limiting على مسارات الدخول والتسجيل وGoogle وإنشاء الطلبات، مع تنبيهات عند موجات 401/403/429.

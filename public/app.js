@@ -16,12 +16,13 @@ const state = {
   token: localStorage.getItem('ingobia_token') || '',
   apiBase: localStorage.getItem('ingobia_api_base') || window.CAPTAIN_INGOBIA_API_BASE || '',
   user: null, points: null, notifications: [], config: null,
-  view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || 'home',
+  view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
   authMode: 'login', registerRole: 'customer', registerGender: '', googleReferralCode: '',
   myOrders: [], openOrders: [], savedPassengers: [], rankings: [], admin: null, places: [],
-  createStep: 1, draft: { ...emptyDraft(), ...(savedDraft || {}) },
+  createStep: 1, draft: { ...emptyDraft(), ...(savedDraft || {}), ...({ purchase: { type: 'purchase' }, ride: { type: 'ride', purchaseEstimate: '0' } }[new URLSearchParams(location.search).get('service')] || {}) },
   pendingCreate: false, locationEdit: false, location: savedLocation,
-  ordersFilter: 'active',
+  ordersFilter: 'active', online: navigator.onLine !== false,
+  installPrompt: null, installDismissed: localStorage.getItem('ingobia_install_dismissed') === '1',
 };
 const app = document.getElementById('app');
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -82,12 +83,21 @@ function themeToggle() {
   const label = dark ? 'تفعيل الوضع النهاري' : 'تفعيل الوضع الليلي';
   return `<button type="button" class="icon-btn theme-toggle" data-action="toggle-theme" aria-label="${label}" title="${label}" aria-pressed="${dark}">${icon(dark ? 'sun' : 'moon')}</button>`;
 }
+const systemThemeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+systemThemeQuery?.addEventListener?.('change', (event) => {
+  if (!localStorage.getItem('ingobia_theme')) { applyTheme(event.matches ? 'dark' : 'light'); render(false); }
+});
 function toast(message) {
   const el = document.getElementById('toast');
   el.textContent = message; el.classList.add('show');
   clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('show'), 4200);
 }
 async function api(path, options = {}) {
+  if (!navigator.onLine) {
+    const error = new Error('مفيش إنترنت دلوقتي. طلبك محفوظ، جرّب لما النت يرجع.');
+    error.code = 'offline';
+    throw error;
+  }
   const response = await fetch(`${state.apiBase}${path}`, {
     method: options.method || 'GET',
     headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) },
@@ -96,7 +106,7 @@ async function api(path, options = {}) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(data.error || 'حصلت مشكلة. جرّب تاني');
-    error.code = data.code;
+    error.code = data.code; error.requestId = data.requestId; error.retryAfter = response.headers.get('Retry-After');
     throw error;
   }
   return data;
@@ -107,8 +117,11 @@ function setView(view) {
   state.view = view;
   const route = viewRoutes[view] || '/';
   if (location.pathname !== route) history.pushState({ view }, '', route);
-  render();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  render(false);
+  window.scrollTo({ top: 0 });
+  const heading = document.querySelector('#main-content h1');
+  if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+  else document.getElementById('main-content')?.focus({ preventScroll: true });
 }
 window.addEventListener('popstate', () => {
   state.view = ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || 'home';
@@ -184,8 +197,25 @@ async function consumeGoogleRedirect() {
   }
 }
 
+window.addEventListener('online', () => { state.online = true; render(false); toast('رجع الإنترنت'); refresh().catch(() => {}); });
+window.addEventListener('offline', () => { state.online = false; render(false); });
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  state.installPrompt = event;
+  if (!state.installDismissed) render(false);
+});
+window.addEventListener('appinstalled', () => { state.installPrompt = null; render(false); toast('اتثبتت انجوبيا على جهازك'); });
 async function boot() {
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    navigator.serviceWorker.register('/sw.js').then((registration) => {
+      registration.addEventListener('updatefound', () => {
+        const worker = registration.installing;
+        worker?.addEventListener('statechange', () => {
+          if (worker.state === 'installed' && navigator.serviceWorker.controller) toast('في تحديث جديد لانجوبيا، هيشتغل مع فتح التطبيق الجاي.');
+        });
+      });
+    }).catch(() => {});
+  }
   try {
     state.config = await api('/api/config');
     if (state.token) await loadMe();
@@ -243,17 +273,19 @@ function shell(content) {
   const unread = state.notifications.filter((n) => !n.is_read).length;
   return `<div class="app-shell">
     <header class="topbar">
-      <button class="brand" data-view="home" aria-label="انجوبيا — الرئيسية"><img class="brand-lockup" src="/logo-lockup.svg" alt="انجوبيا"></button>
+      <button type="button" class="brand" data-view="home" aria-label="انجوبيا — الرئيسية"><img class="brand-lockup" src="/logo-lockup.svg" alt=""></button>
       <div class="top-actions">
         ${themeToggle()}
-        ${state.user ? `<button class="icon-btn" data-view="profile" aria-label="الإشعارات">${icon('bell')}${unread ? `<span class="dot">${unread}</span>` : ''}</button>` : ''}
+        ${state.user ? `<button class="icon-btn" data-view="profile" aria-label="الإشعارات${unread ? `، ${unread} غير مقروءة` : ''}">${icon('bell')}${unread ? `<span class="dot">${unread}</span>` : ''}</button>` : ''}
       </div>
     </header>
-    <main class="wrap">${content}
-      <footer class="site-footer" aria-label="روابط مهمة">
+    ${!state.online ? '<div class="connection-banner" role="status">مفيش إنترنت دلوقتي — تقدر تراجع طلبك، والإرسال هيشتغل لما النت يرجع.</div>' : ''}
+    ${state.installPrompt && !state.installDismissed ? `<div class="install-banner"><span><b>ثبّت انجوبيا</b><small>افتحها بسرعة من شاشة موبايلك</small></span><button class="btn small-btn" data-action="install-app">تثبيت</button><button class="ghost small-btn" data-action="dismiss-install" aria-label="إخفاء اقتراح التثبيت">لاحقًا</button></div>` : ''}
+    <main class="wrap" id="main-content" tabindex="-1">${content}
+      <footer class="site-footer"><nav aria-label="روابط مهمة">
         <a href="/privacy" data-view="privacy">سياسة الخصوصية</a>
         <a href="/customer-terms" data-view="customerTerms">بنود العملاء</a>
-        <a href="/captain-guide" data-view="captainGuide">دليل الكباتن</a>
+        <a href="/captain-guide" data-view="captainGuide">دليل الكباتن</a></nav>
       </footer>
     </main>
     <nav class="bottom-nav" aria-label="التنقل الرئيسي">${navItems().map(([view, label, ic]) => `
@@ -316,7 +348,7 @@ function homeCustomer() {
     ['food', 'أكل', { type: 'purchase', placeName: '', details: '' }],
     ['tools', 'مستلزمات', { type: 'purchase', placeName: '', details: '' }],
   ];
-  return `${locationStrip()}
+  return `<h1 class="sr-only">انجوبيا</h1>${locationStrip()}
     ${active.length ? `<section>${sectionHead('طلبك دلوقتي', '<button class="text-btn" data-view="orders">كل الطلبات</button>')}${active.slice(0, 2).map(activeOrderCard).join('')}</section>` : ''}
     ${withOffers.length ? `<button class="offers-banner" data-view="orders">${icon('bell')}<span><b>وصلتك عروض</b><small>${withOffers.reduce((n, o) => n + pendingOffers(o).length, 0)} عرض مستني اختيارك</small></span>${icon('chevron')}</button>` : ''}
     <form id="home-search" class="search-box" role="search">
@@ -327,10 +359,9 @@ function homeCustomer() {
     <section class="hero-actions three" aria-label="خدمات انجوبيا">
       <button class="hero-action" data-action="start-ride">${icon('car')}<b>وصلني</b><small>تاكسي وعربية وميكروباص وموتسيكل</small></button>
       <button class="hero-action" data-action="start-purchase">${icon('bag')}<b>اشتريلي</b><small>كابتن يشتري لك</small></button>
-      <button class="hero-action" data-action="start-delivery">${icon('box')}<b>استلام وتوصيل</b><small>شحنة من مكان لمكان</small></button>
-      ${completed.length ? `<button class="hero-action" data-action="reorder" data-order="${completed[0].id}">${icon('repeat')}<b>اطلب تاني</b><small>${esc(completed[0].details || 'طلبك السابق')}</small></button>`
-        : `<div class="trust-card">${icon('shield')}<b>كباتن موثّقون</b><small>إلغاء قبل القبول · شكوى من داخل الطلب</small></div>`}
+      <button class="hero-action" data-action="start-delivery">${icon('box')}<b>وصّل حاجة</b><small>استلام وتوصيل من مكان لمكان</small></button>
     </section>
+    <p class="home-assurance">${icon('shield')}<span>أنت تختار الكابتن والأجرة · إلغاء قبل القبول</span></p>
     <section>${sectionHead('محتاج إيه؟')}<div class="shortcut-row">${shortcuts.map(([ic, label, patch]) => `
       <button class="shortcut" data-action="shortcut" data-patch='${esc(JSON.stringify(patch))}'>${icon(ic)}<span>${label}</span></button>`).join('')}</div></section>
     ${completed.length ? `<section>${sectionHead('اطلب تاني')}<div class="rail">${completed.map((order) => `
@@ -341,7 +372,7 @@ function homeCustomer() {
       <button data-action="recent-place" data-order="${order.id}">${icon('pin')}<span><b>${esc(order.placeName)}</b><small>${esc(order.pickupAddress)}</small></span>${icon('chevron')}</button>`).join('')}</div></section>` : ''}
     <section class="trust-row">
       <button data-view="rankings">${icon('star')}<span><b>أفضل الكباتن</b><small>حسب الأداء</small></span></button>
-      <button data-view="${state.user ? 'profile' : 'auth'}">${icon('shield')}<span><b>${state.user ? 'حسابي' : 'سجّل حسابك'}</b><small>${state.user ? 'طلباتك وإعداداتك' : 'عشان تنشر طلبك'}</small></span></button>
+      <button data-view="${state.user ? 'captainGuide' : 'auth'}">${icon('shield')}<span><b>${state.user ? 'دليل الكباتن' : 'سجّل حسابك'}</b><small>${state.user ? 'طريقة العمل والرسوم' : 'عشان تنشر طلبك'}</small></span></button>
     </section>`;
 }
 function captainHome() {
@@ -427,9 +458,9 @@ function authView() {
       <p class="one-line">بالمتابعة أنت موافق على ${legal} و<a href="/privacy" data-view="privacy">سياسة الخصوصية</a>.</p>
     </div>
     <div class="auth-divider"><span>أو بالبريد وكلمة المرور</span></div>
-    <div class="tabs" role="tablist">
-      <button data-auth-mode="login" class="${isLogin ? 'active' : ''}" aria-selected="${isLogin}">دخول</button>
-      <button data-auth-mode="register" class="${!isLogin ? 'active' : ''}" aria-selected="${!isLogin}">حساب جديد</button>
+    <div class="tabs" role="group" aria-label="طريقة الدخول بالبريد">
+      <button data-auth-mode="login" class="${isLogin ? 'active' : ''}" aria-pressed="${isLogin}">دخول</button>
+      <button data-auth-mode="register" class="${!isLogin ? 'active' : ''}" aria-pressed="${!isLogin}">حساب جديد</button>
     </div>
     ${isLogin ? `<form id="login-form" class="form-card">
       <label for="login-id">رقم الهاتف أو البريد</label><input id="login-id" name="identifier" required autocomplete="username">
@@ -437,7 +468,7 @@ function authView() {
       <button class="btn wide">دخول</button></form>`
     : `<form id="register-form" class="form-card">
       <input type="hidden" name="role" value="${state.registerRole}">
-      ${genderChoice('gender')}
+      <input type="hidden" name="gender" value="${esc(state.registerGender)}">
       <label for="reg-name">الاسم</label><input id="reg-name" name="name" required autocomplete="name">
       <label for="reg-phone">رقم الهاتف</label><input id="reg-phone" name="phone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">
       <label for="reg-email">البريد <small>(اختياري)</small></label><input id="reg-email" name="email" type="email" autocomplete="email">
@@ -495,9 +526,9 @@ function createOrderView() {
   const titles = isRide ? ['منين؟ لفين؟', 'الأجرة', 'تأكيد وصلني'] : ['عايز إيه؟', 'منين وفين؟', 'راجع المبلغ'];
   const fareField = `
         <label for="proposed-fare">${isRide ? 'أجرة وصلني اللي تقترحها' : 'أجرة الكابتن'} <small>(ج.م)</small></label>
-        <input id="proposed-fare" name="proposedFare" type="number" min="30" step="0.01" required value="${esc(d.proposedFare)}" inputmode="decimal">
-        <div class="fare-chips">${[30, 40, 50, 70, 100].map((value) => `<button type="button" data-fare-value="${value}" class="${fare === value ? 'active' : ''}">${value} ج</button>`).join('')}<button type="button" class="fare-other" data-fare-other>أكتر من 105</button></div>
-        <p class="one-line">الشرائح اختيار سريع، ويمكنك كتابة أي مبلغ أكبر في الخانة.</p>
+        <input id="proposed-fare" name="proposedFare" type="number" min="30" step="0.01" required value="${esc(d.proposedFare)}" inputmode="decimal" aria-describedby="fare-hint">
+        <div class="fare-chips">${[30, 40, 50, 70, 100].map((value) => `<button type="button" data-fare-value="${value}" class="${fare === value ? 'active' : ''}">${value} ج</button>`).join('')}<button type="button" class="fare-other ${fare > 105 ? 'active' : ''}" data-fare-other aria-pressed="${fare > 105}">أكتر من 105 ج</button></div>
+        
         <p class="one-line" id="fare-hint">${fare < 30 ? 'أقل أجرة 30 ج.' : isRide ? 'الكابتن يقبل أجرتك أو يفاوض، وأنت تختار.' : 'تمن الحاجة لوحده، وأجرة الكابتن لوحدها.'}</p>`;
   const phoneField = `${state.user?.needsPhone ? `<label for="customer-phone">رقم هاتفك</label>
           <input id="customer-phone" name="customerPhone" required inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">` : ''}
@@ -505,13 +536,13 @@ function createOrderView() {
   return `<section class="create-wrap">
     <div class="create-head"><button class="icon-btn" data-action="create-back" aria-label="رجوع">${icon('chevronBack')}</button>
       <div><small>${isRide ? 'وصلني جديد' : 'طلب جديد'} · ${step} من 3</small><h1>${titles[step - 1]}</h1></div></div>
-    <div class="step-progress" aria-label="خطوة ${step} من 3">${[1, 2, 3].map((n) => `<span class="${n <= step ? 'done' : ''}"></span>`).join('')}</div>
+    <ol class="step-progress" aria-label="خطوة ${step} من 3">${[1, 2, 3].map((n) => `<li class="${n <= step ? 'done' : ''}" ${n === step ? 'aria-current="step"' : ''}><span class="sr-only">خطوة ${n}</span></li>`).join('')}</ol>
     <form id="order-form" novalidate>
       <section class="form-card step-panel ${step === 1 ? '' : 'hidden'}" data-step="1">
-        <div class="type-choice three">
-          <button type="button" data-order-type="purchase" class="${d.type === 'purchase' ? 'active' : ''}">${icon('bag')}<b>اشتريلي</b></button>
-          <button type="button" data-order-type="pickup_delivery" class="${d.type === 'pickup_delivery' ? 'active' : ''}">${icon('box')}<b>وصّل حاجة</b></button>
-          <button type="button" data-order-type="ride" class="${isRide ? 'active' : ''}">${icon('car')}<b>وصلني</b></button>
+        <div class="type-choice three" role="group" aria-label="نوع الخدمة">
+          <button type="button" data-order-type="purchase" class="${d.type === 'purchase' ? 'active' : ''}" aria-pressed="${d.type === 'purchase'}">${icon('bag')}<b>اشتريلي</b></button>
+          <button type="button" data-order-type="pickup_delivery" class="${d.type === 'pickup_delivery' ? 'active' : ''}" aria-pressed="${d.type === 'pickup_delivery'}">${icon('box')}<b>وصّل حاجة</b></button>
+          <button type="button" data-order-type="ride" class="${isRide ? 'active' : ''}" aria-pressed="${isRide}">${icon('car')}<b>وصلني</b></button>
         </div>
         <input type="hidden" name="type" value="${esc(d.type)}">
         ${isRide ? `
@@ -535,12 +566,12 @@ function createOrderView() {
         <div class="gender-choice passenger-presets" role="group" aria-label="مين اللي هيركب؟">${passengerPresets.map(([value,label]) => `<button type="button" data-passenger-preset="${value}" class="${d.passengerRelationship===value?'active':''}" aria-pressed="${d.passengerRelationship===value}"><b>${label}</b></button>`).join('')}</div>
         <div class="gender-choice" role="group" aria-label="نوع الراكب">${[['male','راجل'],['female','ست']].map(([value,label]) => `<button type="button" data-passenger-gender="${value}" class="${d.passengerGender===value?'active':''}" aria-pressed="${d.passengerGender===value}"><b>${label}</b></button>`).join('')}</div>
         <input type="hidden" name="passengerGender" value="${esc(d.passengerGender)}"><input type="hidden" name="passengerRelationship" value="${esc(d.passengerRelationship)}">
-        <div class="two-cols"><div><label for="passenger-name">اسم الراكب <small>(اختياري)</small></label><input id="passenger-name" name="passengerName" value="${esc(d.passengerName)}" maxlength="80"></div>
+        <details class="more-details ride-optional"><summary>بيانات الراكب الاختيارية</summary><div class="two-cols"><div><label for="passenger-name">اسم الراكب <small>(اختياري)</small></label><input id="passenger-name" name="passengerName" value="${esc(d.passengerName)}" maxlength="80"></div>
         <div><label for="passenger-phone">رقم الراكب <small>(اختياري)</small></label><input id="passenger-phone" name="passengerPhone" value="${esc(d.passengerPhone)}" inputmode="tel" maxlength="20"></div></div>
-        ${state.user ? `<label class="check-row"><input type="checkbox" name="savePassenger" value="1" ${d.savePassenger?'checked':''}> احفظ الراكب لطلبات جاية</label>` : ''}
+        ${state.user ? `<label class="check-row"><input type="checkbox" name="savePassenger" value="1" ${d.savePassenger?'checked':''}> احفظ الراكب لطلبات جاية</label>` : ''}</details>
         <div class="two-cols">
           <div><label for="passenger-count">عدد الركاب</label>
-            <input id="passenger-count" name="passengerCount" type="number" min="1" max="${({ taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 })[d.vehicleType || 'taxi']}" step="1" required value="${esc(d.passengerCount || 1)}" inputmode="numeric"></div>
+            <input id="passenger-count" name="passengerCount" type="number" min="1" max="${({ taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 })[d.vehicleType || 'taxi']}" step="1" required value="${esc(d.passengerCount || 1)}" inputmode="numeric" ${(d.vehicleType || 'taxi') === 'motorcycle' ? 'readonly aria-readonly="true"' : '' }></div>
           <div><label for="vehicle-preference">مستوى المركبة</label>
             <select id="vehicle-preference" name="vehiclePreference">
               <option value="standard" ${d.vehiclePreference === 'standard' ? 'selected' : ''}>عادية</option>
@@ -548,10 +579,10 @@ function createOrderView() {
               <option value="family" ${d.vehiclePreference === 'family' ? 'selected' : ''}>عائلية</option>
             </select></div>
         </div>
-        <label for="ride-stops">محطة في الطريق <small>(اختياري)</small></label>
+        <details class="more-details ride-optional"><summary>محطة أو ملحوظة اختيارية</summary><label for="ride-stops">محطة في الطريق <small>(اختياري)</small></label>
         <input id="ride-stops" name="stops" value="${esc(d.stops || '')}" placeholder="مثال: وقفة قصيرة عند…">
         <label for="order-notes">ملحوظة للكابتن <small>(اختياري)</small></label>
-        <input id="order-notes" name="notes" value="${esc(d.notes)}" placeholder="علامة مميزة لمكان الركوب">`
+        <input id="order-notes" name="notes" value="${esc(d.notes)}" placeholder="علامة مميزة لمكان الركوب"></details>`
         : `
         <label for="order-details">${d.type === 'purchase' ? 'اكتب احتياجك' : 'هتوصّل إيه؟'}</label>
         <textarea id="order-details" name="details" required placeholder="${d.type === 'purchase' ? 'مثال: علبة لبن وخبز بلدي' : 'مثال: ظرف أوراق'}">${esc(d.details)}</textarea>
@@ -624,13 +655,19 @@ function syncDraftFromForm() {
 }
 function clearFieldError(field) {
   field.classList.remove('field-invalid');
+  field.removeAttribute('aria-invalid');
+  if (field.dataset.errorId) field.removeAttribute('aria-describedby');
   const next = field.nextElementSibling;
   if (next && next.classList && next.classList.contains('field-error')) next.remove();
 }
 function showFieldError(field, message) {
   clearFieldError(field);
   field.classList.add('field-invalid');
+  field.setAttribute('aria-invalid', 'true');
   const note = document.createElement('small');
+  note.id = `error-${field.id || field.name || 'field'}`;
+  field.dataset.errorId = note.id;
+  field.setAttribute('aria-describedby', note.id);
   note.className = 'field-error';
   note.textContent = message;
   field.insertAdjacentElement('afterend', note);
@@ -813,8 +850,8 @@ function ordersView() {
     ${state.user.role === 'captain' ? `
       ${state.user.verificationStatus !== 'verified' ? '<div class="notice-card"><b>قيد المراجعة</b><p>سنراجع بياناتك، ثم تظهر لك الطلبات المتاحة.</p><button class="btn wide" data-view="profile">بيانات التحقق</button></div>'
       : `<section>${sectionHead('متاحة دلوقتي')}${state.openOrders.length ? state.openOrders.map((o) => orderCard(o, 'open')).join('') : '<div class="empty-card"><b>مفيش طلبات دلوقتي</b><small>الجديد هيظهر هنا.</small></div>'}</section>`}` : ''}
-    <div class="filter-tabs" role="tablist">
-      ${[['active', 'شغالة'], ['done', 'خلصت'], ['all', 'الكل']].map(([value, label]) => `<button data-orders-filter="${value}" class="${state.ordersFilter === value ? 'active' : ''}">${label}</button>`).join('')}
+    <div class="filter-tabs" role="group" aria-label="تصفية الطلبات">
+      ${[['active', 'شغالة'], ['done', 'خلصت'], ['all', 'الكل']].map(([value, label]) => `<button data-orders-filter="${value}" class="${state.ordersFilter === value ? 'active' : ''}" aria-pressed="${state.ordersFilter === value}">${label}</button>`).join('')}
     </div>
     <section>${sectionHead(state.user.role === 'captain' ? 'طلباتي' : 'سجل الطلبات')}
     ${mine.length ? mine.map((o) => orderCard(o)).join('') : `<div class="empty-card"><b>${state.ordersFilter === 'active' ? 'مفيش طلب شغال' : 'مفيش طلبات هنا'}</b>${state.user.role === 'customer' ? '<button class="btn" data-view="create">اطلب دلوقتي</button>' : ''}</div>`}</section>`;
@@ -897,12 +934,12 @@ function profileView() {
     </section>` : ''}
     ${state.user.role === 'customer' ? `<section class="form-card"><h2>ركاب محفوظين</h2>
       ${state.savedPassengers.length ? state.savedPassengers.map((passenger) => `<div class="admin-line"><span><b>${esc(passenger.name)}</b> · ${esc(passengerRelationshipLabel(passenger.relationship)||'راكب')} · ${esc(passengerGenderLabel(passenger.gender))}${passenger.phone?` · ${esc(passenger.phone)}`:''}</span><button class="btn danger small-btn" data-action="delete-passenger" data-id="${esc(passenger.id)}">حذف</button></div>`).join('') : '<p class="one-line">احفظ ابنك أو قريبك عشان تختاره بسرعة في وصلني.</p>'}
-      <form id="saved-passenger-form">
+      <details class="more-details"><summary>إضافة راكب محفوظ</summary><form id="saved-passenger-form">
         <label>الاسم<input name="name" required maxlength="80"></label>
         <div class="two-cols"><div><label>صلة القرابة<select name="relationship">${passengerPresets.map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label></div>
         <div><label>النوع<select name="gender" required><option value="">اختر</option><option value="male">راجل</option><option value="female">ست</option></select></label></div></div>
         <label>رقم الهاتف <small>(اختياري)</small><input name="phone" inputmode="tel" maxlength="20"></label>
-        <button class="btn light wide">احفظ الراكب</button></form></section>` : ''}
+        <button class="btn light wide">احفظ الراكب</button></form></details></section>` : ''}
     <section class="form-card"><h2>الإشعارات</h2>
       ${state.notifications.length ? state.notifications.slice(0, 10).map((n) => `<div class="notice-line"><b>${esc(n.title)}</b><small>${esc(n.body)}</small></div>`).join('') : '<p class="one-line">مفيش إشعارات لسه.</p>'}
     </section>
@@ -954,15 +991,16 @@ function adminView() {
       </tbody></table></div></section>`;
 }
 function legalShell(title, body) {
+  const current = (view) => state.view === view ? ' aria-current="page"' : '';
   return `<article class="legal">
     <button class="text-btn" data-view="home">رجوع للرئيسية</button>
     <h1>${title}</h1>
     <p class="legal-updated">آخر تحديث: 30 ديسمبر 2026</p>
     ${body}
     <nav class="legal-links" aria-label="صفحات انجوبيا">
-      <a href="/privacy" data-view="privacy">سياسة الخصوصية</a>
-      <a href="/customer-terms" data-view="customerTerms">بنود العملاء</a>
-      <a href="/captain-guide" data-view="captainGuide">دليل الكباتن</a>
+      <a href="/privacy" data-view="privacy"${current('privacy')}>سياسة الخصوصية</a>
+      <a href="/customer-terms" data-view="customerTerms"${current('customerTerms')}>بنود العملاء</a>
+      <a href="/captain-guide" data-view="captainGuide"${current('captainGuide')}>دليل الكباتن</a>
     </nav>
   </article>`;
 }
@@ -1039,7 +1077,7 @@ function customerTermsView() {
     <h2>النزاعات والشكاوى</h2>
     <p>تراجع انجوبيا تفاصيل الطلب ومراحله والعروض والفاتورة والموافقات المسجلة عند نظر الشكوى أو النزاع. فتح النزاع لا يغير وحده المبالغ المسجلة، ويصدر القرار بناءً على السجلات المتاحة والقانون المعمول به.</p>
     <h2>الطلبات المحظورة</h2>
-    <p>يُحظر طلب شراء أو نقل أي غرض محظور، أو استخدام المشوار في أي نشاط محظور أو خطر، أو طلب أي غرض محظور أو مقيد قانونيًا، أو ما يعرض الأشخاص أو الممتلكات للخطر، أو ما يتطلب تصريحًا لا يملكه العميل أو الكابتن. يجوز رفض الطلب أو إيقاف الحساب عند المخالفة أو الاحتيال أو إساءة الاستخدام.</p>
+    <p>يُحظر طلب شراء أو نقل أي غرض محظور أو مقيد قانونيًا، أو استخدام المشوار في أي نشاط محظور أو خطر، أو ما يعرض الأشخاص أو الممتلكات للخطر، أو ما يتطلب تصريحًا لا يملكه العميل أو الكابتن. يجوز رفض الطلب أو إيقاف الحساب عند المخالفة أو الاحتيال أو إساءة الاستخدام.</p>
     <h2>التقييم</h2>
     <p>يمكن للعميل تقييم الكابتن بعد اكتمال الطلب. يجب أن يكون التقييم صادقًا ومرتبطًا بتجربة الطلب، ولا يجوز استخدامه للابتزاز أو الإساءة.</p>
     <h2>مسؤوليات العميل</h2>
@@ -1105,13 +1143,21 @@ function captainGuideView() {
     `);
 }
 
-function render() {
+function focusSelector(el) {
+  if (!el || el === document.body) return '';
+  const keys = ['action','view','authMode','registerRole','registerGender','captainPreference','passengerPreset','passengerGender','vehicleType','ordersFilter','orderType','fareValue','fareOther'];
+  for (const key of keys) if (el.dataset?.[key] !== undefined) return `[data-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(el.dataset[key])}"]`;
+  return el.id ? `#${CSS.escape(el.id)}` : '';
+}
+function render(preserveFocus = true) {
+  const selector = preserveFocus ? focusSelector(document.activeElement) : '';
   const views = {
     home: homeView, auth: authView, create: createOrderView, orders: ordersView,
     points: pointsView, rankings: rankingsView, profile: profileView, admin: adminView,
     privacy: privacyView, customerTerms: customerTermsView, captainGuide: captainGuideView,
   };
   app.innerHTML = shell((views[state.view] || homeView)());
+  if (selector) document.querySelector(selector)?.focus({ preventScroll: true });
 }
 function idempotencyKey() {
   return globalThis.crypto?.randomUUID ? crypto.randomUUID() : `key-${Date.now()}-${Math.random()}`;
@@ -1164,6 +1210,8 @@ document.addEventListener('input', (event) => {
     if (note && state.draft.type !== 'ride') note.textContent = purchase > 0 ? 'المشتريات + أجرة الكابتن.' : 'أجرة الكابتن فقط حتى تُدخل قيمة المشتريات.';
     if (hint) hint.textContent = fare < 30 ? 'أقل أجرة 30 ج.' : state.draft.type === 'ride' ? 'الكابتن يقبل أجرتك أو يفاوض، وأنت تختار.' : 'تمن الحاجة لوحده، وأجرة الكابتن لوحدها.';
     document.querySelectorAll('[data-fare-value]').forEach((button) => button.classList.toggle('active', Number(button.dataset.fareValue) === fare));
+    const other = document.querySelector('[data-fare-other]');
+    if (other) { other.classList.toggle('active', fare > 105); other.setAttribute('aria-pressed', String(fare > 105)); }
   }
   if (event.target.matches('.negotiate-form input[name="fare"]')) {
     const fare = Number(event.target.value || 0);
@@ -1221,7 +1269,7 @@ document.addEventListener('click', async (event) => {
   const fareOther = event.target.closest('[data-fare-other]');
   if (fareOther) {
     const input = document.getElementById('proposed-fare');
-    if (input) { input.placeholder='اكتب أجرة أكبر من 105'; if (Number(input.value||0)<=105) input.value=''; input.focus(); }
+    if (input) { input.placeholder='اكتب أجرة أكبر من 105'; if (Number(input.value||0)<=105) input.value=''; input.focus(); input.select?.(); }
     return;
   }
   const fareButton = event.target.closest('[data-fare-value]');
@@ -1248,6 +1296,18 @@ document.addEventListener('click', async (event) => {
   if (!button) return;
   const action = button.dataset.action;
   try {
+    if (action === 'install-app') {
+      const prompt = state.installPrompt;
+      if (!prompt) return;
+      await prompt.prompt();
+      const choice = await prompt.userChoice.catch(() => null);
+      state.installPrompt = null;
+      if (choice?.outcome !== 'accepted') { state.installDismissed = true; localStorage.setItem('ingobia_install_dismissed', '1'); }
+      render(false); return;
+    }
+    if (action === 'dismiss-install') {
+      state.installDismissed = true; localStorage.setItem('ingobia_install_dismissed', '1'); render(false); return;
+    }
     if (action === 'toggle-location') { state.locationEdit = !state.locationEdit; render(); return; }
     if (action === 'geo-home') { geolocate('home'); return; }
     if (action === 'start-purchase') { startCreate({ type: 'purchase' }); return; }

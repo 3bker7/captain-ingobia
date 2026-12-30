@@ -13,6 +13,42 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const nowIso = () => new Date().toISOString();
 const id = (prefix) => `${prefix}_${crypto.randomUUID()}`;
 const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
+const APP_VERSION = process.env.APP_VERSION || require('../package.json').version || '0.1.0';
+const BUILD_SHA = process.env.BUILD_SHA || process.env.GIT_SHA || process.env.CF_PAGES_COMMIT_SHA || null;
+const RATE_LIMITS = {
+  register: { limit: 30, windowMs: 15 * 60 * 1000 },
+  login: { limit: 20, windowMs: 15 * 60 * 1000 },
+  'login-identity': { limit: 10, windowMs: 15 * 60 * 1000 },
+  google: { limit: 30, windowMs: 15 * 60 * 1000 },
+  orders: { limit: 30, windowMs: 60 * 60 * 1000 },
+  offers: { limit: 120, windowMs: 60 * 60 * 1000 },
+  'point-purchase': { limit: 20, windowMs: 60 * 60 * 1000 },
+  places: { limit: 60, windowMs: 15 * 60 * 1000 },
+  admin: { limit: 300, windowMs: 15 * 60 * 1000 },
+};
+const API_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const WEB_CSP = [
+  "default-src 'self'", "base-uri 'self'", "object-src 'none'", "frame-ancestors 'none'",
+  "form-action 'self'",
+  "script-src 'self' https://www.gstatic.com 'sha256-S5K8f2MNWKCbAHE6XC3vZAFjs7KfkUfeZdYgbCLH37g='",
+  "style-src 'self' https://fonts.googleapis.com 'unsafe-inline'",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data: blob:",
+  "connect-src 'self' https://captain-ingobia-api.a7med3bker.workers.dev https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com",
+  "frame-src https://accounts.google.com https://captain-ingobia.firebaseapp.com",
+  "worker-src 'self'", "manifest-src 'self'",
+].join('; ');
+function allowedCorsOrigin(origin) {
+  if (!origin) return null;
+  const configured = String(process.env.CORS_ALLOWED_ORIGINS || '').split(',').map((v) => v.trim()).filter(Boolean);
+  if (origin === 'https://ingobia.pages.dev' || configured.includes(origin)) return origin;
+  try {
+    const url = new URL(origin);
+    if ((url.hostname === 'localhost' || url.hostname === '127.0.0.1')
+      && (url.protocol === 'http:' || url.protocol === 'https:')) return origin;
+  } catch { /* invalid origin */ }
+  return null;
+}
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -29,7 +65,7 @@ function referralCode() {
   return `ING-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
-function initDb(dbPath) {
+function initDb(dbPath, options = {}) {
   if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
   db.exec(`
@@ -140,6 +176,14 @@ function initDb(dbPath) {
   ]) {
     if (!userColumns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
   }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_audit_entity_created ON audit_log(entity, entity_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders(customer_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_orders_captain_created ON orders(captain_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);
+  `);
   const tierCount = db.prepare('SELECT COUNT(*) AS c FROM fee_tiers WHERE active=1').get().c;
   if (!tierCount) {
     const insert = db.prepare('INSERT INTO fee_tiers(id,min_fare,max_fare,fee,active,created_by,created_at) VALUES(?,?,?,?,1,?,?)');
@@ -148,14 +192,31 @@ function initDb(dbPath) {
 
   const adminExists = db.prepare("SELECT id FROM users WHERE role='admin' LIMIT 1").get();
   if (!adminExists) {
-    const email = process.env.ADMIN_EMAIL || 'admin@ingobia.local';
-    const password = process.env.ADMIN_PASSWORD || (process.env.NODE_ENV === 'production' ? '' : 'ChangeMe123!');
-    if (password) {
-      db.prepare(`INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,referral_code,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?)`).run(id('usr'), 'admin', 'إدارة انجوبيا', '01000000000', email,
-        hashPassword(password), 'active', 'verified', referralCode(), nowIso());
+    const email = String(options.adminEmail || process.env.ADMIN_EMAIL || 'admin@ingobia.local').trim().toLowerCase();
+    const configuredPassword = options.adminPassword || process.env.ADMIN_PASSWORD || '';
+    const allowDevBootstrap = options.allowDevAdminBootstrap === true
+      || process.env.INGOBIA_ALLOW_DEV_ADMIN === '1';
+    const password = configuredPassword || (allowDevBootstrap && process.env.NODE_ENV !== 'production'
+      ? 'ChangeMe123!' : '');
+    if (password && password.length < 12) {
+      console.warn('[انجوبيا] لم يتم إنشاء حساب إدارة: كلمة مرور الإدارة يجب أن تكون 12 حرفًا على الأقل.');
+    } else if (password && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      console.warn('[انجوبيا] لم يتم إنشاء حساب إدارة: ADMIN_EMAIL غير صحيح.');
+    } else if (password) {
+      const existing = db.prepare('SELECT id, role FROM users WHERE email=? OR phone=?').get(email, `admin:${email}`);
+      if (existing) {
+        console.warn('[انجوبيا] لم يتم إنشاء حساب إدارة: البريد مستخدم لحساب قائم؛ رقِّ الحساب يدويًا بعد التحقق.');
+      } else {
+        const adminId = id('usr');
+        db.prepare(`INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,referral_code,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?)`).run(adminId, 'admin', 'إدارة انجوبيا', `admin:${email}`, email,
+          hashPassword(password), 'active', 'verified', referralCode(), nowIso());
+        db.prepare('INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)').run(
+          id('aud'), adminId, 'user', adminId, 'admin_bootstrapped',
+          JSON.stringify({ method: configuredPassword ? 'configured_secret' : 'explicit_dev_bootstrap' }), nowIso());
+      }
     } else {
-      console.warn('[انجوبيا] لم يتم إنشاء حساب إدارة: عيّن ADMIN_PASSWORD في الإنتاج.');
+      console.warn('[انجوبيا] لم يتم إنشاء حساب إدارة: عيّن ADMIN_PASSWORD قوية (12 حرفًا على الأقل) في بيئة التشغيل.');
     }
   }
   return db;
@@ -163,7 +224,7 @@ function initDb(dbPath) {
 
 function createApp(options = {}) {
   const dbPath = options.dbPath || process.env.DATABASE_PATH || path.join(ROOT, 'data', 'ingobia.sqlite');
-  const db = initDb(dbPath === ':memory:' ? ':memory:' : path.resolve(ROOT, dbPath));
+  const db = initDb(dbPath === ':memory:' ? ':memory:' : path.resolve(ROOT, dbPath), options);
   const authAttempts = new Map();
 
   const one = (sql, ...params) => db.prepare(sql).get(...params);
@@ -370,12 +431,22 @@ function createApp(options = {}) {
     let body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readJson(req) : {};
     const user = authenticate(req);
 
-    if (method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, app: 'انجوبيا', time: nowIso(), timezone: 'Africa/Cairo' });
+    if (method === 'GET' && (pathname === '/api/health' || pathname === '/api/version')) {
+      const started = Date.now();
+      let database = 'ok';
+      try { one('SELECT 1 AS ok'); } catch { database = 'error'; }
+      const payload = {
+        ok: database === 'ok', status: database === 'ok' ? 'ok' : 'degraded',
+        app: 'انجوبيا', version: APP_VERSION, build: BUILD_SHA,
+        environment: process.env.NODE_ENV || 'development',
+        database, databaseLatencyMs: Date.now() - started,
+        time: nowIso(), timezone: 'Africa/Cairo', requestId: req.requestId,
+      };
+      return sendJson(res, database === 'ok' ? 200 : 503, payload);
     }
     if (method === 'GET' && pathname === '/api/config') {
       return sendJson(res, 200, {
-        appName: 'انجوبيا', minCaptainFare: domain.MIN_CAPTAIN_FARE,
+        appName: 'انجوبيا', version: APP_VERSION, build: BUILD_SHA, minCaptainFare: domain.MIN_CAPTAIN_FARE,
         freeNegotiationsPerDay: domain.FREE_NEGOTIATIONS_PER_DAY,
         extraNegotiationPrice: domain.EXTRA_NEGOTIATION_PRICE,
         feeTiers: feeTiers(), feeAbove200Configured: feeTiers().some((t) => t.minFare > 200 || t.maxFare === null || t.maxFare > 200),
@@ -422,9 +493,14 @@ function createApp(options = {}) {
     if (method === 'POST' && pathname === '/api/auth/login') {
       rateLimit(req, 'login');
       const identifier = String(body.identifier || body.phone || body.email || '').trim();
+      rateLimit(req, 'login-identity', sha256(identifier.toLowerCase()).slice(0, 24));
       const found = one('SELECT * FROM users WHERE phone=? OR email=?', identifier.replace(/[\s-]/g, ''), identifier.toLowerCase());
-      if (!found || !verifyPassword(body.password || '', found.password_hash)) throw httpError(401, 'بيانات الدخول غير صحيحة');
+      if (!found || !verifyPassword(body.password || '', found.password_hash)) {
+        if (found) audit(found.id, 'user', found.id, 'login_failed', { method: 'password' });
+        throw httpError(401, 'بيانات الدخول غير صحيحة');
+      }
       if (found.status !== 'active') throw httpError(403, 'الحساب موقوف');
+      audit(found.id, 'user', found.id, 'login_success', { method: 'password' });
       return sendAuth(res, found, 200);
     }
     if (method === 'POST' && pathname === '/api/auth/google') {
@@ -500,6 +576,7 @@ function createApp(options = {}) {
     if (method === 'POST' && pathname === '/api/auth/logout') {
       const token = bearerToken(req) || cookieValue(req, 'ingobia_session');
       if (token) run('DELETE FROM sessions WHERE token_hash=?', sha256(token));
+      if (user) audit(user.id, 'user', user.id, 'logout', {});
       res.setHeader('Set-Cookie', 'ingobia_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
       return sendJson(res, 200, { ok: true });
     }
@@ -554,6 +631,7 @@ function createApp(options = {}) {
 
     if (method === 'POST' && pathname === '/api/orders') {
       requireRole(user, ['customer']);
+      rateLimit(req, 'orders', user.id);
       if (String(user.phone || '').startsWith('google:')) throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
       if (body.type === 'ride' && body.savedPassengerId) {
         const saved = one('SELECT * FROM saved_passengers WHERE id=? AND owner_id=?', body.savedPassengerId, user.id);
@@ -634,6 +712,7 @@ function createApp(options = {}) {
 
       if (method === 'POST' && action === 'offers') {
         requireRole(user, ['captain']);
+        rateLimit(req, 'offers', user.id);
         if (user.verification_status !== 'verified') throw httpError(403, 'حساب الكابتن بانتظار التحقق من الهوية');
         const kind = body.kind;
         if (!['accept', 'negotiate'].includes(kind)) throw httpError(422, 'نوع العرض غير صحيح');
@@ -923,6 +1002,7 @@ function createApp(options = {}) {
     }
     if (method === 'POST' && pathname === '/api/captain/points/purchase') {
       requireRole(user, ['captain']);
+      rateLimit(req, 'point-purchase', user.id);
       const points = Number(body.points || 1);
       if (!Number.isInteger(points) || points < 1 || points > 100) throw httpError(422, 'عدد النقاط من 1 إلى 100');
       const purchaseId = id('pay');
@@ -950,6 +1030,7 @@ function createApp(options = {}) {
     }
     if (method === 'GET' && pathname === '/api/places/search') {
       requireRole(user, ['customer', 'captain', 'admin']);
+      rateLimit(req, 'places', user.id);
       const q = String(url.searchParams.get('q') || '').trim();
       if (q.length < 2) throw httpError(422, 'اكتب اسم المكان');
       // Public OpenStreetMap fallback. Production should use a contracted provider and respect its policy/keys.
@@ -965,6 +1046,7 @@ function createApp(options = {}) {
 
     if (pathname.startsWith('/api/admin/')) {
       requireRole(user, ['admin']);
+      rateLimit(req, 'admin', user.id);
       if (method === 'GET' && pathname === '/api/admin/dashboard') {
         return sendJson(res, 200, {
           stats: {
@@ -1063,15 +1145,39 @@ function createApp(options = {}) {
     res.setHeader('Set-Cookie', `ingobia_session=${token}; HttpOnly; Path=/; Max-Age=${60 * 60 * 24 * 30}; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
     return sendJson(res, status, { user: publicUser(user), token, points: user.role === 'captain' ? pointState(user.id) : null });
   }
-  function rateLimit(req, bucket) {
-    const key = `${bucket}:${req.socket.remoteAddress || 'local'}`;
-    const current = authAttempts.get(key) || { count: 0, reset: Date.now() + 15 * 60 * 1000 };
-    if (Date.now() > current.reset) { current.count = 0; current.reset = Date.now() + 15 * 60 * 1000; }
+  function rateLimit(req, bucket, subject = '') {
+    const config = RATE_LIMITS[bucket] || { limit: 100, windowMs: 15 * 60 * 1000 };
+    const ip = (process.env.TRUST_PROXY === '1'
+      ? req.headers['x-forwarded-for']?.split(',')[0]?.trim() : null)
+      || req.socket.remoteAddress || 'local';
+    const key = `${bucket}:${ip}:${subject}`;
+    const now = Date.now();
+    const current = authAttempts.get(key) || { count: 0, reset: now + config.windowMs };
+    if (now > current.reset) { current.count = 0; current.reset = now + config.windowMs; }
     current.count += 1; authAttempts.set(key, current);
-    if (current.count > 100) throw httpError(429, 'محاولات كثيرة، حاول لاحقًا');
+    if (authAttempts.size > 10_000) {
+      for (const [candidate, value] of authAttempts) if (now > value.reset) authAttempts.delete(candidate);
+      if (authAttempts.size > 10_000) authAttempts.clear();
+    }
+    req.rateLimit = {
+      limit: config.limit,
+      remaining: Math.max(0, config.limit - current.count),
+      reset: Math.ceil(current.reset / 1000),
+    };
+    if (current.count > config.limit) {
+      const error = httpError(429, 'محاولات كثيرة، حاول لاحقًا');
+      error.code = 'rate_limited';
+      error.retryAfter = Math.max(1, Math.ceil((current.reset - now) / 1000));
+      error.rateLimit = req.rateLimit;
+      throw error;
+    }
+    return req.rateLimit;
   }
 
   const server = http.createServer(async (req, res) => {
+    req.requestId = /^[A-Za-z0-9._-]{8,80}$/.test(String(req.headers['x-request-id'] || ''))
+      ? String(req.headers['x-request-id']) : crypto.randomUUID();
+    req.startedAt = Date.now();
     try {
       setSecurityHeaders(req, res);
       if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
@@ -1080,8 +1186,18 @@ function createApp(options = {}) {
       return serveStatic(req, res, url.pathname);
     } catch (error) {
       const status = error.status || 500;
-      if (status >= 500) console.error(error);
-      return sendJson(res, status, { error: error.message || 'حدث خطأ غير متوقع', ...(error.code ? { code: error.code } : {}), ...(error.orderSuspension ? { orderSuspension: error.orderSuspension } : {}) });
+      if (error.retryAfter) res.setHeader('Retry-After', String(error.retryAfter));
+      if (error.rateLimit) {
+        res.setHeader('X-RateLimit-Limit', String(error.rateLimit.limit));
+        res.setHeader('X-RateLimit-Remaining', String(error.rateLimit.remaining));
+        res.setHeader('X-RateLimit-Reset', String(error.rateLimit.reset));
+      }
+      if (status >= 500) console.error(JSON.stringify({
+        level: 'error', requestId: req.requestId, method: req.method,
+        path: String(req.url || '').split('?')[0], status,
+        durationMs: Date.now() - req.startedAt, error: error.message,
+      }));
+      return sendJson(res, status, { error: error.message || 'حدث خطأ غير متوقع', requestId: req.requestId, ...(error.code ? { code: error.code } : {}), ...(error.orderSuspension ? { orderSuspension: error.orderSuspension } : {}) });
     }
   });
   server.db = db;
@@ -1116,22 +1232,35 @@ function readJson(req) {
 }
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store' });
   res.end(body);
 }
 function setSecurityHeaders(req, res) {
+  const isApi = String(req.url || '').startsWith('/api/');
+  res.setHeader('X-Request-Id', req.requestId || crypto.randomUUID());
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self)');
-  if (req.headers.origin) {
-    res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=(), payment=(), usb=()');
+  res.setHeader('Content-Security-Policy', isApi ? API_CSP : WEB_CSP);
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+  const forwardedProto = process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() : '';
+  if (forwardedProto === 'https' || process.env.NODE_ENV === 'production') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  const origin = allowedCorsOrigin(req.headers.origin);
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset');
     res.setHeader('Vary', 'Origin');
   }
 }
+
 function serveStatic(req, res, pathname) {
   const clean = pathname === '/' ? '/index.html' : pathname;
   const filePath = path.normalize(path.join(PUBLIC_DIR, clean));
@@ -1139,7 +1268,7 @@ function serveStatic(req, res, pathname) {
   const target = fs.existsSync(filePath) && fs.statSync(filePath).isFile() ? filePath : path.join(PUBLIC_DIR, 'index.html');
   const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
   const content = fs.readFileSync(target);
-  res.writeHead(200, { 'Content-Type': types[path.extname(target)] || 'application/octet-stream', 'Cache-Control': target.endsWith('index.html') ? 'no-cache' : 'public, max-age=3600' });
+  res.writeHead(200, { 'Content-Type': types[path.extname(target)] || 'application/octet-stream', 'Cache-Control': target.endsWith('index.html') || target.endsWith('sw.js') ? 'no-cache' : 'public, max-age=3600, stale-while-revalidate=86400' });
   res.end(req.method === 'HEAD' ? undefined : content);
 }
 
@@ -1149,4 +1278,4 @@ if (require.main === module) {
   createApp().listen(port, host, () => console.log(`انجوبيا تعمل على http://${host}:${port}`));
 }
 
-module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken };
+module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken, allowedCorsOrigin, APP_VERSION, RATE_LIMITS };
