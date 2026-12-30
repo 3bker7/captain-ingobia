@@ -1,6 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="كابتن انجوبيا">
-  <title>كابتن انجوبيا</title>
-  <rect width="512" height="512" rx="112" fill="#0F766E"/>
-  <path d="M256 108 C305 108 348 150 348 200 C348 268 256 404 256 404 C256 404 164 268 164 200 C164 150 207 108 256 108 Z" fill="#FFFFFF"/>
-  <circle cx="256" cy="200" r="40" fill="#0F766E"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="انجوبيا"><rect width="512" height="512" rx="112" fill="#0F766E"/>
+<path d="M92 318l34-92c8-22 29-36 53-36h154c24 0 45 14 53 36l34 92" fill="none" stroke="#fff" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M72 318h368v54c0 24-19 43-43 43H115c-24 0-43-19-43-43z" fill="#fff"/>
+<circle cx="256" cy="238" r="43" fill="#F2A93B"/>
+<path d="M205 238c10-34 32-51 51-51s41 17 51 51" fill="#253B37"/>
+<path d="M198 210h116" stroke="#F2A93B" stroke-width="18" stroke-linecap="round"/>
+<path d="M205 318c8-28 27-42 51-42s43 14 51 42" fill="#0F766E"/>
+<circle cx="145" cy="415" r="34" fill="#253B37"/><circle cx="367" cy="415" r="34" fill="#253B37"/>
+<circle cx="145" cy="415" r="14" fill="#fff"/><circle cx="367" cy="415" r="14" fill="#fff"/>
+<rect x="104" y="342" width="58" height="24" rx="12" fill="#F2A93B"/><rect x="350" y="342" width="58" height="24" rx="12" fill="#F2A93B"/></svg>

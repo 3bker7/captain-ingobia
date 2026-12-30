@@ -469,7 +469,7 @@ function createOrderView() {
   const fareField = `
         <label for="proposed-fare">${isRide ? 'أجرة المشوار اللي تقترحها' : 'أجرة الكابتن'} <small>(ج.م)</small></label>
         <input id="proposed-fare" name="proposedFare" type="number" min="30" step="0.01" required value="${esc(d.proposedFare)}" inputmode="decimal">
-        <div class="fare-chips">${[30, 40, 50, 70, 100].map((value) => `<button type="button" data-fare-value="${value}" class="${fare === value ? 'active' : ''}">${value} ج</button>`).join('')}<button type="button" class="fare-other" data-fare-other>مبلغ آخر</button></div>
+        <div class="fare-chips">${[30, 40, 50, 70, 100].map((value) => `<button type="button" data-fare-value="${value}" class="${fare === value ? 'active' : ''}">${value} ج</button>`).join('')}<button type="button" class="fare-other" data-fare-other>أكتر من 105</button></div>
         <p class="one-line">الشرائح اختيار سريع، ويمكنك كتابة أي مبلغ أكبر في الخانة.</p>
         <p class="one-line" id="fare-hint">${fare < 30 ? 'أقل أجرة 30 ج.' : isRide ? 'الكابتن يقبل أجرتك أو يفاوض، وأنت تختار.' : 'تمن الحاجة لوحده، وأجرة الكابتن لوحدها.'}</p>`;
   const phoneField = state.user?.needsPhone ? `<label for="customer-phone">رقم هاتفك</label>
@@ -1108,7 +1108,7 @@ document.addEventListener('click', async (event) => {
   const fareOther = event.target.closest('[data-fare-other]');
   if (fareOther) {
     const input = document.getElementById('proposed-fare');
-    if (input) { input.focus(); input.select(); }
+    if (input) { input.placeholder='اكتب أجرة أكبر من 105'; if (Number(input.value||0)<=105) input.value=''; input.focus(); }
     return;
   }
   const fareButton = event.target.closest('[data-fare-value]');
