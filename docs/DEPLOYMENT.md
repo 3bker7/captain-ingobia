@@ -94,3 +94,5 @@ npx cap open android
 ```
 
 استخدم عنوان API HTTPS عامًا، وفعّل صلاحيات الموقع والكاميرا/الصور عند الحاجة فقط، وراجع سياسة خصوصية Google Play قبل النشر.
+
+Cloudflare Git integration: the `captain-ingobia` repository must remain selected in the GitHub Cloudflare Workers and Pages app so pushes to `main` trigger both Pages and Worker builds.
