@@ -63,3 +63,63 @@ Test customer, captain, and admin flows on a low-end Android device and a
 current device: install/upgrade, Google sign-in, location denial/allow,
 invoice photo, offline draft, reconnect, push (once implemented), order
 negotiation, وصلني safety rules, logout/session expiry, and Arabic RTL.
+
+## Free direct-download debug APK (no Play fee)
+
+The repository now contains a real Capacitor 8 Android project (`android/`),
+package `com.captainingobia.app`, minSdk 24, compile/target SDK 36. This is
+for direct testing/distribution outside Google Play; it is **not** a Play
+release build and must not be described as one.
+
+Prerequisites: Node 22+, JDK 21, and Android command-line tools. In this
+workspace the SDK can live at `~/workspace/.android-sdk` with
+`cmdline-tools/latest/bin/sdkmanager`.
+
+```bash
+npm install
+npm run android:apk
+```
+
+`scripts/build-android-apk.sh` accepts SDK licences, installs platform-tools,
+Android 36 platform and build-tools 36.0.0, syncs `public/`, runs
+`./gradlew assembleDebug`, copies the signed debug APK to
+`public/download/captain-ingobia.apk` (and `docs/download/`), writes its
+SHA-256, and verifies it with `apksigner` and `aapt`. The script temporarily
+moves any previous public APK out before Capacitor sync so an old APK is
+never bundled inside the next one.
+
+Users install it from the website download button, open the downloaded file,
+and allow installs from their browser/file manager when Android asks. Keep
+the PWA/web version available for iPhone and for anyone who does not want a
+direct APK. A debug APK is signed with the local debug key; changing that key
+later requires uninstall/reinstall for testers. Before public scale, create a
+real release keystore outside Git, back it up encrypted, build a signed
+release APK/AAB, and keep versionCode increasing.
+
+## Notifications in the APK
+
+Installed plugins: `@capacitor/push-notifications`,
+`@capacitor/local-notifications`, and `@capacitor/app`.
+`public/native-notifications.js` is inert on web. In the APK it creates the
+`ingobia_orders` channel, asks permission only after the user taps
+«تفعيل الإشعارات», registers the FCM token with
+`POST /api/me/push-devices`, shows foreground pushes as local notifications,
+and opens «طلباتي» on tap. Android manifest includes
+`POST_NOTIFICATIONS`, vibration, FCM default icon/color/channel metadata.
+
+FCM still needs the real Firebase Android app file:
+
+1. Firebase Console → project `captain-ingobia` → Add app → Android.
+2. Package name: `com.captainingobia.app`.
+3. Download `google-services.json`.
+4. Put it at `android/app/google-services.json` (gitignored here; it is
+   client configuration, not a server secret, but do not invent or reuse a
+   file from another project).
+5. Rebuild with `npm run android:apk`.
+6. Configure the backend FCM HTTP v1 sender with the Firebase project ID and
+   a service-account credential in the server secret store only. Never put
+   the service-account private key in the APK, website, or Git.
+
+Without step 4, the APK still installs and in-app notifications work, but
+remote FCM registration may fail; the app says notifications are still being
+prepared instead of pretending they are active.

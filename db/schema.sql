@@ -21,7 +21,10 @@ CREATE TABLE IF NOT EXISTS users (
   referred_by TEXT REFERENCES users(id),
   fee_exempt_orders INTEGER NOT NULL DEFAULT 0 CHECK (fee_exempt_orders >= 0),
   phone_verified_at TIMESTAMPTZ,
-  phone_verification_status TEXT NOT NULL DEFAULT 'unverified',
+  phone_verification_status TEXT NOT NULL DEFAULT 'unverified', deleted_at TIMESTAMPTZ,
+  trust_probation_until TIMESTAMPTZ,
+  trust_restriction TEXT NOT NULL DEFAULT 'none' CHECK(trust_restriction IN ('none','monitoring','limited_value','orders_paused')),
+  trust_restriction_reason TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -56,6 +59,8 @@ CREATE TABLE IF NOT EXISTS orders (
   pickup_lng DOUBLE PRECISION,
   dropoff_lat DOUBLE PRECISION,
   dropoff_lng DOUBLE PRECISION,
+  pickup_pin_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+  dropoff_pin_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
   details TEXT NOT NULL,
   quantity TEXT,
   notes TEXT,
@@ -96,6 +101,21 @@ CREATE TABLE IF NOT EXISTS saved_passengers (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_saved_passengers_owner ON saved_passengers(owner_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS saved_addresses (
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'other' CHECK(kind IN ('home','work','other')),
+  address TEXT NOT NULL,
+  lat DOUBLE PRECISION CHECK(lat IS NULL OR (lat BETWEEN -90 AND 90)),
+  lng DOUBLE PRECISION CHECK(lng IS NULL OR (lng BETWEEN -180 AND 180)),
+  pin_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+  notes TEXT, is_default BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK((lat IS NULL AND lng IS NULL) OR (lat IS NOT NULL AND lng IS NOT NULL)),
+  CHECK(NOT pin_confirmed OR (lat IS NOT NULL AND lng IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_saved_addresses_owner ON saved_addresses(owner_id, is_default DESC, updated_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_addresses_one_default ON saved_addresses(owner_id) WHERE is_default;
 
 CREATE TABLE IF NOT EXISTS offers (
   id TEXT PRIMARY KEY,
@@ -195,7 +215,7 @@ CREATE TABLE IF NOT EXISTS complaints (
   against_id TEXT REFERENCES users(id),
   category TEXT NOT NULL,
   details TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'open', resolution_note TEXT, resolution_outcome TEXT CHECK(resolution_outcome IS NULL OR resolution_outcome IN ('resume','cancel')), resolved_by TEXT REFERENCES users(id), resolved_at TIMESTAMPTZ,
+  status TEXT NOT NULL DEFAULT 'open', resolution_note TEXT, resolution_outcome TEXT CHECK(resolution_outcome IS NULL OR resolution_outcome IN ('resume','cancel')), resolved_by TEXT REFERENCES users(id), resolved_at TIMESTAMPTZ, sla_due_at TIMESTAMPTZ, first_response_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -267,3 +287,37 @@ CREATE INDEX IF NOT EXISTS idx_provider_events_entity ON provider_events(entity_
 CREATE INDEX IF NOT EXISTS idx_phone_challenges_user ON phone_verification_challenges(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_push_devices_user ON push_devices(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_notification_deliveries_status ON notification_deliveries(status, next_attempt_at);
+
+CREATE TABLE IF NOT EXISTS consent_records (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), document TEXT NOT NULL,
+  version TEXT NOT NULL, source TEXT NOT NULL, accepted_at TIMESTAMPTZ NOT NULL,
+  UNIQUE(user_id,document,version)
+);
+CREATE TABLE IF NOT EXISTS captain_documents (
+  id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id),
+  document_type TEXT NOT NULL CHECK(document_type IN ('national_id','driving_license','vehicle_license','vehicle_photo')),
+  file_name TEXT, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
+  data_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+  review_note TEXT, reviewed_by TEXT, reviewed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_consent_user ON consent_records(user_id,document,accepted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_captain_documents_captain ON captain_documents(captain_id,status,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_complaints_sla ON complaints(status,sla_due_at);
+
+CREATE TABLE IF NOT EXISTS trust_incidents (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), reporter_id TEXT REFERENCES users(id),
+  order_id TEXT REFERENCES orders(id), complaint_id TEXT UNIQUE REFERENCES complaints(id),
+  type TEXT NOT NULL CHECK(type IN ('theft','fraud','safety','damage','delay','no_show','abuse','payment','quality','other')),
+  severity TEXT NOT NULL DEFAULT 'minor' CHECK(severity IN ('minor','medium','serious')),
+  status TEXT NOT NULL DEFAULT 'reported' CHECK(status IN ('reported','under_review','proven','rejected','resolved')),
+  details TEXT NOT NULL, evidence_note TEXT, review_note TEXT, reviewed_by TEXT REFERENCES users(id), reviewed_at TIMESTAMPTZ,
+  probation_until TIMESTAMPTZ,
+  restriction TEXT NOT NULL DEFAULT 'none' CHECK(restriction IN ('none','monitoring','limited_value','orders_paused')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_trust_incidents_user_status ON trust_incidents(user_id,status,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_trust_incidents_status_created ON trust_incidents(status,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_trust_incidents_order ON trust_incidents(order_id);
+CREATE INDEX IF NOT EXISTS idx_ratings_ratee_rater ON ratings(ratee_id,rater_id);
+CREATE INDEX IF NOT EXISTS idx_orders_cancelled_by ON orders(cancelled_by,status);

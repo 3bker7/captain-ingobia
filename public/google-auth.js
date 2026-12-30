@@ -17,7 +17,12 @@ function firebaseAuth() {
     error.code = 'google/not-configured';
     throw error;
   }
-  if (!auth) auth = getAuth(initializeApp(config));
+  if (!auth) {
+    // On the production Pages domain, use the same-domain /__/auth proxy.
+    // This avoids cross-origin storage blocking in Brave/Safari/Chrome.
+    const authDomain = location.hostname === 'ingobia.pages.dev' ? location.hostname : config.authDomain;
+    auth = getAuth(initializeApp({ ...config, authDomain }));
+  }
   auth.languageCode = 'ar';
   return auth;
 }
@@ -33,7 +38,7 @@ window.ingobiaGoogleSignIn = async () => {
   try {
     return await idTokenFrom(await signInWithPopup(firebaseAuth(), provider));
   } catch (error) {
-    if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment'].includes(error?.code)) {
+    if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment', 'auth/internal-error'].includes(error?.code)) {
       await signInWithRedirect(firebaseAuth(), provider);
       return null;
     }
@@ -45,8 +50,7 @@ window.ingobiaGoogleRedirectToken = async () => {
   try {
     return await idTokenFrom(await getRedirectResult(firebaseAuth()));
   } catch (error) {
-    window.dispatchEvent(new CustomEvent('ingobia-google-error', { detail: { code: error?.code || '' } }));
-    return null;
+    throw error;
   }
 };
 

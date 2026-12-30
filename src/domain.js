@@ -7,6 +7,17 @@ const REFERRAL_EXEMPT_ORDERS = 15;
 const RANKING_MIN_COMPLETED = 50;
 const RIDE_VEHICLE_CAPACITY = { taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 };
 const WASLNY_SAFETY_REASON = 'الموتسيكل في وصلني لنفس النوع فقط: الراكب مع كابتن راجل والراكبة مع كابتن ست';
+const LEGAL_DOCUMENTS = {
+  privacy: { version: '2026-12-30.1', updatedAt: '2026-12-30' },
+  customerTerms: { version: '2026-12-30.1', updatedAt: '2026-12-30' },
+  captainGuide: { version: '2026-12-30.1', updatedAt: '2026-12-30' },
+};
+const COMPLAINT_SLA_HOURS = 72;
+const CAPTAIN_DOCUMENT_TYPES = ['national_id','driving_license','vehicle_license','vehicle_photo'];
+const TRUST_NEW_COMPLETED = 3;
+const TRUST_LIMITED_PURCHASE_EGP = 500;
+const TRUST_INCIDENT_TYPES = ['theft','fraud','safety','damage','delay','no_show','abuse','payment','quality','other'];
+const TRUST_SEVERITIES = ['minor','medium','serious'];
 
 const DEFAULT_FEE_TIERS = [
   { minFare: 30, maxFare: 49, fee: 0 },
@@ -33,6 +44,39 @@ function money(value) {
   return Math.round(n * 100) / 100;
 }
 
+function pinCoordinate(value) {
+  return value === undefined || value === null || value === '' ? null : Number(value);
+}
+function validatePin(input, prefix, label, errors) {
+  const lat = pinCoordinate(input[`${prefix}Lat`]);
+  const lng = pinCoordinate(input[`${prefix}Lng`]);
+  const confirmed = [true, 1, '1', 'true'].includes(input[`${prefix}PinConfirmed`]);
+  if (lat === null && lng === null) return { lat: null, lng: null, pinConfirmed: false };
+  if (lat === null || lng === null || !Number.isFinite(lat) || !Number.isFinite(lng)
+    || lat < -90 || lat > 90 || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) {
+    errors.push(`إحداثيات ${label} غير صحيحة`);
+    return { lat: null, lng: null, pinConfirmed: false };
+  }
+  if (!confirmed) errors.push(`أكّد دبوس ${label} قبل إرسال الطلب`);
+  return { lat, lng, pinConfirmed: confirmed };
+}
+function validateSavedAddress(input = {}) {
+  const errors = [];
+  const label = String(input.label || '').trim();
+  const address = String(input.address || '').trim();
+  const kind = String(input.kind || 'other').trim();
+  const notes = String(input.notes || '').trim() || null;
+  if (label.length < 2 || label.length > 60) errors.push('اكتب اسمًا واضحًا للعنوان');
+  if (address.length < 3 || address.length > 300) errors.push('اكتب العنوان كاملًا');
+  if (!['home', 'work', 'other'].includes(kind)) errors.push('نوع العنوان غير صحيح');
+  if (notes && notes.length > 200) errors.push('ملحوظة العنوان طويلة جدًا');
+  const pin = validatePin({ savedLat: input.lat, savedLng: input.lng, savedPinConfirmed: input.pinConfirmed }, 'saved', 'العنوان المحفوظ', errors);
+  return {
+    ok: errors.length === 0, errors, label, address, kind, notes,
+    lat: pin.lat, lng: pin.lng, pinConfirmed: pin.pinConfirmed,
+    isDefault: [true, 1, '1', 'true'].includes(input.isDefault),
+  };
+}
 function validateOrderInput(input = {}) {
   const errors = [];
   const type = input.type;
@@ -86,13 +130,9 @@ function validateOrderInput(input = {}) {
     passengerPhone = String(input.passengerPhone || '').replace(/[\s-]/g, '') || null;
     if (passengerPhone && !/^\+?\d{10,15}$/.test(passengerPhone)) errors.push('رقم هاتف الراكب غير صحيح');
   }
-  for (const key of ['pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng']) {
-    if (input[key] !== undefined && input[key] !== null && input[key] !== '' && !Number.isFinite(Number(input[key]))) {
-      errors.push('إحداثيات الموقع غير صحيحة');
-      break;
-    }
-  }
-  return { ok: errors.length === 0, errors, purchaseEstimate, proposedFare, passengerCount, vehiclePreference, vehicleType, stops, passengerGender, passengerRelationship, passengerName, passengerPhone, recipientName, recipientPhone, preferredCaptainGender: ['any','male','female'].includes(input.preferredCaptainGender) ? input.preferredCaptainGender : 'any' };
+  const pickupPin = validatePin(input, 'pickup', isRide ? 'مكان الركوب' : 'مكان الاستلام', errors);
+  const dropoffPin = validatePin(input, 'dropoff', isRide ? 'الوجهة' : 'مكان التوصيل', errors);
+  return { ok: errors.length === 0, errors, purchaseEstimate, proposedFare, passengerCount, vehiclePreference, vehicleType, stops, passengerGender, passengerRelationship, passengerName, passengerPhone, recipientName, recipientPhone, pickupLat: pickupPin.lat, pickupLng: pickupPin.lng, pickupPinConfirmed: pickupPin.pinConfirmed, dropoffLat: dropoffPin.lat, dropoffLng: dropoffPin.lng, dropoffPinConfirmed: dropoffPin.pinConfirmed, preferredCaptainGender: ['any','male','female'].includes(input.preferredCaptainGender) ? input.preferredCaptainGender : 'any' };
 }
 
 function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {
@@ -106,7 +146,7 @@ function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {
 
 function haversineKm(aLat, aLng, bLat, bLng) {
   const nums = [aLat, aLng, bLat, bLng].map(Number);
-  if (nums.some((n) => !Number.isFinite(n))) return null;
+  if (nums.some((n) => !Number.isFinite(n)) || nums[0] < -90 || nums[0] > 90 || nums[2] < -90 || nums[2] > 90 || nums[1] < -180 || nums[1] > 180 || nums[3] < -180 || nums[3] > 180) return null;
   const [lat1, lng1, lat2, lng2] = nums;
   const rad = (deg) => (deg * Math.PI) / 180;
   const dLat = rad(lat2 - lat1);
@@ -115,29 +155,122 @@ function haversineKm(aLat, aLng, bLat, bLng) {
   return Math.round(6371 * 2 * Math.asin(Math.sqrt(h)) * 100) / 100;
 }
 
+function trustIncidentClassification(category = '') {
+  const value = String(category || '').trim().toLowerCase();
+  if (['theft','steal','stolen','سرقة','سرقه'].includes(value)) return { type: 'theft', severity: 'serious' };
+  if (['fraud','scam','احتيال','نصب'].includes(value)) return { type: 'fraud', severity: 'serious' };
+  if (['safety','danger','سلامة','خطر'].includes(value)) return { type: 'safety', severity: 'serious' };
+  if (['damage','broken','تلف','كسر'].includes(value)) return { type: 'damage', severity: 'medium' };
+  if (['delay','late','تأخير','تاخير'].includes(value)) return { type: 'delay', severity: 'medium' };
+  if (['no_show','noshow','absence','غياب','لم يحضر'].includes(value)) return { type: 'no_show', severity: 'medium' };
+  if (['abuse','behavior','behaviour','تعامل','إساءة','اساءة'].includes(value)) return { type: 'abuse', severity: 'medium' };
+  if (['payment','price','دفع','سعر'].includes(value)) return { type: 'payment', severity: 'medium' };
+  if (['quality','جودة'].includes(value)) return { type: 'quality', severity: 'minor' };
+  return { type: 'other', severity: 'minor' };
+}
+
+function trustProbationPolicy(type, severity) {
+  const serious = severity === 'serious' || ['theft','fraud','safety'].includes(type);
+  if (serious) return { probationDays: 90, restriction: 'orders_paused', pauseDays: 30, scoreCap: 49 };
+  if (severity === 'medium') return { probationDays: 30, restriction: 'limited_value', pauseDays: 0, scoreCap: 64 };
+  return { probationDays: 14, restriction: 'monitoring', pauseDays: 0, scoreCap: 79 };
+}
+
+function trustProfile(stats = {}, role = 'customer', now = new Date()) {
+  const completed = Math.max(0, Number(stats.roleCompletedOrders ?? stats.completedOrders ?? 0));
+  const effectiveCompleted = Math.max(0, Math.min(completed,
+    Number(stats.effectiveCompletedOrders ?? completed)));
+  const ratingsCount = Math.max(0, Number(stats.ratingsCount || 0));
+  const ratingSum = Number(stats.ratingSum ?? (Number(stats.averageRating || 0) * ratingsCount));
+  // Bayesian shrinkage: a few 5-star ratings cannot look like a long record.
+  const adjustedRating = ratingsCount ? (ratingSum + 3.8 * 5) / (ratingsCount + 5) : null;
+  const cancellationRate = Math.min(1, Math.max(0, Number(stats.cancellationRate || 0)));
+  const timedOrders = Math.max(0, Number(stats.timedOrders || 0));
+  const onTimeRate = timedOrders ? Math.min(1, Math.max(0, Number(stats.onTimeRate ?? 1))) : null;
+  const accountAgeDays = Math.max(0, Number(stats.accountAgeDays || 0));
+  const incidents = stats.provenIncidents || {};
+  const minor = Math.max(0, Number(incidents.minor || 0));
+  const medium = Math.max(0, Number(incidents.medium || 0));
+  const serious = Math.max(0, Number(incidents.serious || 0));
+  const provenTotal = Math.max(Number(stats.provenComplaints || 0), minor + medium + serious);
+  const probationUntil = stats.probationUntil || stats.trustProbationUntil || null;
+  const probationActive = Boolean(probationUntil && new Date(probationUntil) > now);
+  const restriction = probationActive ? (stats.trustRestriction || 'monitoring') : 'none';
+  const verifiedIdentity = Boolean(stats.verifiedIdentity);
+  const phoneVerified = Boolean(stats.phoneVerified);
+  const experiencePoints = 25 * Math.min(1, Math.log1p(effectiveCompleted) / Math.log1p(100));
+  const ratingPoints = adjustedRating === null ? 12 : 30 * (adjustedRating / 5);
+  const reliabilityPoints = 20 * (1 - cancellationRate);
+  const punctualityPoints = onTimeRate === null ? 5 : 10 * onTimeRate;
+  const verificationPoints = (verifiedIdentity ? 5 : 0) + (phoneVerified ? 3 : 0)
+    + 2 * Math.min(1, accountAgeDays / 180);
+  const cleanPoints = provenTotal ? 0 : 5;
+  const incidentPenalty = Math.min(45, minor * 4 + medium * 10 + serious * 25);
+  let rawScore = experiencePoints + ratingPoints + reliabilityPoints + punctualityPoints
+    + verificationPoints + cleanPoints - incidentPenalty;
+  if (probationActive) {
+    const cap = restriction === 'orders_paused' ? 49 : restriction === 'limited_value' ? 64 : 79;
+    rawScore = Math.min(rawScore, cap);
+  }
+  const isNew = completed < TRUST_NEW_COMPLETED;
+  const score = isNew ? null : Math.max(0, Math.min(100, Math.round(rawScore)));
+  let level = 'new'; let label = 'جديد';
+  if (!isNew) {
+    if (probationActive) { level = 'probation'; label = 'تحت المتابعة'; }
+    else if (score >= 90 && completed >= 50 && serious === 0) { level = 'elite'; label = 'نخبة الثقة'; }
+    else if (score >= 82 && completed >= 25) { level = 'very_trusted'; label = 'موثوق جدًا'; }
+    else if (score >= 70 && completed >= 10) { level = 'trusted'; label = 'موثوق'; }
+    else { level = 'building'; label = 'يبني الثقة'; }
+  }
+  const badges = [];
+  if (isNew) badges.push({ key: 'new', label: 'جديد', detail: 'لسه بيبني سجل طلبات حقيقي' });
+  if (verifiedIdentity) badges.push({ key: 'identity_verified', label: 'هوية موثقة', detail: 'الإدارة راجعت بيانات التحقق' });
+  if (phoneVerified) badges.push({ key: 'phone_verified', label: 'هاتف موثق', detail: 'رقم الهاتف مؤكد' });
+  if (completed >= 50) badges.push({ key: 'experienced', label: 'خبرة 50+ طلب', detail: `${completed} طلب مكتمل` });
+  if (ratingsCount >= 10 && adjustedRating >= 4.7) badges.push({ key: 'top_rated', label: 'تقييم ممتاز', detail: `${ratingsCount} تقييم بعد طلبات مكتملة` });
+  if (timedOrders >= 10 && onTimeRate >= 0.9) badges.push({ key: 'on_time', label: 'ملتزم بالوقت', detail: `${Math.round(onTimeRate * 100)}٪ في الوقت` });
+  if (completed >= 20 && cancellationRate <= 0.03 && !probationActive) badges.push({ key: 'reliable', label: 'قليل الإلغاء', detail: 'إلغاءات ذاتية منخفضة' });
+  if (probationActive) badges.push({ key: 'probation', label: 'تحت المتابعة', detail: 'بعد واقعة مثبتة ومراجعة إدارة' });
+  const factors = [
+    { key: 'completed', label: 'طلبات مكتملة', value: completed, detail: `${completed} طلب خلص فعلًا مع ${Number(stats.distinctCounterparties || 0)} طرف مختلف` },
+    { key: 'rating', label: 'التقييم', value: adjustedRating === null ? null : Math.round(adjustedRating * 100) / 100,
+      detail: ratingsCount ? `${ratingsCount} تقييم، ومتوسط معدل يمنع تضخيم العينات الصغيرة` : 'لا تقييمات بعد' },
+    { key: 'cancellations', label: 'الإلغاء الذاتي', value: Math.round(cancellationRate * 100),
+      detail: `${Number(stats.selfCancellations || 0)} إلغاء من صاحب الحساب` },
+    { key: 'punctuality', label: 'الالتزام بالوقت', value: onTimeRate === null ? null : Math.round(onTimeRate * 100),
+      detail: timedOrders ? `${timedOrders} طلب له وقت متفق عليه` : 'لا توجد طلبات موقوتة كافية' },
+    { key: 'verification', label: 'التحقق وعمر الحساب', value: accountAgeDays,
+      detail: `${verifiedIdentity ? 'هوية موثقة' : 'هوية غير موثقة'} · ${phoneVerified ? 'هاتف موثق' : 'هاتف غير موثق'} · حساب عمره ${accountAgeDays} يوم` },
+    { key: 'incidents', label: 'وقائع مثبتة', value: provenTotal,
+      detail: provenTotal ? `${serious} خطيرة · ${medium} متوسطة · ${minor} بسيطة. الشكوى غير المثبتة لا تخفض النقاط` : 'لا وقائع مثبتة' },
+    { key: 'anti_gaming', label: 'منع التلاعب', value: null,
+      detail: 'النقاط المشتراة لا تدخل الثقة، وتكرار نفس الطرف له سقف في الخبرة والتقييم' },
+  ];
+  return {
+    score, level, label, isNew, role,
+    confidence: completed >= 25 && ratingsCount >= 10 ? 'high' : completed >= 10 ? 'medium' : 'low',
+    completedOrders: completed, effectiveCompletedOrders: Math.round(effectiveCompleted * 100) / 100,
+    distinctCounterparties: Number(stats.distinctCounterparties || 0),
+    ratingsCount, adjustedRating: adjustedRating === null ? null : Math.round(adjustedRating * 100) / 100,
+    badges, factors,
+    probation: probationActive ? { active: true, until: probationUntil, restriction,
+      reason: stats.trustRestrictionReason || null,
+      limitedPurchaseEgp: restriction === 'limited_value' ? TRUST_LIMITED_PURCHASE_EGP : null } : { active: false, until: null, restriction: 'none' },
+    explanation: isNew
+      ? 'حساب جديد: لا توجد نقاط ثقة بعد حتى يكتمل 3 طلبات حقيقية.'
+      : 'النقاط من طلبات مكتملة وتقييم وإلغاء ووقت وتحقق ووقائع مثبتة فقط؛ شراء نقاط التفاوض لا يرفعها.',
+  };
+}
+
 function captainScore(stats = {}) {
   const completed = Number(stats.completedOrders || 0);
   if (completed < RANKING_MIN_COMPLETED) return null;
-  const rating = Number(stats.averageRating || 0);
-  const cancellationRate = Number(stats.cancellationRate || 0);
-  const onTimeRate = stats.onTimeRate === undefined ? 1 : Number(stats.onTimeRate);
-  const provenComplaints = Number(stats.provenComplaints || 0);
-  // Ranking rewards real performance; purchased negotiation points are deliberately absent.
-  return Math.round((
-    Math.min(completed, 500) * 0.35 +
-    rating * 18 +
-    onTimeRate * 20 -
-    cancellationRate * 35 -
-    provenComplaints * 8
-  ) * 100) / 100;
+  return trustProfile({ ...stats, roleCompletedOrders: completed }, 'captain').score;
 }
 
 function customerScore(stats = {}) {
-  const completed = Number(stats.completedOrders || 0);
-  const rating = Number(stats.averageRating || 0);
-  const cancellationRate = Number(stats.cancellationRate || 0);
-  const provenComplaints = Number(stats.provenComplaints || 0);
-  return Math.round((Math.min(completed, 300) * 0.3 + rating * 16 - cancellationRate * 30 - provenComplaints * 8) * 100) / 100;
+  const completed = Number(stats.roleCompletedOrders ?? stats.customerCompletedOrders ?? stats.completedOrders ?? 0);
+  return trustProfile({ ...stats, roleCompletedOrders: completed }, 'customer').score ?? 0;
 }
 
 module.exports = {
@@ -147,14 +280,20 @@ module.exports = {
   REFERRAL_EXEMPT_ORDERS,
   RANKING_MIN_COMPLETED,
   RIDE_VEHICLE_CAPACITY,
-  WASLNY_SAFETY_REASON,
+  WASLNY_SAFETY_REASON, LEGAL_DOCUMENTS, COMPLAINT_SLA_HOURS, CAPTAIN_DOCUMENT_TYPES,
+  TRUST_NEW_COMPLETED, TRUST_LIMITED_PURCHASE_EGP, TRUST_INCIDENT_TYPES, TRUST_SEVERITIES,
   DEFAULT_FEE_TIERS,
   ORDER_STATUSES,
   cairoDateKey,
   money,
   validateOrderInput,
+  validatePin,
+  validateSavedAddress,
   feeForFare,
   haversineKm,
   captainScore,
   customerScore,
+  trustProfile,
+  trustIncidentClassification,
+  trustProbationPolicy,
 };

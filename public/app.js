@@ -9,6 +9,7 @@ const savedDraft = (() => {
 const emptyDraft = () => ({
   type: 'purchase', placeName: '', pickupAddress: '', pickupLat: '', pickupLng: '',
   dropoffAddress: savedLocation?.label || '', dropoffLat: savedLocation?.lat || '', dropoffLng: savedLocation?.lng || '',
+  pickupPinConfirmed: '', dropoffPinConfirmed: savedLocation?.pinConfirmed ? 'true' : '', pickupAccuracy: '', dropoffAccuracy: '', pickupSavedAddressId: '', dropoffSavedAddressId: '',
   details: '', quantity: '', notes: '', purchaseEstimate: '', proposedFare: '50', promisedMinutes: '',
   passengerCount: '1', vehiclePreference: 'standard', vehicleType: 'taxi', preferredCaptainGender: 'any', stops: '', passengerGender:'', passengerRelationship:'', passengerName:'', passengerPhone:'', savedPassengerId:'', savePassenger:'', recipientName:'', recipientPhone:'',
 });
@@ -18,11 +19,11 @@ const state = {
   user: null, points: null, notifications: [], unreadNotifications: 0, config: null,
   view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
   authMode: 'login', registerRole: 'customer', registerGender: '', googleReferralCode: '',
-  myOrders: [], openOrders: [], savedPassengers: [], rankings: [], admin: null, places: [],
+  myOrders: [], openOrders: [], savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: [], admin: null, places: [], placesAttribution: '', geoStatus: {}, addressPin: null,
   createStep: 1, draft: { ...emptyDraft(), ...(savedDraft || {}), ...({ purchase: { type: 'purchase' }, ride: { type: 'ride', purchaseEstimate: '0' } }[new URLSearchParams(location.search).get('service')] || {}) },
   pendingCreate: false, locationEdit: false, location: savedLocation,
   ordersFilter: 'active', online: navigator.onLine !== false,
-  installPrompt: null, installDismissed: localStorage.getItem('ingobia_install_dismissed') === '1',
+  installPrompt: null, installHelpOpen: false, installDismissed: localStorage.getItem('ingobia_install_dismissed') === '1',
 };
 const app = document.getElementById('app');
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -72,7 +73,7 @@ function applyTheme(theme, persist = false) {
   document.documentElement.dataset.theme = next;
   document.documentElement.style.colorScheme = next;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = next === 'dark' ? '#101816' : '#f4f7f6';
+  if (meta) meta.content = next === 'dark' ? '#121a18' : '#f7f3ea';
   const scheme = document.querySelector('meta[name="color-scheme"]');
   if (scheme) scheme.content = next;
   if (persist) localStorage.setItem('ingobia_theme', next);
@@ -87,9 +88,49 @@ const systemThemeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
 systemThemeQuery?.addEventListener?.('change', (event) => {
   if (!localStorage.getItem('ingobia_theme')) { applyTheme(event.matches ? 'dark' : 'light'); render(false); }
 });
+const TECHNICAL_ERROR_PATTERN = /(auth\/|firebase|internal-error|typeerror|referenceerror|syntaxerror|failed to fetch|networkerror|load failed|undefined|null|stack|sql|sqlite|d1_|http\s*\d{3}|\b[45]\d\d\b|requestid|token|exception|not-object|unexpected token)/i;
+function safeUserMessage(message, fallback = 'حصلت مشكلة. جرّب تاني.') {
+  const text = String(message || '').trim();
+  if (!text || TECHNICAL_ERROR_PATTERN.test(text) || !/[\u0600-\u06FF]/.test(text)) return fallback;
+  return text.slice(0, 220);
+}
+// Never expose Firebase/Google technical text to users; map every known code to short Arabic.
+function friendlyErrorMessage(error, fallback = 'حصلت مشكلة. جرّب تاني.') {
+  const code = String(error?.code || '');
+  const byCode = {
+    'auth/internal-error': 'تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني بعد لحظات، أو ادخل بالبريد وكلمة المرور.',
+    'auth/popup-closed-by-user': 'أغلقت نافذة Google قبل إكمال الدخول.',
+    'auth/cancelled-popup-request': 'أغلقت نافذة Google قبل إكمال الدخول.',
+    'auth/popup-blocked': 'المتصفح منع نافذة Google. اسمح بالنوافذ المنبثقة أو ادخل بالبريد وكلمة المرور.',
+    'auth/unauthorized-domain': 'تسجيل Google غير متاح على هذا النطاق حاليًا. ادخل بالبريد وكلمة المرور.',
+    'auth/operation-not-allowed': 'تسجيل Google غير متاح حاليًا. ادخل بالبريد وكلمة المرور.',
+    'auth/network-request-failed': 'تعذر الاتصال. تحقق من الإنترنت وحاول مرة أخرى.',
+    'auth/too-many-requests': 'محاولات كثيرة. استنى شوية وجرّب تاني.',
+    'auth/user-disabled': 'الحساب ده موقوف. تواصل مع الإدارة.',
+    'auth/operation-not-supported-in-this-environment': 'المتصفح ده مش بيدعم نافذة Google. جرّب متصفح تاني أو ادخل بالبريد وكلمة المرور.',
+    'auth/account-exists-with-different-credential': 'البريد ده له حساب بطريقة دخول تانية. سجّل دخولك الأول، وبعدين اربط Google من حسابك.',
+    'auth/credential-already-in-use': 'حساب Google ده مرتبط بحساب تاني.',
+    'auth/invalid-credential': 'بيانات الدخول مش صحيحة. جرّب تاني.',
+    'auth/invalid-api-key': 'تسجيل Google غير متاح حاليًا. ادخل بالبريد وكلمة المرور.',
+    'auth/app-deleted': 'تسجيل Google غير متاح حاليًا. ادخل بالبريد وكلمة المرور.',
+    'auth/web-storage-unsupported': 'المتصفح مانع حفظ جلسة الدخول. فعّل ملفات تعريف الارتباط أو ادخل بالبريد وكلمة المرور.',
+    'auth/timeout': 'الدخول أخد وقت طويل. جرّب تاني.',
+    'auth/missing-initial-state': 'جلسة الدخول انتهت قبل ما تكمل. جرّب تاني من نفس المتصفح.',
+    'google/not-configured': 'تسجيل Google غير متاح حاليًا. ادخل بالبريد وكلمة المرور.',
+    account_exists: 'البريد ده له حساب بكلمة مرور. سجّل دخولك الأول، وبعدين اربط Google من حسابك.',
+    offline: 'مفيش إنترنت دلوقتي. طلبك محفوظ، جرّب لما النت يرجع.',
+    rate_limited: 'محاولات كثيرة. استنى شوية وجرّب تاني.',
+  };
+  if (byCode[code]) return byCode[code];
+  if (code.startsWith('auth/')) return 'تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني، أو ادخل بالبريد وكلمة المرور.';
+  if (error?.name === 'TypeError' || /failed to fetch|networkerror|load failed/i.test(String(error?.message || ''))) {
+    return 'تعذر الاتصال. تحقق من الإنترنت وحاول مرة أخرى.';
+  }
+  return safeUserMessage(error?.message, fallback);
+}
 function toast(message) {
   const el = document.getElementById('toast');
-  el.textContent = message; el.classList.add('show');
+  el.textContent = safeUserMessage(message, 'حصلت مشكلة. جرّب تاني.'); el.classList.add('show');
   clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('show'), 4200);
 }
 async function api(path, options = {}) {
@@ -105,8 +146,8 @@ async function api(path, options = {}) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(data.error || 'حصلت مشكلة. جرّب تاني');
-    error.code = data.code; error.requestId = data.requestId; error.retryAfter = response.headers.get('Retry-After');
+    const error = new Error(safeUserMessage(data.error, response.status >= 500 ? 'الخدمة مش متاحة دلوقتي. جرّب تاني بعد لحظات.' : 'حصلت مشكلة. جرّب تاني.'));
+    error.code = data.code; error.status = response.status; error.requestId = data.requestId; error.retryAfter = response.headers.get('Retry-After');
     throw error;
   }
   return data;
@@ -129,7 +170,9 @@ window.addEventListener('popstate', () => {
 });
 function saveDraft() { localStorage.setItem('ingobia_order_draft', JSON.stringify(state.draft)); }
 function startCreate(patch = {}, step = 1) {
-  state.draft = { ...state.draft, ...patch }; saveDraft(); state.createStep = step; setView('create');
+  state.draft = { ...state.draft, ...patch };
+  if (step === 1 && state.draft.type !== 'ride' && String(state.draft.purchaseEstimate) === '0') state.draft.purchaseEstimate = '';
+  saveDraft(); state.createStep = step; setView('create');
 }
 const isActive = (order) => activeStatuses.includes(order.status);
 const pendingOffers = (order) => (order.offers || []).filter((offer) => offer.status === 'pending');
@@ -149,15 +192,7 @@ function netForFare(fare) {
 
 const verificationLabel = (status) => ({ verified: 'موثّق', pending: 'قيد المراجعة', changes_requested: 'مطلوب تعديل', rejected: 'غير معتمد', not_required: 'غير مطلوب' }[status] || 'قيد المراجعة');
 function googleErrorMessage(error) {
-  const messages = {
-    'auth/popup-closed-by-user': 'أغلقت نافذة Google قبل إكمال الدخول.',
-    'auth/cancelled-popup-request': 'أغلقت نافذة Google قبل إكمال الدخول.',
-    'auth/unauthorized-domain': 'تسجيل Google غير متاح على هذا النطاق حاليًا.',
-    'auth/operation-not-allowed': 'تسجيل Google غير متاح حاليًا.',
-    'auth/network-request-failed': 'تعذر الاتصال. تحقق من الإنترنت وحاول مرة أخرى.',
-    'google/not-configured': 'تسجيل Google غير متاح حاليًا.',
-  };
-  return messages[error?.code] || error?.message || 'تعذر تسجيل الدخول باستخدام Google.';
+  return friendlyErrorMessage(error, 'تعذر تسجيل الدخول باستخدام Google. ادخل بالبريد وكلمة المرور.');
 }
 async function finishGoogleSignIn(idToken, options = {}) {
   const role = options.role || state.registerRole || 'customer';
@@ -205,7 +240,7 @@ window.addEventListener('beforeinstallprompt', (event) => {
   state.installPrompt = event;
   if (!state.installDismissed) render(false);
 });
-window.addEventListener('appinstalled', () => { state.installPrompt = null; render(false); toast('اتثبتت انجوبيا على جهازك'); });
+window.addEventListener('appinstalled', () => { state.installPrompt = null; state.installHelpOpen = false; render(false); toast('اتثبتت انجوبيا على جهازك'); });
 async function boot() {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('/sw.js').then((registration) => {
@@ -222,7 +257,7 @@ async function boot() {
     if (state.token) await loadMe();
     await loadRankings();
     if (state.user) await loadOrders();
-  } catch (error) { toast(error.message); }
+  } catch (error) { toast(friendlyErrorMessage(error)); }
   render();
   consumeGoogleRedirect();
   setInterval(async () => {
@@ -245,7 +280,16 @@ async function loadOrders() {
     const open = await api('/api/orders/open');
     state.openOrders = open.orders || []; state.points = open.points;
   } else state.openOrders = [];
-  if (state.user?.role === 'customer') state.savedPassengers = (await api('/api/me/passengers').catch(() => ({passengers:[]}))).passengers || [];
+  if (state.user?.role === 'customer') {
+    const [passengers, addresses, recent] = await Promise.all([
+      api('/api/me/passengers').catch(() => ({ passengers: [] })),
+      api('/api/me/addresses').catch(() => ({ addresses: [] })),
+      api('/api/me/recent-places?limit=8').catch(() => ({ places: [] })),
+    ]);
+    state.savedPassengers = passengers.passengers || [];
+    state.savedAddresses = addresses.addresses || [];
+    state.recentPlaces = recent.places || [];
+  } else { state.savedAddresses = []; state.recentPlaces = []; }
   if (state.user?.role === 'admin') state.admin = await api('/api/admin/dashboard');
 }
 async function loadRankings() {
@@ -270,6 +314,37 @@ function navItems() {
     ['create', 'اطلب', 'plus'], ['profile', 'حسابي', 'user'],
   ];
 }
+function isStandaloneApp() {
+  return window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+function installInstructions() {
+  const ua = navigator.userAgent || '';
+  const isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua);
+  const isSamsung = /SamsungBrowser/i.test(ua);
+  const isFirefox = /Firefox|FxiOS/i.test(ua);
+  const isEdge = /Edg/i.test(ua);
+  const isBrave = /Brave/i.test(ua);
+  if (isIos && !isSafari) return ['افتح انجوبيا في Safari.', 'اضغط زر المشاركة.', 'اختر «إضافة إلى الشاشة الرئيسية»، ثم «إضافة».'];
+  if (isIos) return ['اضغط زر المشاركة في Safari.', 'اختر «إضافة إلى الشاشة الرئيسية».', 'اضغط «إضافة».'];
+  if (isAndroid && isSamsung) return ['افتح قائمة المتصفح ⋮.', 'اختر «إضافة الصفحة إلى» ثم «الشاشة الرئيسية».', 'أكّد الإضافة.'];
+  if (isAndroid && isFirefox) return ['افتح قائمة المتصفح ⋮.', 'اختر «تثبيت» أو «إضافة إلى الشاشة الرئيسية» لو ظهرت.', 'أكّد الإضافة.'];
+  if (isAndroid) return ['افتح قائمة المتصفح ⋮.', 'اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».', 'أكّد التثبيت.'];
+  if (isSafari) return ['افتح قائمة «ملف» في Safari.', 'اختر «إضافة إلى Dock».', 'أكّد الإضافة.'];
+  if (isFirefox) return ['Firefox على الكمبيوتر لا يوفر تثبيت انجوبيا كتطبيق.', 'افتح الرابط في Chrome أو Edge، ثم اختر «تثبيت انجوبيا» من قائمة المتصفح.'];
+  if (isEdge || isBrave || /Chrome|Chromium/i.test(ua)) return ['افتح قائمة المتصفح ⋮ أو أيقونة التثبيت في شريط العنوان.', 'اختر «تثبيت انجوبيا».', 'أكّد التثبيت.'];
+  return ['افتح قائمة المتصفح.', 'اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية» لو ظهرت.', 'أكّد الإضافة.'];
+}
+function installCard() {
+  if (isStandaloneApp()) return '';
+  return `<section class="form-card install-card"><h2>تثبيت انجوبيا</h2>
+    <p class="one-line">افتحها من شاشة جهازك زي أي تطبيق.</p>
+    ${state.installPrompt ? '<button class="btn wide" data-action="install-app">تثبيت الآن</button>'
+      : `<button class="btn light wide" data-action="toggle-install-help" aria-expanded="${state.installHelpOpen}">طريقة التثبيت على جهازي</button>
+        ${state.installHelpOpen ? `<ol class="install-steps">${installInstructions().map((step) => `<li>${esc(step)}</li>`).join('')}</ol>` : ''}`}
+  </section>`;
+}
 function shell(content) {
   const unread = state.unreadNotifications || 0;
   return `<div class="app-shell">
@@ -281,7 +356,7 @@ function shell(content) {
       </div>
     </header>
     ${!state.online ? '<div class="connection-banner" role="status">مفيش إنترنت دلوقتي — تقدر تراجع طلبك، والإرسال هيشتغل لما النت يرجع.</div>' : ''}
-    ${state.installPrompt && !state.installDismissed ? `<div class="install-banner"><span><b>ثبّت انجوبيا</b><small>افتحها بسرعة من شاشة موبايلك</small></span><button class="btn small-btn" data-action="install-app">تثبيت</button><button class="ghost small-btn" data-action="dismiss-install" aria-label="إخفاء اقتراح التثبيت">لاحقًا</button></div>` : ''}
+    ${state.view === 'home' && state.installPrompt && !state.installDismissed ? `<div class="install-banner" role="status"><span><b>ثبّت انجوبيا</b><small>افتحها بسرعة من شاشة موبايلك</small></span><button class="btn small-btn" data-action="install-app">تثبيت</button><button class="ghost small-btn" data-action="dismiss-install" aria-label="إخفاء اقتراح التثبيت">لاحقًا</button></div>` : ''}
     <main class="wrap" id="main-content" tabindex="-1">${content}
       <footer class="site-footer"><nav aria-label="روابط مهمة">
         <a href="/privacy" data-view="privacy">سياسة الخصوصية</a>
@@ -297,6 +372,44 @@ function shell(content) {
 function sectionHead(title, action = '') {
   return `<div class="section-head"><h2>${title}</h2>${action}</div>`;
 }
+const hasPin = (d, prefix) => d[`${prefix}Lat`] !== '' && d[`${prefix}Lat`] !== null && d[`${prefix}Lat`] !== undefined
+  && d[`${prefix}Lng`] !== '' && d[`${prefix}Lng`] !== null && d[`${prefix}Lng`] !== undefined;
+const pinIsConfirmed = (d, prefix) => [true, 1, '1', 'true'].includes(d[`${prefix}PinConfirmed`]);
+function straightLineKm(aLat, aLng, bLat, bLng) {
+  const nums = [aLat, aLng, bLat, bLng].map(Number);
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  const rad = (deg) => (deg * Math.PI) / 180;
+  const dLat = rad(nums[2] - nums[0]); const dLng = rad(nums[3] - nums[1]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(nums[0])) * Math.cos(rad(nums[2])) * Math.sin(dLng / 2) ** 2;
+  return Math.round(6371 * 2 * Math.asin(Math.sqrt(h)) * 100) / 100;
+}
+function pinConfirmation(prefix, label) {
+  const d = state.draft;
+  const status = state.geoStatus[prefix];
+  return `${status ? `<p class="geo-status ${status.kind || ''}" role="status">${esc(status.message)}</p>` : ''}
+    ${hasPin(d, prefix) ? `<label class="pin-confirm check-row">
+      <input type="checkbox" id="${prefix}-pin-confirmed" name="${prefix}PinConfirmed" value="true" ${pinIsConfirmed(d, prefix) ? 'checked' : ''}>
+      <span><b>أكّد دبوس ${label}</b><small>${Number(d[`${prefix}Lat`]).toFixed(5)}, ${Number(d[`${prefix}Lng`]).toFixed(5)}${d[`${prefix}Accuracy`] ? ` · دقة الموقع حوالي ${Math.round(Number(d[`${prefix}Accuracy`]))} متر` : ''}. راجع العنوان المكتوب قبل التأكيد.</small></span>
+    </label>` : `<input type="hidden" name="${prefix}PinConfirmed" value="">`}`;
+}
+function savedAddressChoice(prefix, label) {
+  if (!state.user || state.user.role !== 'customer' || !state.savedAddresses.length) return '';
+  const current = state.draft[`${prefix}SavedAddressId`] || '';
+  return `<label for="${prefix}-saved-address">${label} من عناوينك المحفوظة</label>
+    <select id="${prefix}-saved-address" name="${prefix}SavedAddressId" data-saved-address-prefix="${prefix}">
+      <option value="">اختيار سريع…</option>
+      ${state.savedAddresses.map((address) => `<option value="${esc(address.id)}" ${String(current) === String(address.id) ? 'selected' : ''}>${esc(address.label)}${address.isDefault ? ' · الأساسي' : ''} — ${esc(address.address)}</option>`).join('')}
+    </select>`;
+}
+function recentPlaceChoices(kind, prefix) {
+  const places = state.recentPlaces.filter((place) => place.kind === kind).slice(0, 4);
+  if (!places.length) return '';
+  return `<div class="recent-places" aria-label="أماكن حديثة من طلباتك">
+    <small>من طلباتك اللي فاتت</small>
+    <div>${places.map((place) => `<button type="button" data-recent-place="${esc(place.orderId)}" data-recent-kind="${kind}" data-recent-prefix="${prefix}">${icon('pin')}<span>${esc(place.name)}</span></button>`).join('')}</div>
+  </div>`;
+}
+function addressKindLabel(kind) { return { home: 'البيت', work: 'الشغل', other: 'عنوان آخر' }[kind] || 'عنوان آخر'; }
 function locationStrip() {
   const label = state.location?.label || state.draft.dropoffAddress || 'حدد مكان التوصيل';
   return `<section class="location-wrap">
@@ -308,6 +421,8 @@ function locationStrip() {
       <div class="inline-form"><input id="manual-location" name="label" value="${esc(state.location?.label || '')}" placeholder="الشارع والمنطقة" autocomplete="street-address">
       <button class="btn small-btn">حفظ</button></div>
       <button type="button" class="ghost wide" data-action="geo-home">${icon('pin')} استخدم موقعي</button>
+      ${state.geoStatus.home ? `<p class="geo-status ${state.geoStatus.home.kind || ''}" role="status">${esc(state.geoStatus.home.message)}</p>` : ''}
+      ${state.savedAddresses.length ? `<div class="saved-address-list">${state.savedAddresses.map((address) => `<button type="button" data-action="use-saved-address" data-id="${esc(address.id)}">${icon('pin')}<span><b>${esc(address.label)}${address.isDefault ? ' · الأساسي' : ''}</b><small>${esc(address.address)}</small></span></button>`).join('')}</div>` : ''}
     </form>` : ''}
   </section>`;
 }
@@ -338,11 +453,7 @@ function homeCustomer() {
   const active = ownActiveOrders();
   const withOffers = active.filter((order) => pendingOffers(order).length);
   const completed = state.myOrders.filter((order) => order.status === 'completed').slice(0, 4);
-  const recentPlaces = [];
-  for (const order of state.myOrders) {
-    if (order.type !== 'ride' && order.placeName && !recentPlaces.some((p) => p.placeName === order.placeName && p.pickupAddress === order.pickupAddress)) recentPlaces.push(order);
-    if (recentPlaces.length === 4) break;
-  }
+  const recentPlaces = state.recentPlaces.filter((place) => place.kind === 'pickup' && place.orderType !== 'ride').slice(0, 4);
   const shortcuts = [
     ['pill', 'صيدلية', { type: 'purchase', placeName: 'صيدلية', details: '' }],
     ['cart', 'سوبر ماركت', { type: 'purchase', placeName: 'سوبر ماركت', details: '' }],
@@ -358,7 +469,7 @@ function homeCustomer() {
       <button class="btn small-btn">اطلب</button>
     </form>
     <section class="hero-actions three" aria-label="خدمات انجوبيا">
-      <button class="hero-action" data-action="start-ride">${icon('car')}<b>وصلني</b><small>تاكسي وعربية وميكروباص وموتسيكل</small></button>
+      <button class="hero-action hero-ride" data-action="start-ride">${icon('car')}<b>وصلني</b><small>تاكسي وعربية وميكروباص وموتسيكل</small></button>
       <button class="hero-action" data-action="start-purchase">${icon('bag')}<b>اشتريلي</b><small>كابتن يشتري لك</small></button>
       <button class="hero-action" data-action="start-delivery">${icon('box')}<b>وصّل حاجة</b><small>استلام وتوصيل من مكان لمكان</small></button>
     </section>
@@ -369,8 +480,8 @@ function homeCustomer() {
       <article class="mini-card"><b>${esc(order.details)}</b><small>${esc(order.placeName)}</small>
       <span>${order.type === 'ride' ? egp(order.finalFare || order.proposedFare) : `${egp(order.purchaseEstimate)} + ${egp(order.finalFare || order.proposedFare)}`}</span>
       <button class="ghost" data-action="reorder" data-order="${order.id}">${icon('repeat')} اطلب تاني</button></article>`).join('')}</div></section>` : ''}
-    ${recentPlaces.length ? `<section>${sectionHead('أماكن طلبت منها')}<div class="place-list">${recentPlaces.map((order) => `
-      <button data-action="recent-place" data-order="${order.id}">${icon('pin')}<span><b>${esc(order.placeName)}</b><small>${esc(order.pickupAddress)}</small></span>${icon('chevron')}</button>`).join('')}</div></section>` : ''}
+    ${recentPlaces.length ? `<section>${sectionHead('أماكن طلبت منها')}<div class="place-list">${recentPlaces.map((place) => `
+      <button data-recent-place="${esc(place.orderId)}" data-recent-kind="pickup" data-recent-prefix="pickup">${icon('pin')}<span><b>${esc(place.name)}</b><small>${esc(place.address)}${place.useCount > 1 ? ` · طلبت منه ${place.useCount} مرات` : ''}</small></span>${icon('chevron')}</button>`).join('')}</div></section>` : ''}
     <section class="trust-row">
       <button data-view="rankings">${icon('star')}<span><b>أفضل الكباتن</b><small>حسب الأداء</small></span></button>
       <button data-view="${state.user ? 'captainGuide' : 'auth'}">${icon('shield')}<span><b>${state.user ? 'دليل الكباتن' : 'سجّل حسابك'}</b><small>${state.user ? 'طريقة العمل والرسوم' : 'عشان تنشر طلبك'}</small></span></button>
@@ -434,8 +545,8 @@ function roleChoice() {
 function genderChoice(name = '') {
   return `<span class="field-label">النوع</span>
     <div class="gender-choice" role="group" aria-label="النوع">
-      <button type="button" data-register-gender="female" class="${state.registerGender === 'female' ? 'active' : ''}" aria-pressed="${state.registerGender === 'female'}"><b>أنثى</b></button>
-      <button type="button" data-register-gender="male" class="${state.registerGender === 'male' ? 'active' : ''}" aria-pressed="${state.registerGender === 'male'}"><b>ذكر</b></button>
+      <button type="button" data-register-gender="female" class="${state.registerGender === 'female' ? 'active' : ''}" aria-pressed="${state.registerGender === 'female'}"><b>ست</b></button>
+      <button type="button" data-register-gender="male" class="${state.registerGender === 'male' ? 'active' : ''}" aria-pressed="${state.registerGender === 'male'}"><b>راجل</b></button>
     </div>${name ? `<input type="hidden" name="${name}" value="${esc(state.registerGender)}">` : ''}`;
 }
 function googleButton(label = 'المتابعة باستخدام Google') {
@@ -449,7 +560,7 @@ function authView() {
     : '<a href="/customer-terms" data-view="customerTerms">بنود العملاء</a>';
   return `<section class="auth-wrap">
     <div class="page-title"><h1>${state.pendingCreate ? 'خطوة أخيرة' : 'أهلًا بيك في انجوبيا'}</h1>
-      <p>${state.pendingCreate ? 'سجّل دخولك عشان تبعت طلبك.' : 'اختر حسابك وابدأ.'}</p></div>
+      <p>${state.pendingCreate ? 'سجّل دخولك عشان تبعت طلبك.' : 'ادخل بسرعة واطلب أو اشتغل ككابتن.'}</p></div>
     <div class="form-card google-card">
       ${roleChoice()}
       ${genderChoice()}
@@ -486,10 +597,10 @@ const passengerPresets = [['self','أنا'],['son','ابني'],['daughter','بن
 const passengerRelationshipLabel = (v) => Object.fromEntries(passengerPresets)[v] || '';
 const passengerGenderLabel = (v) => v === 'male' ? 'راكب' : v === 'female' ? 'راكبة' : '';
 function reviewSummary(d) {
-  const typeLabel = { purchase: 'شراء', pickup_delivery: 'استلام وتوصيل', ride: 'وصلني' }[d.type] || 'شراء';
+  const typeLabel = { ride: 'وصلني', purchase: 'اشتريلي', pickup_delivery: 'وصّل حاجة' }[d.type] || 'اشتريلي';
   const rows = [['الخدمة', typeLabel]];
   if (d.type === 'ride') {
-    rows.push(['من', d.pickupAddress || '—'], ['إلى', d.dropoffAddress || '—'], ['المركبة', ({ taxi: 'تاكسي', private_car: 'عربية ملاكي', microbus: 'ميكروباص', motorcycle: 'موتسيكل' })[d.vehicleType || 'taxi']], ['عدد الركاب', d.passengerCount || '1']);
+    rows.push(['من', d.pickupAddress || '—'], ['إلى', d.dropoffAddress || '—'], ['نوع المركبة', ({ taxi: 'تاكسي', private_car: 'عربية ملاكي', microbus: 'ميكروباص', motorcycle: 'موتسيكل' })[d.vehicleType || 'taxi']], ['مستوى المركبة', ({ standard: 'عادية', comfort: 'مريحة', family: 'عائلية' })[d.vehiclePreference] || 'عادية'], ['عدد الركاب', d.passengerCount || '1']);
     if (d.passengerGender || d.passengerName || d.passengerRelationship) rows.push(['الراكب', [passengerRelationshipLabel(d.passengerRelationship), d.passengerName, passengerGenderLabel(d.passengerGender), d.passengerPhone].filter(Boolean).join(' · ')]);
     if (d.stops) rows.push(['محطة في الطريق', d.stops]);
     if (d.notes) rows.push(['ملاحظات', d.notes]);
@@ -502,15 +613,18 @@ function reviewSummary(d) {
     rows.push(['عنوان التوصيل', d.dropoffAddress || '—']);
     if (d.recipientName || d.recipientPhone) rows.push(['المستلم', [d.recipientName, d.recipientPhone].filter(Boolean).join(' · ')]);
   }
-  rows.push(['الكابتن المفضل', ({ any: 'أي كابتن', male: 'راجل', female: 'ست' })[d.type==='ride' && d.vehicleType==='motorcycle' && d.passengerGender ? d.passengerGender : (d.preferredCaptainGender || 'any')]]);
+  if (hasPin(d, 'pickup') || hasPin(d, 'dropoff')) rows.push(['الدبابيس', `${hasPin(d, 'pickup') ? (pinIsConfirmed(d, 'pickup') ? 'الاستلام مؤكد' : 'الاستلام غير مؤكد') : 'الاستلام بالعنوان'} · ${hasPin(d, 'dropoff') ? (pinIsConfirmed(d, 'dropoff') ? 'التوصيل مؤكد' : 'التوصيل غير مؤكد') : 'التوصيل بالعنوان'}`]);
+  const reviewDistance = hasPin(d, 'pickup') && hasPin(d, 'dropoff') ? straightLineKm(d.pickupLat, d.pickupLng, d.dropoffLat, d.dropoffLng) : null;
+  if (reviewDistance !== null) rows.push(['المسافة', `${reviewDistance} كم مستقيمة تقريبية، ليست مسافة الطريق أو وقت الوصول`]);
+  rows.push(['نوع الكابتن المفضل', ({ any: 'أي كابتن', male: 'كابتن راجل', female: 'كابتن ست' })[d.type==='ride' && d.vehicleType==='motorcycle' && d.passengerGender ? d.passengerGender : (d.preferredCaptainGender || 'any')]]);
   return `<dl class="review-list">${rows.map(([key, value]) => `<div><dt>${key}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
 }
 function captainPreferenceChoice(d) {
   const motoSafety = d.type === 'ride' && (d.vehicleType || 'taxi') === 'motorcycle' && d.passengerGender;
   const current = motoSafety ? d.passengerGender : (d.preferredCaptainGender || 'any');
-  return `<span class="field-label">تحب الكابتن يكون؟</span>
+  return `<span class="field-label">نوع الكابتن المفضل</span>
     <div class="gender-choice three" role="group" aria-label="نوع الكابتن المفضل">
-      ${[['any','أي كابتن'],['male','راجل'],['female','ست']].map(([value,label]) => `<button type="button" data-captain-preference="${value}" class="${current === value ? 'active' : ''}" aria-pressed="${current === value}" ${motoSafety && value !== d.passengerGender ? 'disabled' : ''}><b>${label}</b></button>`).join('')}
+      ${[['any','أي كابتن'],['male','كابتن راجل'],['female','كابتن ست']].map(([value,label]) => `<button type="button" data-captain-preference="${value}" class="${current === value ? 'active' : ''}" aria-pressed="${current === value}" ${motoSafety && value !== d.passengerGender ? 'disabled' : ''}><b>${label}</b></button>`).join('')}
     </div>
     <input type="hidden" name="preferredCaptainGender" value="${esc(current)}">
     ${motoSafety ? '<p class="one-line safety-note">الموتسيكل لنفس النوع فقط: الراكب مع كابتن راجل، والراكبة مع كابتن ست.</p>' : ''}`;
@@ -522,7 +636,8 @@ function createOrderView() {
   const d = state.draft;
   const step = state.createStep;
   const isRide = d.type === 'ride';
-  const purchase = isRide ? 0 : Number(d.purchaseEstimate || 0);
+  const hasPurchaseEstimate = !isRide && String(d.purchaseEstimate ?? '').trim() !== '';
+  const purchase = isRide ? 0 : hasPurchaseEstimate ? Number(d.purchaseEstimate) : 0;
   const fare = Number(d.proposedFare || 0);
   const titles = isRide ? ['منين؟ لفين؟', 'الأجرة', 'تأكيد وصلني'] : ['عايز إيه؟', 'منين وفين؟', 'راجع المبلغ'];
   const fareField = `
@@ -541,21 +656,30 @@ function createOrderView() {
     <form id="order-form" novalidate>
       <section class="form-card step-panel ${step === 1 ? '' : 'hidden'}" data-step="1">
         <div class="type-choice three" role="group" aria-label="نوع الخدمة">
+          <button type="button" data-order-type="ride" class="${isRide ? 'active' : ''}" aria-pressed="${isRide}">${icon('car')}<b>وصلني</b></button>
           <button type="button" data-order-type="purchase" class="${d.type === 'purchase' ? 'active' : ''}" aria-pressed="${d.type === 'purchase'}">${icon('bag')}<b>اشتريلي</b></button>
           <button type="button" data-order-type="pickup_delivery" class="${d.type === 'pickup_delivery' ? 'active' : ''}" aria-pressed="${d.type === 'pickup_delivery'}">${icon('box')}<b>وصّل حاجة</b></button>
-          <button type="button" data-order-type="ride" class="${isRide ? 'active' : ''}" aria-pressed="${isRide}">${icon('car')}<b>وصلني</b></button>
         </div>
         <input type="hidden" name="type" value="${esc(d.type)}">
         ${isRide ? `
+        ${savedAddressChoice('pickup', 'مكان الركوب')}
         <label for="pickup-address">هتركب منين؟</label>
         <input id="pickup-address" name="pickupAddress" required value="${esc(d.pickupAddress)}" placeholder="مكان الركوب" autocomplete="street-address">
         <input type="hidden" name="pickupLat" id="pickup-lat" value="${esc(d.pickupLat)}">
         <input type="hidden" name="pickupLng" id="pickup-lng" value="${esc(d.pickupLng)}">
+        <input type="hidden" name="pickupAccuracy" value="${esc(d.pickupAccuracy || '')}">
+        ${recentPlaceChoices('pickup', 'pickup')}
         <button type="button" class="ghost wide" data-action="geo-pickup">${icon('pin')} موقعي الحالي</button>
+        ${pinConfirmation('pickup', 'الركوب')}
+        ${savedAddressChoice('dropoff', 'الوجهة')}
         <label for="dropoff-address">رايح فين؟</label>
         <input id="dropoff-address" name="dropoffAddress" required value="${esc(d.dropoffAddress)}" placeholder="الوجهة" autocomplete="street-address">
         <input type="hidden" name="dropoffLat" id="dropoff-lat" value="${esc(d.dropoffLat)}">
         <input type="hidden" name="dropoffLng" id="dropoff-lng" value="${esc(d.dropoffLng)}">
+        <input type="hidden" name="dropoffAccuracy" value="${esc(d.dropoffAccuracy || '')}">
+        ${recentPlaceChoices('dropoff', 'dropoff')}
+        <button type="button" class="ghost wide" data-action="geo-dropoff">${icon('pin')} موقعي للوجهة</button>
+        ${pinConfirmation('dropoff', 'الوجهة')}
         <span class="field-label">هتركب إيه؟</span>
         <div class="vehicle-choice" role="group" aria-label="نوع المركبة">
           ${[['taxi','تاكسي','حتى 4 ركاب'],['private_car','عربية ملاكي','حتى 4 ركاب'],['microbus','ميكروباص','حتى 14 راكبًا'],['motorcycle','موتسيكل','راكب واحد']].map(([value,label,sub]) => `<button type="button" data-vehicle-type="${value}" class="${(d.vehicleType || 'taxi') === value ? 'active' : ''}" aria-pressed="${(d.vehicleType || 'taxi') === value}"><b>${label}</b><small>${sub}</small></button>`).join('')}
@@ -565,9 +689,10 @@ function createOrderView() {
         <span class="field-label">مين اللي هيركب؟</span>
         ${state.savedPassengers.length ? `<label for="saved-passenger">راكب محفوظ</label><select id="saved-passenger" name="savedPassengerId"><option value="">اختيار سريع…</option>${state.savedPassengers.map((passenger) => `<option value="${esc(passenger.id)}" ${String(d.savedPassengerId)===String(passenger.id)?'selected':''}>${esc(passenger.name)} · ${esc(passengerRelationshipLabel(passenger.relationship)||'راكب')} · ${esc(passengerGenderLabel(passenger.gender))}</option>`).join('')}</select>` : ''}
         <div class="gender-choice passenger-presets" role="group" aria-label="مين اللي هيركب؟">${passengerPresets.map(([value,label]) => `<button type="button" data-passenger-preset="${value}" class="${d.passengerRelationship===value?'active':''}" aria-pressed="${d.passengerRelationship===value}"><b>${label}</b></button>`).join('')}</div>
-        <div class="gender-choice" role="group" aria-label="نوع الراكب">${[['male','راجل'],['female','ست']].map(([value,label]) => `<button type="button" data-passenger-gender="${value}" class="${d.passengerGender===value?'active':''}" aria-pressed="${d.passengerGender===value}"><b>${label}</b></button>`).join('')}</div>
+        <span class="field-label">نوع الراكب</span>
+        <div class="gender-choice" role="group" aria-label="نوع الراكب">${[['male','راكب راجل'],['female','راكبة ست']].map(([value,label]) => `<button type="button" data-passenger-gender="${value}" class="${d.passengerGender===value?'active':''}" aria-pressed="${d.passengerGender===value}"><b>${label}</b></button>`).join('')}</div>
         <input type="hidden" name="passengerGender" value="${esc(d.passengerGender)}"><input type="hidden" name="passengerRelationship" value="${esc(d.passengerRelationship)}">
-        <details class="more-details ride-optional"><summary>بيانات الراكب الاختيارية</summary><div class="two-cols"><div><label for="passenger-name">اسم الراكب <small>(اختياري)</small></label><input id="passenger-name" name="passengerName" value="${esc(d.passengerName)}" maxlength="80"></div>
+        <details class="more-details ride-optional" ${d.passengerRelationship === 'other' ? 'open' : ''}><summary>${d.passengerRelationship === 'other' ? 'بيانات الشخص الآخر' : 'بيانات الراكب الاختيارية'}</summary><div class="two-cols"><div><label for="passenger-name">${d.passengerRelationship === 'other' ? 'اسم الشخص اللي هيركب' : 'اسم الراكب <small>(اختياري)</small>'}</label><input id="passenger-name" name="passengerName" value="${esc(d.passengerName)}" maxlength="80"></div>
         <div><label for="passenger-phone">رقم الراكب <small>(اختياري)</small></label><input id="passenger-phone" name="passengerPhone" value="${esc(d.passengerPhone)}" inputmode="tel" maxlength="20"></div></div>
         ${state.user ? `<label class="check-row"><input type="checkbox" name="savePassenger" value="1" ${d.savePassenger?'checked':''}> احفظ الراكب لطلبات جاية</label>` : ''}</details>
         <div class="two-cols">
@@ -595,31 +720,38 @@ function createOrderView() {
       <section class="form-card step-panel ${step === 2 ? '' : 'hidden'}" data-step="2">
         ${isRide ? `
         <div class="review-line"><span>${esc(d.pickupAddress || 'مكان الركوب')}</span><b>← ${esc(d.dropoffAddress || 'الوجهة')}</b></div>
-        <p class="one-line">${esc(d.passengerCount || 1)} راكب${d.stops ? ` · توقف: ${esc(d.stops)}` : ''}</p>
+        <p class="one-line">${esc(d.passengerCount || 1)} راكب${d.stops ? ` · توقف: ${esc(d.stops)}` : ''}${hasPin(d, 'pickup') && hasPin(d, 'dropoff') ? ` · ${straightLineKm(d.pickupLat, d.pickupLng, d.dropoffLat, d.dropoffLng)} كم مستقيمة تقريبية، ليست وقت وصول` : ''}</p>
         ${fareField}`
         : `
         <label for="place-name">${d.type === 'purchase' ? 'هيشتري منين؟' : 'هيستلم منين؟'}</label>
         <input id="place-name" name="placeName" required value="${esc(d.placeName)}" placeholder="اسم المحل أو الشخص">
         ${state.user ? `<label for="place-query">دوّر على المكان</label>
         <div class="inline-form"><input id="place-query" placeholder="الاسم والمنطقة"><button type="button" class="btn light" data-action="search-places">دوّر</button></div>
-        <div id="place-results">${state.places.map((place, i) => `<button type="button" class="place-result" data-place-index="${i}">${icon('pin')}<span>${esc(place.name)}</span></button>`).join('')}</div>` : ''}
+        <div id="place-results">${state.places.map((place, i) => `<button type="button" class="place-result" data-place-index="${i}">${icon('pin')}<span><b>${esc(place.shortName || place.name)}</b><small>${esc(place.name)}${place.distanceKm !== null && place.distanceKm !== undefined ? ` · ${place.distanceKm} كم مستقيمة تقريبية` : ''}</small></span></button>`).join('')}${state.placesAttribution ? `<p class="one-line attribution">${esc(state.placesAttribution)}</p>` : ''}</div>` : ''}
+        ${savedAddressChoice('pickup', 'مكان الاستلام')}
         <label for="pickup-address">عنوان الاستلام</label>
-        <input id="pickup-address" name="pickupAddress" required value="${esc(d.pickupAddress)}" placeholder="الشارع والمنطقة">
+        <input id="pickup-address" name="pickupAddress" required value="${esc(d.pickupAddress)}" placeholder="الشارع والمنطقة" autocomplete="street-address">
         <input type="hidden" name="pickupLat" id="pickup-lat" value="${esc(d.pickupLat)}">
         <input type="hidden" name="pickupLng" id="pickup-lng" value="${esc(d.pickupLng)}">
+        <input type="hidden" name="pickupAccuracy" value="${esc(d.pickupAccuracy || '')}">
+        ${recentPlaceChoices('pickup', 'pickup')}
         <button type="button" class="ghost wide" data-action="geo-pickup">${icon('pin')} موقعي للاستلام</button>
+        ${pinConfirmation('pickup', 'الاستلام')}
+        ${savedAddressChoice('dropoff', 'مكان التوصيل')}
         <label for="dropoff-address">هيوصّل لفين؟</label>
-        <input id="dropoff-address" name="dropoffAddress" required value="${esc(d.dropoffAddress)}" placeholder="عنوان التوصيل">
+        <input id="dropoff-address" name="dropoffAddress" required value="${esc(d.dropoffAddress)}" placeholder="عنوان التوصيل" autocomplete="street-address">
         <input type="hidden" name="dropoffLat" id="dropoff-lat" value="${esc(d.dropoffLat)}">
         <input type="hidden" name="dropoffLng" id="dropoff-lng" value="${esc(d.dropoffLng)}">
+        <input type="hidden" name="dropoffAccuracy" value="${esc(d.dropoffAccuracy || '')}">
+        ${recentPlaceChoices('dropoff', 'dropoff')}
         <button type="button" class="ghost wide" data-action="geo-dropoff">${icon('pin')} موقعي للتوصيل</button>
+        ${pinConfirmation('dropoff', 'التوصيل')}
         <div class="two-cols"><div><label for="recipient-name">اسم المستلم <small>(اختياري)</small></label><input id="recipient-name" name="recipientName" value="${esc(d.recipientName)}" maxlength="80"></div>
         <div><label for="recipient-phone">رقم المستلم <small>(اختياري)</small></label><input id="recipient-phone" name="recipientPhone" value="${esc(d.recipientPhone)}" inputmode="tel" maxlength="20"></div></div>`}
       </section>
       <section class="form-card step-panel ${step === 3 ? '' : 'hidden'}" data-step="3">
         ${isRide ? `
         ${reviewSummary(d)}
-        <p class="one-line">${({ taxi: 'تاكسي', private_car: 'عربية ملاكي', microbus: 'ميكروباص', motorcycle: 'موتسيكل' })[d.vehicleType || 'taxi']} · ${{ standard: 'عادية', comfort: 'مريحة', family: 'عائلية' }[d.vehiclePreference] || 'عادية'}</p>
         <div class="total-box"><span>أجرة وصلني المقترحة</span><b id="order-total">${egp(fare)}</b></div>
         <div class="assure">${icon('shield')}<span>الأجرة التي تحددها هي التي تدفعها. لا رسوم إضافية على العميل.</span></div>
         <p class="one-line">راجع رقم لوحة السيارة واسم الكابتن قبل الركوب.</p>
@@ -628,10 +760,11 @@ function createOrderView() {
         : `
         ${reviewSummary(d)}
         <label for="purchase-estimate">${d.type === 'purchase' ? 'قيمة المشتريات المتوقعة' : 'قيمة الشحنة المتوقعة'} <small>(ج.م)</small></label>
-        <input id="purchase-estimate" name="purchaseEstimate" type="number" min="0" step="0.01" required value="${esc(d.purchaseEstimate)}" inputmode="decimal">
+        <input id="purchase-estimate" name="purchaseEstimate" type="number" min="0" step="0.01" required value="${esc(d.purchaseEstimate)}" placeholder="مثال: 200" inputmode="decimal" aria-describedby="purchase-estimate-hint">
+        <p class="one-line" id="purchase-estimate-hint">اكتب القيمة المتوقعة؛ لو مفيش قيمة للحاجة اكتب 0 بنفسك.</p>
         ${fareField}
-        <div class="total-box"><span>الإجمالي التقديري</span><b id="order-total">${egp(purchase + fare)}</b></div>
-        <p class="one-line" id="total-note">${purchase > 0 ? 'المشتريات + أجرة الكابتن.' : 'أجرة الكابتن فقط حتى تُدخل قيمة المشتريات.'}</p>
+        <div class="total-box"><span>الإجمالي التقديري</span><b id="order-total">${hasPurchaseEstimate ? egp(purchase + fare) : 'لسه ناقص قيمة الحاجة'}</b></div>
+        <p class="one-line" id="total-note">${hasPurchaseEstimate ? 'قيمة الحاجة + أجرة الكابتن.' : 'الإجمالي هيظهر بعد ما تكتب قيمة الحاجة.'}</p>
         <div class="assure">${icon('shield')}<span>الأجرة التي تحددها هي التي تدفعها. الرسوم على الكابتن فقط، وتُحسب بعد اكتمال الطلب.</span></div>
         ${captainPreferenceChoice(d)}
         ${phoneField}
@@ -652,6 +785,10 @@ function syncDraftFromForm() {
   const form = document.getElementById('order-form');
   if (!form) return;
   state.draft = { ...state.draft, ...formData(form) };
+  for (const prefix of ['pickup', 'dropoff']) {
+    const checkbox = form.querySelector(`#${prefix}-pin-confirmed`);
+    if (checkbox) state.draft[`${prefix}PinConfirmed`] = checkbox.checked ? 'true' : '';
+  }
   saveDraft();
 }
 function clearFieldError(field) {
@@ -676,6 +813,11 @@ function showFieldError(field, message) {
 }
 function validateStep(step) {
   syncDraftFromForm();
+  if (step === 3 && state.draft.type !== 'ride' && String(state.draft.purchaseEstimate ?? '').trim() === '') {
+    const field = document.getElementById('purchase-estimate');
+    if (field) showFieldError(field, state.draft.type === 'purchase' ? 'اكتب قيمة المشتريات المتوقعة، أو 0 لو مفيش قيمة.' : 'اكتب قيمة الشحنة المتوقعة، أو 0 لو مفيش قيمة.');
+    return false;
+  }
   const fields = [...document.querySelectorAll(`[data-step="${step}"] [required]`)];
   const invalid = fields.find((field) => !field.checkValidity());
   if (invalid) {
@@ -686,6 +828,16 @@ function validateStep(step) {
       : 'تحقق من هذا الحقل.';
     showFieldError(invalid, message);
     return false;
+  }
+  const pinStep = state.draft.type === 'ride' ? 1 : 2;
+  if (step === pinStep) {
+    for (const [prefix, label] of [['pickup', state.draft.type === 'ride' ? 'الركوب' : 'الاستلام'], ['dropoff', state.draft.type === 'ride' ? 'الوجهة' : 'التوصيل']]) {
+      if (hasPin(state.draft, prefix) && !pinIsConfirmed(state.draft, prefix)) {
+        toast(`أكّد دبوس ${label} أو عدّل العنوان يدويًا`);
+        document.getElementById(`${prefix}-pin-confirmed`)?.focus();
+        return false;
+      }
+    }
   }
   if (step === 1 && state.draft.type === 'ride' && state.draft.vehicleType === 'motorcycle' && !state.draft.passengerGender) {
     toast('مين اللي هيركب؟ اختر راجل أو ست');
@@ -711,6 +863,37 @@ function stageStepper(order) {
   return `<ol class="stepper" aria-label="مرحلة الطلب">${stages.map((label, i) => `
     <li class="${i < index ? 'done' : i === index ? 'current' : ''}"><span></span><small>${label}</small></li>`).join('')}</ol>`;
 }
+
+function trustSummary(person, title = 'الثقة') {
+  const trust = person?.trust;
+  if (!trust) return '';
+  const score = trust.score === null || trust.score === undefined ? 'جديد' : `${trust.score}/100`;
+  const badges = (trust.badges || []).slice(0, 4)
+    .map((b) => `<span class="trust-chip ${b.key === 'probation' ? 'bad' : ''}" title="${esc(b.detail || '')}">${esc(b.label)}</span>`).join('');
+  const factors = (trust.factors || [])
+    .map((f) => `<li><b>${esc(f.label)}</b><span>${esc(f.detail)}</span></li>`).join('');
+  const probation = trust.probation?.active
+    ? `<p class="trust-probation">تحت المتابعة حتى ${esc(new Date(trust.probation.until).toLocaleDateString('ar-EG'))}${trust.probation.restriction === 'limited_value' ? ` · حد المشتريات ${egp(trust.probation.limitedPurchaseEgp || 500)}` : trust.probation.restriction === 'orders_paused' ? ' · الطلبات موقوفة مؤقتًا' : ''}</p>` : '';
+  return `<div class="trust-panel trust-${esc(trust.level || 'new')}">
+    <div class="trust-head"><span>${esc(title)}</span><b>${esc(score)}</b><span class="trust-level">${esc(trust.label || '')}</span></div>
+    ${badges ? `<div class="trust-chips">${badges}</div>` : ''}
+    ${probation}
+    <details class="trust-details"><summary>إزاي اتحسبت؟</summary>
+      <p>${esc(trust.explanation || 'الثقة من طلبات حقيقية فقط، وشراء النقاط لا يرفعها.')}</p>
+      <ul>${factors}</ul>
+    </details>
+  </div>`;
+}
+function trustIncidentTypeLabel(type) {
+  return { theft: 'سرقة', fraud: 'احتيال', safety: 'سلامة', damage: 'تلف', delay: 'تأخير', no_show: 'عدم حضور', abuse: 'تعامل مسيء', payment: 'دفع/سعر', quality: 'جودة', other: 'أخرى', dispute: 'نزاع', general: 'عام', price: 'سعر', behavior: 'تعامل' }[type] || type || 'واقعة';
+}
+function trustSeverityLabel(severity) {
+  return { minor: 'بسيطة', medium: 'متوسطة', serious: 'خطيرة' }[severity] || severity || '';
+}
+function trustStatusLabel(status) {
+  return { reported: 'مبلغ عنها', under_review: 'قيد المراجعة', proven: 'مثبتة', rejected: 'مرفوضة', resolved: 'اتحلت' }[status] || status || '';
+}
+
 function offerCard(order, offer) {
   const stats = offer.captain?.stats || {};
   const delta = Number(offer.fare) - Number(order.proposedFare);
@@ -719,6 +902,7 @@ function offerCard(order, offer) {
       <div><b>${esc(offer.captain?.name || 'كابتن')}</b>
       <small>${stats.ratingsCount ? `${stats.averageRating} ★ · ` : 'جديد · '}${stats.completedOrders || 0} طلب خلص${offer.captain?.vehicleType ? ` · ${esc(offer.captain.vehicleType)}` : ''}${offer.captain?.vehiclePlate ? ` · لوحة ${esc(offer.captain.vehiclePlate)}` : ''}</small></div>
       ${offer.captain?.rankingEligible ? '<span class="badge">أداء عالي</span>' : ''}</div>
+    ${trustSummary(offer.captain, 'ثقة الكابتن')}
     <div class="offer-money"><div><small>${offer.kind === 'accept' ? 'قبل أجرتك' : 'عرض الكابتن'}</small><b>${egp(offer.fare)}</b></div>
       <span class="${delta > 0 ? 'delta up' : delta < 0 ? 'delta down' : 'delta'}">${delta === 0 ? 'نفس أجرتك' : `فرق ${egp(Math.abs(delta))} ${delta > 0 ? 'أعلى' : 'أقل'}`}</span></div>
     <div class="actions"><button class="btn grow" data-action="accept-offer" data-order="${order.id}" data-offer="${offer.id}">اختار الكابتن</button>
@@ -784,8 +968,9 @@ function ratingComplaintForms(order) {
         <button class="btn light wide">ابعت التقييم</button></form></details>
     <details class="more-details"><summary>في مشكلة؟</summary>
       <form class="complaint-form" data-order="${order.id}">
-        <label>نوع المشكلة</label><select name="category"><option value="delay">تأخير</option><option value="price">سعر</option><option value="behavior">تعامل</option><option value="quality">جودة</option><option value="other">أخرى</option></select>
-        <label>احكي باختصار</label><textarea name="details" required></textarea>
+        <label>نوع المشكلة</label><select name="category"><option value="theft">سرقة</option><option value="fraud">احتيال</option><option value="safety">سلامة</option><option value="damage">تلف</option><option value="delay">تأخير</option><option value="no_show">عدم حضور</option><option value="abuse">تعامل مسيء</option><option value="payment">دفع/سعر</option><option value="quality">جودة</option><option value="other">أخرى</option></select>
+        <label>احكي باختصار</label><textarea name="details" required minlength="3" maxlength="2000"></textarea>
+        <p class="one-line">الشكوى لا تخفض الثقة إلا إذا ثبتت بعد مراجعة الإدارة.</p>
         <button class="btn danger wide">ابعت الشكوى</button></form></details>
   </div>`;
 }
@@ -802,7 +987,7 @@ function orderCard(order, context = 'mine') {
       <span class="badge ${['cancelled', 'disputed'].includes(order.status) ? 'bad' : order.status === 'awaiting_price_approval' ? 'warn' : ''}">${statusLabel(order)}</span></div>
     <div class="route">
       <div>${icon('pin')}<span><small>${order.type === 'ride' ? 'الركوب من' : order.type === 'purchase' ? 'من' : 'استلام من'}</small><b>${esc(order.type === 'ride' ? order.pickupAddress : order.placeName)}</b>${order.type === 'ride' ? `<small>${order.passengerCount || 1} راكب${order.stops ? ` · توقف: ${esc(order.stops)}` : ''}</small>` : `<small>${esc(order.pickupAddress)}</small>`}</span></div>
-      <div>${icon('home')}<span><small>${order.type === 'ride' ? 'الوجهة' : 'توصيل إلى'}</small><b>${esc(order.dropoffAddress)}</b>${order.distanceKm !== null && order.distanceKm !== undefined ? `<small>${order.distanceKm} كم</small>` : ''}${order.distanceFromCaptainKm !== null && order.distanceFromCaptainKm !== undefined ? `<small>يبعد عنك ${order.distanceFromCaptainKm} كم</small>` : ''}</span></div>
+      <div>${icon('home')}<span><small>${order.type === 'ride' ? 'الوجهة' : 'توصيل إلى'}</small><b>${esc(order.dropoffAddress)}</b>${order.distanceKm !== null && order.distanceKm !== undefined ? `<small>${order.distanceKm} كم مستقيمة تقريبية، ليست مسافة الطريق أو وقت الوصول</small>` : ''}${order.distanceFromCaptainKm !== null && order.distanceFromCaptainKm !== undefined ? `<small>يبعد عنك ${order.distanceFromCaptainKm} كم مستقيمة تقريبية، ليست وقت وصول</small>` : ''}</span></div>
     </div>
     ${order.type==='ride' && order.vehicleType==='motorcycle' && order.passengerGender ? `<p class="order-note">${esc(passengerGenderLabel(order.passengerGender))} · الموتسيكل لنفس النوع فقط</p>` : ''}${order.passengerName || order.passengerRelationship ? `<p class="order-note">الراكب: ${esc([passengerRelationshipLabel(order.passengerRelationship),order.passengerName,order.passengerPhone].filter(Boolean).join(' · '))}</p>` : ''}${order.recipientName || order.recipientPhone ? `<p class="order-note">المستلم: ${esc([order.recipientName,order.recipientPhone].filter(Boolean).join(' · '))}</p>` : ''}
     ${order.quantity || order.notes ? `<p class="order-note">${order.quantity ? `الكمية: ${esc(order.quantity)}` : ''}${order.quantity && order.notes ? ' · ' : ''}${order.notes ? esc(order.notes) : ''}</p>` : ''}
@@ -818,8 +1003,9 @@ function orderCard(order, context = 'mine') {
     ${stageStepper(order)}
     ${waiting ? `<div class="waiting-line">${icon('clock')}<span><b>${offers.length ? `${offers.length} عرض وصل` : 'مستني عروض الكباتن'}</b><small>${elapsed(order.createdAt)} · اختار براحتك</small></span></div>` : ''}
     ${order.captain ? `<div class="person-line"><span class="avatar">${esc(order.captain.name.trim().charAt(0))}</span><div><b>${esc(order.captain.name)}</b><small>${order.captain.stats?.ratingsCount ? `${order.captain.stats.averageRating} ★ · ` : ''}${order.captain.vehicleType ? esc(order.captain.vehicleType) : 'كابتنك'}${order.captain.vehiclePlate ? ` · لوحة ${esc(order.captain.vehiclePlate)}` : ''}${order.captain.phone ? ` · ${esc(order.captain.phone)}` : ''}</small></div></div>` : ''}
+    ${order.captain && (isCustomer || isAssignedCaptain || state.user?.role === 'admin') ? trustSummary(order.captain, 'ثقة الكابتن') : ''}
     ${order.type === 'ride' && isCustomer && order.captain ? '<p class="one-line">راجع اسم الكابتن ورقم اللوحة قبل الركوب، وشارك تفاصيل المشوار مع شخص تثق به عند الحاجة.</p>' : ''}
-    ${context === 'mine' && isCaptain && order.customer ? `<div class="person-line"><span class="avatar">${esc(order.customer.name.trim().charAt(0))}</span><div><b>${esc(order.customer.name)}</b><small>العميل${order.customer.phone ? ` · ${esc(order.customer.phone)}` : ''}</small></div></div>` : ''}
+    ${isCaptain && order.customer && (context === 'open' || context === 'mine') ? `<div class="person-line"><span class="avatar">${esc(order.customer.name.trim().charAt(0))}</span><div><b>${esc(order.customer.name)}</b><small>العميل${context === 'mine' && order.customer.phone ? ` · ${esc(order.customer.phone)}` : ''}</small></div></div>${trustSummary(order.customer, 'ثقة العميل')}` : ''}
     ${order.substituteText && order.status !== 'awaiting_price_approval' ? `<p class="order-note">بديل مقترح: ${esc(order.substituteText)}</p>` : ''}
     ${order.invoiceData ? `<a class="invoice-link" href="${esc(order.invoiceData)}" target="_blank" rel="noopener">شوف صورة الفاتورة</a>` : ''}
     ${isCustomer && offers.length ? `<section class="offers-list">${sectionHead('عروض الكباتن')}${offers.map((offer) => offerCard(order, offer)).join('')}</section>` : ''}
@@ -873,7 +1059,7 @@ function pointsView() {
       <div class="stat-card"><b>${state.user.feeExemptOrders || 0}</b><small>طلب معفى من الرسوم</small></div>
     </section>
     <section class="form-card"><h2>زوّد نقاط التفاوض</h2>
-      <p class="one-line">النقطة بـ${egp(p.extraPointPrice ?? state.config?.extraNegotiationPrice ?? 5)} وتديك محاولة تفاوض واحدة.</p>
+      <p class="one-line">النقطة بـ${egp(p.extraPointPrice ?? state.config?.extraNegotiationPrice ?? 5)} وتديك محاولة تفاوض واحدة. النقاط المشتراة لا ترفع الثقة ولا الترتيب.</p>
       <form id="buy-points-form" class="inline-form"><div><label for="points-count">عدد النقاط</label>
       <input id="points-count" name="points" type="number" min="1" max="100" value="1" required inputmode="numeric"></div>
       <button class="btn amber">اشتري نقاط</button></form>
@@ -886,12 +1072,13 @@ function pointsView() {
       <p class="one-line">الرسوم من أجرتك بس، وبعد ما الطلب يخلص.</p></section>`;
 }
 function rankingsView() {
-  return `<section class="page-title"><h1>أفضل الكباتن</h1><p>الترتيب بالأداء والتقييم والالتزام.</p></section>
+  return `<section class="page-title"><h1>أفضل الكباتن</h1><p>الترتيب بثقة حقيقية: طلبات مكتملة وتقييم والتزام ووقائع مثبتة. شراء النقاط لا يرفع الترتيب.</p></section>
     <section class="form-card">
     ${state.rankings.length ? state.rankings.slice(0, 100).map((c, i) => `<div class="rank-line">
       <span class="rank-num">${i + 1}</span><span class="avatar">${esc(c.name.trim().charAt(0))}</span>
-      <div><b>${esc(c.name)}</b><small>${c.stats.completedOrders} طلب خلص · ${c.stats.averageRating} ★</small></div>
-      <b>${c.rankingScore}</b></div>`).join('')
+      <div><b>${esc(c.name)}</b><small>${c.stats.completedOrders} طلب خلص · ${c.stats.averageRating} ★${c.trust ? ` · ${esc(c.trust.label)}` : ''}</small>
+      ${(c.trust?.badges || []).slice(0, 3).map((b) => `<span class="trust-chip">${esc(b.label)}</span>`).join('')}</div>
+      <b>${c.trust?.score ?? c.rankingScore}/100</b></div>`).join('')
     : '<div class="empty-card"><b>لا يوجد ترتيب بعد</b><small>يبدأ الترتيب بعد اكتمال أول مجموعة طلبات.</small></div>'}
     </section>`;
 }
@@ -910,6 +1097,7 @@ function profileView() {
       ${state.user.needsGender ? '<label for="profile-gender">النوع</label><select id="profile-gender" name="gender" required><option value="">اختر النوع</option><option value="female">أنثى</option><option value="male">ذكر</option></select>' : ''}
       <button class="btn wide">حفظ</button></form></section>` : ''}
     ${state.user.orderSuspension ? `<section class="notice-card"><b>موقوف عن استقبال الطلبات</b><p>${esc(state.user.orderSuspension.reason || '')} حتى ${esc(new Date(state.user.orderSuspension.until).toLocaleString('ar-EG'))}.</p></section>` : ''}
+    ${state.user.role !== 'admin' ? `<section class="form-card"><h2>ثقتي</h2>${trustSummary(state.user, 'نقاط الثقة')}<p class="one-line">بتزيد بطلبات حقيقية مكتملة وتقييم كويس والتزام بالوقت وقلة الإلغاء. شراء نقاط التفاوض لا يرفعها.</p></section>` : ''}
     ${state.user.authProvider !== 'google' ? `<section class="form-card"><h2>تسجيل أسرع</h2>${googleButton('ربط حساب Google')}</section>` : ''}
     <section class="menu-card">
       ${menuRow('orders', 'orders', state.user.role === 'captain' ? 'طلباتي' : 'طلباتي', 'الشغالة واللي خلصت')}
@@ -934,6 +1122,19 @@ function profileView() {
         <button class="btn light wide">ابعت للإدارة</button></form>
       <div class="copy-line"><span>كود دعوتك <b>${esc(state.user.referralCode || '')}</b></span><button class="ghost" data-action="copy-referral">انسخ</button></div>
     </section>` : ''}
+    ${state.user.role === 'customer' ? `<section class="form-card"><h2>عناوين محفوظة</h2>
+      ${state.savedAddresses.length ? state.savedAddresses.map((address) => `<div class="admin-line saved-address-line"><span><b>${esc(address.label)}${address.isDefault ? ' · الأساسي' : ''}</b><small>${esc(addressKindLabel(address.kind))} · ${esc(address.address)}${address.lat !== null && address.lat !== undefined ? ` · دبوس ${address.pinConfirmed ? 'مؤكد' : 'غير مؤكد'}` : ''}${address.notes ? ` · ${esc(address.notes)}` : ''}</small></span><span class="actions">${address.isDefault ? '' : `<button class="btn light small-btn" data-action="default-address" data-id="${esc(address.id)}">اجعله أساسيًا</button>`}<button class="btn danger small-btn" data-action="delete-address" data-id="${esc(address.id)}">حذف</button></span></div>`).join('') : '<p class="one-line">احفظ البيت أو الشغل عشان تختاره بسرعة في أي طلب.</p>'}
+      <details class="more-details"><summary>إضافة عنوان محفوظ</summary><form id="saved-address-form">
+        <div class="two-cols"><div><label>اسم العنوان<input name="label" required maxlength="60" placeholder="البيت"></label></div>
+        <div><label>النوع<select name="kind"><option value="home">البيت</option><option value="work">الشغل</option><option value="other">عنوان آخر</option></select></label></div></div>
+        <label>العنوان كاملًا<input name="address" required maxlength="300" autocomplete="street-address" placeholder="الشارع والمنطقة وعلامة مميزة"></label>
+        <label>ملحوظة للكابتن <small>(اختياري)</small><input name="notes" maxlength="200" placeholder="الدور أو علامة قريبة"></label>
+        <input type="hidden" name="lat" value="${esc(state.addressPin?.lat ?? '')}"><input type="hidden" name="lng" value="${esc(state.addressPin?.lng ?? '')}">
+        <button type="button" class="ghost wide" data-action="geo-address">${icon('pin')} استخدم موقعي الحالي للدبوس</button>
+        ${state.geoStatus.address ? `<p class="geo-status ${state.geoStatus.address.kind || ''}" role="status">${esc(state.geoStatus.address.message)}</p>` : ''}
+        ${state.addressPin ? `<label class="pin-confirm check-row"><input type="checkbox" name="pinConfirmed" value="true"><span><b>أكّد دبوس العنوان</b><small>${Number(state.addressPin.lat).toFixed(5)}, ${Number(state.addressPin.lng).toFixed(5)}${state.addressPin.accuracy ? ` · دقة الموقع حوالي ${Math.round(Number(state.addressPin.accuracy))} متر` : ''}. راجع العنوان المكتوب قبل التأكيد.</small></span></label>` : '<p class="one-line">تقدر تحفظ العنوان من غير دبوس وتكتبه يدويًا في كل طلب.</p>'}
+        <label class="check-row"><input type="checkbox" name="isDefault" value="true"> اجعله العنوان الأساسي</label>
+        <button class="btn light wide">احفظ العنوان</button></form></details></section>` : ''}
     ${state.user.role === 'customer' ? `<section class="form-card"><h2>ركاب محفوظين</h2>
       ${state.savedPassengers.length ? state.savedPassengers.map((passenger) => `<div class="admin-line"><span><b>${esc(passenger.name)}</b> · ${esc(passengerRelationshipLabel(passenger.relationship)||'راكب')} · ${esc(passengerGenderLabel(passenger.gender))}${passenger.phone?` · ${esc(passenger.phone)}`:''}</span><button class="btn danger small-btn" data-action="delete-passenger" data-id="${esc(passenger.id)}">حذف</button></div>`).join('') : '<p class="one-line">احفظ ابنك أو قريبك عشان تختاره بسرعة في وصلني.</p>'}
       <details class="more-details"><summary>إضافة راكب محفوظ</summary><form id="saved-passenger-form">
@@ -942,6 +1143,7 @@ function profileView() {
         <div><label>النوع<select name="gender" required><option value="">اختر</option><option value="male">راجل</option><option value="female">ست</option></select></label></div></div>
         <label>رقم الهاتف <small>(اختياري)</small><input name="phone" inputmode="tel" maxlength="20"></label>
         <button class="btn light wide">احفظ الراكب</button></form></details></section>` : ''}
+    ${installCard()}
     <section class="form-card"><div class="section-head"><h2>الإشعارات ${state.unreadNotifications ? `(${state.unreadNotifications} جديدة)` : ''}</h2>
       ${state.unreadNotifications ? '<button class="btn light small-btn" data-action="read-all-notifications">علّم الكل كمقروء</button>' : ''}</div>
       ${state.notifications.length ? state.notifications.slice(0, 20).map((n) => `<button class="notice-line ${n.is_read ? '' : 'unread'}" data-action="read-notification" data-id="${esc(n.id)}"><b>${esc(n.title)}</b><small>${esc(n.body)}</small><small>${esc(elapsed(n.created_at))}${n.is_read ? '' : ' · جديد'}</small></button>`).join('') : '<p class="one-line">مفيش إشعارات لسه.</p>'}
@@ -953,7 +1155,7 @@ function adminView() {
   const d = state.admin;
   return `<section class="page-title"><h1>الإدارة</h1></section>
     <section class="stat-grid admin-stats">
-      ${[['عملاء', d.stats.customers], ['كباتن', d.stats.captains], ['تحقق مستني', d.stats.pendingCaptains], ['طلبات', d.stats.orders], ['خلصت', d.stats.completedOrders], ['شكاوى مفتوحة', d.stats.openComplaints], ['رسوم محصلة', egp(d.stats.platformFees)], ['شراء نقاط مستني', d.stats.pendingPointPurchases], ['نزاعات مفتوحة', d.stats.disputedOrders ?? 0], ['تعديل تحقق مطلوب', d.stats.verificationChangesRequested ?? 0], ['تحقق مرفوض', d.stats.verificationRejected ?? 0], ['تنبيهات احتيال', d.stats.openFraudFlags ?? 0]]
+      ${[['عملاء', d.stats.customers], ['كباتن', d.stats.captains], ['تحقق مستني', d.stats.pendingCaptains], ['طلبات', d.stats.orders], ['خلصت', d.stats.completedOrders], ['شكاوى مفتوحة', d.stats.openComplaints], ['رسوم محصلة', egp(d.stats.platformFees)], ['شراء نقاط مستني', d.stats.pendingPointPurchases], ['نزاعات مفتوحة', d.stats.disputedOrders ?? 0], ['تعديل تحقق مطلوب', d.stats.verificationChangesRequested ?? 0], ['تحقق مرفوض', d.stats.verificationRejected ?? 0], ['تنبيهات احتيال', d.stats.openFraudFlags ?? 0], ['وقائع ثقة مفتوحة', d.stats.openTrustIncidents ?? 0], ['تحت المتابعة', d.stats.probationUsers ?? 0]]
         .map(([label, value]) => `<div class="stat-card"><b>${value}</b><small>${label}</small></div>`).join('')}
     </section>
     <section class="form-card"><h2>تقارير وتصدير</h2><div class="actions wrap-actions">
@@ -961,9 +1163,10 @@ function adminView() {
     </div></section>
     <section class="form-card"><h2>المستخدمين</h2><div class="table-scroll"><table>
       <thead><tr><th>الاسم</th><th>الدور</th><th>النوع</th><th>الهاتف</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>
-      ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.role)}</td><td>${u.gender === 'female' ? 'أنثى' : u.gender === 'male' ? 'ذكر' : 'غير مسجل'}</td><td>${esc(u.phone)}</td><td>${esc(u.status)} / ${esc(verificationLabel(u.verificationStatus))}${u.verificationDocumentReference ? `<small>مستند: ${esc(u.verificationDocumentReference)}</small>` : ''}${u.verificationNote ? `<small>${esc(u.verificationNote)}</small>` : ''}${u.orderSuspension ? `<small>إيقاف طلبات حتى ${esc(u.orderSuspension.until)} — ${esc(u.orderSuspension.reason || '')}</small>` : ''}</td><td>
+      ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.role)}</td><td>${u.gender === 'female' ? 'أنثى' : u.gender === 'male' ? 'ذكر' : 'غير مسجل'}</td><td>${esc(u.phone)}</td><td>${esc(u.status)} / ${esc(verificationLabel(u.verificationStatus))}${u.verificationDocumentReference ? `<small>مستند: ${esc(u.verificationDocumentReference)}</small>` : ''}${u.verificationNote ? `<small>${esc(u.verificationNote)}</small>` : ''}${u.orderSuspension ? `<small>إيقاف طلبات حتى ${esc(u.orderSuspension.until)} — ${esc(u.orderSuspension.reason || '')}</small>` : ''}${u.trust ? `<small>الثقة: ${u.trust.score === null ? 'جديد' : `${u.trust.score}/100`} · ${esc(u.trust.label)}${u.trust.probation?.active ? ` · متابعة حتى ${esc(u.trust.probation.until)} (${esc(u.trust.probation.restriction)})` : ''}</small>` : ''}</td><td>
         ${u.role === 'captain' && u.verificationStatus === 'pending' ? `<span class="actions"><button class="btn light small-btn" data-action="admin-verify" data-user="${u.id}">اعتمد</button><button class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${u.id}">اطلب تعديل</button><button class="btn danger small-btn" data-action="admin-reject-verification" data-user="${u.id}">ارفض التحقق</button></span>` : ''}
         ${u.orderSuspension ? `<button class="btn light small-btn" data-action="admin-lift-order-suspension" data-user="${u.id}">رفع إيقاف الطلبات</button>` : ''}
+        ${u.trust?.probation?.active ? `<button class="btn light small-btn" data-action="admin-lift-trust-probation" data-user="${u.id}">رفع متابعة الثقة</button>` : ''}
         ${u.role !== 'admin' ? `<button class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${u.id}">${u.status === 'active' ? 'إيقاف' : 'تفعيل'}</button>` : ''}
       </td></tr>`).join('')}</tbody></table></div></section>
     <section class="form-card"><h2>رسوم المنصة</h2>
@@ -986,6 +1189,17 @@ function adminView() {
         <input name="note" placeholder="ملخص القرار" aria-label="ملخص القرار">
         <button class="btn light small-btn">حفظ</button></form></div>`).join('') || '<p class="one-line">مفيش شكاوى.</p>'}
       ${d.fraudFlags.map((f) => `<div class="notice-card compact"><b>تنبيه احتيال</b><p>${esc(f.reason)} · ${esc(f.severity)}</p></div>`).join('')}
+    </section>
+    <section class="form-card"><h2>وقائع الثقة</h2>
+      <p class="one-line">الشكوى وحدها لا تخفض الثقة. الإثبات بعد مراجعة الإدارة فقط، والخطير يوقف الطلبات مؤقتًا ويضع الحساب تحت المتابعة.</p>
+      ${(d.trustIncidents || []).map((i) => `<div class="admin-line trust-incident"><span><b>${esc(trustIncidentTypeLabel(i.type))} · ${esc(trustSeverityLabel(i.severity))} · ${esc(trustStatusLabel(i.status))}</b> — ${esc(i.details)}<small>ضد ${esc(i.userId)}${i.reporterId ? ` · بلاغ ${esc(i.reporterId)}` : ''}${i.orderId ? ` · طلب ${esc(i.orderId)}` : ''}${i.probationUntil ? ` · متابعة حتى ${esc(i.probationUntil)} (${esc(i.restriction)})` : ''}${i.reviewNote ? ` · قرار: ${esc(i.reviewNote)}` : ''}</small></span>
+        <form class="trust-incident-form inline-form" data-id="${esc(i.id)}">
+          <select name="decision" aria-label="قرار الواقعة"><option value="under_review">قيد المراجعة</option><option value="proven">مثبتة</option><option value="rejected">مرفوضة</option><option value="resolved">اتحلت</option></select>
+          <select name="type" aria-label="نوع الواقعة">${['theft','fraud','safety','damage','delay','no_show','abuse','payment','quality','other'].map((t) => `<option value="${t}" ${i.type === t ? 'selected' : ''}>${trustIncidentTypeLabel(t)}</option>`).join('')}</select>
+          <select name="severity" aria-label="خطورة الواقعة">${['minor','medium','serious'].map((sev) => `<option value="${sev}" ${i.severity === sev ? 'selected' : ''}>${trustSeverityLabel(sev)}</option>`).join('')}</select>
+          <select name="restriction" aria-label="قيد المتابعة"><option value="">القيد الافتراضي</option><option value="monitoring">متابعة فقط</option><option value="limited_value">حد مشتريات 500 ج</option><option value="orders_paused">إيقاف طلبات مؤقت</option></select>
+          <input name="note" placeholder="ملخص المراجعة" aria-label="ملخص المراجعة" required>
+          <button class="btn light small-btn">حفظ القرار</button></form></div>`).join('') || '<p class="one-line">مفيش وقائع ثقة.</p>'}
     </section>
     <section class="form-card"><h2>مخالفات سلامة وصلني</h2>
       ${(d.safetyViolations || []).map((v) => `<div class="notice-card compact"><b>${esc(v.reason)}</b><p>الكابتن ${esc(v.captain_id)} · إيقاف حتى ${esc(v.suspended_until)}</p></div>`).join('') || '<p class="one-line">مفيش مخالفات سلامة.</p>'}
@@ -1040,6 +1254,8 @@ function privacyView() {
     <p>تجمع انجوبيا نوع الكابتن ونوع الراكب الفعلي الذي يعلنه العميل عند طلب وصلني، وقد يكون الراكب العميل نفسه أو ابنه أو قريبه أو شخصًا آخر، ولا تعتمد القاعدة على نوع صاحب الحساب وحده. في الموتسيكل يكون الركوب لنفس النوع فقط: الراكب مع كابتن رجل والراكبة مع كابتن أنثى، ولا يظهر الطلب للكابتن المخالف ولا يقبل النظام قبوله أو تفاوضه. يمكن حفظ ركاب في الحساب بالاسم وصلة القرابة والنوع ورقم هاتف اختياري لاختيارهم بسرعة، ولا يراهم إلا صاحب الحساب والإدارة. لا يرى الكابتن اسم الراكب أو صلة قرابته أو رقمه قبل اختياره، وقد يرى راكب/راكبة في طلب الموتسيكل المتاح لمعرفة أهليته. في طلبات الأشياء يمكن إضافة اسم المستلم ورقمه اختياريًا دون أي قاعدة نوع. إذا اكتشف النظام محاولة مخالفة، يُوقف الكابتن عن استقبال جميع الطلبات لمدة أسبوع كامل، وتُحفظ المخالفة وسبب الإيقاف ومدته لسجلات السلامة والإدارة.</p>
     <h2>المشاركة بين العميل والكابتن</h2>
     <p>يرى الكابتن تفاصيل الطلب اللازمة لتقييمه وتنفيذه. وبعد ارتباط العميل والكابتن بطلب، يرى كل منهما الاسم ورقم الهاتف اللازمين للتواصل بشأن الطلب. لا تُعرض بيانات التحقق الخاصة بالكابتن للعميل.</p>
+    <h2>نقاط الثقة والترتيب</h2>
+    <p>تحسب انجوبيا نقاط ثقة للعميل والكابتن من الطلبات المكتملة فعلًا والتقييمات بعد الاكتمال والإلغاء الذاتي والالتزام بالوقت المتفق عليه والتحقق من الهوية والهاتف وعمر الحساب والوقائع المثبتة بعد مراجعة الإدارة. يظهر للطرف الآخر مستوى الثقة وشاراتها وشرح مختصر لعواملها عند اختيار الكابتن أو تقييم الطلب، دون عرض بيانات التحقق الخاصة أو سبب المتابعة التفصيلي. الحساب الجديد لا يحصل على نقاط قبل اكتمال 3 طلبات حقيقية. الشكوى غير المثبتة لا تخفض الثقة، وشراء نقاط التفاوض لا يدخل في الحساب ولا يرفع الترتيب. لتقليل التلاعب، يقل وزن تكرار الطلبات والتقييمات مع نفس الطرف بعد حد معين، وتُحفظ سجلات الوقائع والمراجعة والمتابعة لأغراض السلامة ومنع الاحتيال.</p>
     <h2>مقدمو الخدمات</h2>
     <p>قد تُعالج بيانات محدودة بواسطة مقدمي خدمات الاستضافة وقاعدة البيانات وتسجيل الدخول والخرائط أو البحث عن الأماكن، وذلك بالقدر اللازم لتشغيل انجوبيا. وعند إتاحة دفع إلكتروني أو إشعارات خارجية، تُشارك البيانات اللازمة لإتمام العملية أو إرسال الإشعار وفق سياسات مقدم الخدمة والقانون المعمول به.</p>
     <h2>الاحتفاظ بالبيانات</h2>
@@ -1089,6 +1305,8 @@ function customerTermsView() {
     <p>يُحظر طلب شراء أو نقل أي غرض محظور أو مقيد قانونيًا، أو استخدام المشوار في أي نشاط محظور أو خطر، أو ما يعرض الأشخاص أو الممتلكات للخطر، أو ما يتطلب تصريحًا لا يملكه العميل أو الكابتن. يجوز رفض الطلب أو إيقاف الحساب عند المخالفة أو الاحتيال أو إساءة الاستخدام.</p>
     <h2>التقييم</h2>
     <p>يمكن للعميل تقييم الكابتن بعد اكتمال الطلب. يجب أن يكون التقييم صادقًا ومرتبطًا بتجربة الطلب، ولا يجوز استخدامه للابتزاز أو الإساءة.</p>
+    <h2>الثقة والمتابعة</h2>
+    <p>تظهر ثقة الكابتن وشاراتها وشرح عواملها قبل اختيار عرضه، وتظهر ثقة العميل للكابتن قبل قبول الطلب أو التفاوض عليه. تعتمد الثقة على طلبات مكتملة وتقييم وإلغاء ووقت وتحقق ووقائع مثبتة فقط، ولا تُشترى ولا يرفعها شراء نقاط التفاوض. الحساب الجديد يظهر بلا نقاط حتى يكمل 3 طلبات حقيقية. الشكوى وحدها لا تخفض الثقة؛ فإذا ثبتت واقعة بعد مراجعة الإدارة، قد يوضع الحساب تحت متابعة مؤقتة مع قيد متناسب، مثل حد لقيمة المشتريات أو إيقاف مؤقت للطلبات في الوقائع الخطيرة كالسرقة أو الاحتيال أو السلامة.</p>
     <h2>مسؤوليات العميل</h2>
     <p>يتحمل العميل صحة بياناته وتعليماته وعناوينه، وتوفره للرد أثناء التنفيذ، وسداد قيمة المشتريات المعتمدة أو أجرة المشوار، وأجرة الكابتن المتفق عليها بالوسيلة المتاحة في انجوبيا أو عند التسليم بحسب ما يظهر في الطلب.</p>
     `);
@@ -1134,8 +1352,8 @@ function captainGuideView() {
     <p>لا تشترِ بسعر أعلى من التقدير ولا تستبدل الغرض دون موافقة العميل المسجلة في انجوبيا. إذا رفض العميل، اتبع تعليمات الطلب وتواصل عبر القنوات المتاحة دون تحميله مبلغًا لم يوافق عليه.</p>
     <h2>9. دعوة كابتن آخر</h2>
     <p>عند تسجيل كابتن جديد بكود دعوتك واعتماد تحققه وإكماله أول طلب، يحصل كل منكما على إعفاء من رسوم المنصة لخمسة عشر طلبًا. الإعفاء يخص رسوم المنصة فقط ولا يُصرف نقدًا.</p>
-    <h2>10. التقييم والترتيب</h2>
-    <p>يقيّم العميل الكابتن بعد اكتمال الطلب، ويمكن للكابتن تقييم العميل. تبدأ أهلية ترتيب أفضل الكباتن عند 50 طلبًا مكتملًا موثقًا، ويعتمد الترتيب على الأداء والتقييم والالتزام والشكاوى المثبتة. لا يمكن شراء الترتيب أو التقييم.</p>
+    <h2>10. التقييم والثقة والترتيب</h2>
+    <p>يقيّم العميل الكابتن بعد اكتمال الطلب، ويمكن للكابتن تقييم العميل. تظهر ثقة العميل للكابتن قبل القبول أو التفاوض، وتظهر ثقة الكابتن للعميل قبل اختيار عرضه. الحساب الجديد بلا نقاط ثقة حتى يكمل 3 طلبات حقيقية، وتبدأ أهلية ترتيب أفضل الكباتن عند 50 طلبًا مكتملًا موثقًا. تعتمد الثقة والترتيب على الطلبات المكتملة والتقييم والإلغاء الذاتي والالتزام بالوقت والتحقق وعمر الحساب والوقائع المثبتة بعد مراجعة الإدارة. الشكوى غير المثبتة لا تخفض الثقة، وشراء نقاط التفاوض لا يرفع الثقة أو الترتيب، ويقل وزن تكرار نفس الطرف لمنع التلاعب. إذا ثبتت واقعة، قد يوضع الحساب تحت متابعة مؤقتة مع قيد متناسب، والوقائع الخطيرة كالسرقة أو الاحتيال أو السلامة قد توقف الطلبات مؤقتًا.</p>
     <h2>اختيار العميل لنوع الكابتن</h2>
     <p>قد يختار العميل في أي طلب كابتنًا رجلًا أو كابتن أنثى أو أي كابتن، ولا يظهر الطلب إلا للكباتن المطابقين لاختياره ولا يقبل النظام عرضًا مخالفًا. في وصلني على موتسيكل تتقدم قاعدة السلامة على الاختيار، فيكون التنفيذ لنفس نوع الراكب الفعلي فقط.</p>
     <h2>حظر وصلني على الموتسيكل</h2>
@@ -1171,28 +1389,65 @@ function render(preserveFocus = true) {
 function idempotencyKey() {
   return globalThis.crypto?.randomUUID ? crypto.randomUUID() : `key-${Date.now()}-${Math.random()}`;
 }
-function setSavedLocation(label, lat = '', lng = '') {
-  state.location = { label, lat, lng };
+function setSavedLocation(label, lat = '', lng = '', pinConfirmed = false) {
+  state.location = { label, lat, lng, pinConfirmed };
   localStorage.setItem('ingobia_location', JSON.stringify(state.location));
   state.draft.dropoffAddress = label; state.draft.dropoffLat = lat; state.draft.dropoffLng = lng;
+  state.draft.dropoffPinConfirmed = pinConfirmed ? 'true' : '';
+  state.draft.dropoffAccuracy = '';
   saveDraft();
 }
+function geoErrorMessage(error) {
+  if (!window.isSecureContext) return 'الموقع يحتاج اتصالًا آمنًا. اكتب العنوان يدويًا.';
+  if (error?.code === 1) return 'إذن الموقع مرفوض. فعّله من إعدادات المتصفح أو اكتب العنوان يدويًا.';
+  if (error?.code === 3) return 'تحديد الموقع أخذ وقتًا طويلًا. جرّب تاني أو اكتب العنوان يدويًا.';
+  return 'معرفناش نحدد الموقع دلوقتي. اكتب العنوان يدويًا.';
+}
 function geolocate(prefix) {
-  if (!navigator.geolocation) return toast('الموقع مش متاح. اكتب العنوان يدويًا');
+  const manualTarget = prefix === 'home' ? document.getElementById('manual-location')
+    : prefix === 'address' ? document.querySelector('#saved-address-form [name="address"]')
+    : document.getElementById(`${prefix}-address`);
+  if (!navigator.geolocation || !window.isSecureContext) {
+    const message = geoErrorMessage(null);
+    state.geoStatus[prefix] = { kind: 'error', message };
+    toast(message); render(false); manualTarget?.focus(); return;
+  }
+  state.geoStatus[prefix] = { kind: 'loading', message: 'بنحدد موقعك…' };
+  render(false);
   navigator.geolocation.getCurrentPosition((position) => {
     const lat = position.coords.latitude; const lng = position.coords.longitude;
+    const accuracy = Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : '';
+    const accuracyText = accuracy ? ` دقة الموقع حوالي ${Math.round(accuracy)} متر.` : '';
     if (prefix === 'home') {
-      setSavedLocation('موقعي الحالي', lat, lng); state.locationEdit = false; render(); toast('اتحدد موقعك');
+      setSavedLocation('موقعي الحالي', lat, lng, false);
+      state.geoStatus.home = { kind: 'success', message: `اتحدد موقعك.${accuracyText} أكّد الدبوس داخل الطلب قبل الإرسال، أو عدّل العنوان يدويًا.` };
+      state.locationEdit = true; render(false); toast('اتحدد موقعك. راجع العنوان');
       return;
     }
-    const latEl = document.getElementById(`${prefix}-lat`);
-    const lngEl = document.getElementById(`${prefix}-lng`);
-    const address = document.getElementById(`${prefix}-address`);
-    if (latEl) latEl.value = lat;
-    if (lngEl) lngEl.value = lng;
-    if (address && !address.value) address.value = `موقع GPS: ${lat.toFixed(6)}, ${lng.toFixed(6)}`;
-    syncDraftFromForm(); toast('اتحدد موقعك. راجع العنوان');
-  }, () => toast('معرفناش نحدد الموقع. اكتبه يدويًا'), { enableHighAccuracy: true, timeout: 10000 });
+    if (prefix === 'address') {
+      state.addressPin = { lat, lng, accuracy };
+      state.geoStatus.address = { kind: 'success', message: `اتحدد دبوس العنوان.${accuracyText} اكتب العنوان وأكّد الدبوس قبل الحفظ.` };
+      render(false); document.querySelector('#saved-address-form [name="address"]')?.focus(); return;
+    }
+    syncDraftFromForm();
+    state.draft[`${prefix}Lat`] = lat;
+    state.draft[`${prefix}Lng`] = lng;
+    state.draft[`${prefix}Accuracy`] = accuracy;
+    state.draft[`${prefix}PinConfirmed`] = '';
+    state.draft[`${prefix}SavedAddressId`] = '';
+    if (!state.draft[`${prefix}Address`]) state.draft[`${prefix}Address`] = `موقع GPS: ${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+    state.geoStatus[prefix] = { kind: 'success', message: `اتحدد موقعك.${accuracyText} راجع العنوان المكتوب وأكّد الدبوس.` };
+    saveDraft(); render(false);
+    document.getElementById(`${prefix}-pin-confirmed`)?.focus();
+  }, (error) => {
+    const message = geoErrorMessage(error);
+    state.geoStatus[prefix] = { kind: 'error', message };
+    toast(message); render(false);
+    const target = prefix === 'home' ? document.getElementById('manual-location')
+      : prefix === 'address' ? document.querySelector('#saved-address-form [name="address"]')
+      : document.getElementById(`${prefix}-address`);
+    target?.focus();
+  }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
 }
 
 document.addEventListener('invalid', (event) => {
@@ -1209,14 +1464,19 @@ document.addEventListener('invalid', (event) => {
 document.addEventListener('input', (event) => {
   if (event.target.classList && event.target.classList.contains('field-invalid')) clearFieldError(event.target);
   if (event.target.closest('#order-form')) {
+    if (['pickupAddress','dropoffAddress'].includes(event.target.name)) {
+      const prefix = event.target.name.replace('Address','');
+      if (state.draft[prefix+'Address'] !== event.target.value) { state.draft[prefix+'Lat']=''; state.draft[prefix+'Lng']=''; state.draft[prefix+'PinConfirmed']=''; state.draft[prefix+'SavedAddressId']=''; state.draft[prefix+'Accuracy']=''; const f=event.target.form; if(f){['Lat','Lng','Accuracy','SavedAddressId'].forEach(k=>{const el=f.querySelector(`[name="${prefix}${k}"]`); if(el)el.value='';}); const cb=f.querySelector(`#${prefix}-pin-confirmed`); if(cb)cb.checked=false;} }
+    }
     syncDraftFromForm();
-    const purchase = Number(state.draft.purchaseEstimate || 0);
+    const hasPurchaseEstimate = String(state.draft.purchaseEstimate ?? '').trim() !== '';
+    const purchase = hasPurchaseEstimate ? Number(state.draft.purchaseEstimate) : 0;
     const fare = Number(state.draft.proposedFare || 0);
     const total = document.getElementById('order-total');
     const hint = document.getElementById('fare-hint');
-    if (total) total.textContent = egp(state.draft.type === 'ride' ? fare : purchase + fare);
+    if (total) total.textContent = state.draft.type === 'ride' ? egp(fare) : hasPurchaseEstimate ? egp(purchase + fare) : 'لسه ناقص قيمة الحاجة';
     const note = document.getElementById('total-note');
-    if (note && state.draft.type !== 'ride') note.textContent = purchase > 0 ? 'المشتريات + أجرة الكابتن.' : 'أجرة الكابتن فقط حتى تُدخل قيمة المشتريات.';
+    if (note && state.draft.type !== 'ride') note.textContent = hasPurchaseEstimate ? 'قيمة الحاجة + أجرة الكابتن.' : 'الإجمالي هيظهر بعد ما تكتب قيمة الحاجة.';
     if (hint) hint.textContent = fare < 30 ? 'أقل أجرة 30 ج.' : state.draft.type === 'ride' ? 'الكابتن يقبل أجرتك أو يفاوض، وأنت تختار.' : 'تمن الحاجة لوحده، وأجرة الكابتن لوحدها.';
     document.querySelectorAll('[data-fare-value]').forEach((button) => button.classList.toggle('active', Number(button.dataset.fareValue) === fare));
     const other = document.querySelector('[data-fare-other]');
@@ -1231,6 +1491,15 @@ document.addEventListener('input', (event) => {
 });
 
 document.addEventListener('change', (event) => {
+  const savedSel = event.target.closest?.('[data-saved-address-prefix]');
+  if (savedSel) {
+    syncDraftFromForm(); const prefix = savedSel.dataset.savedAddressPrefix;
+    const a = state.savedAddresses.find((x) => String(x.id) === savedSel.value);
+    if (a) { state.draft[prefix+'Address']=a.address; state.draft[prefix+'Lat']=a.lat ?? ''; state.draft[prefix+'Lng']=a.lng ?? '';
+      state.draft[prefix+'PinConfirmed']=a.pinConfirmed ? '1' : ''; state.draft[prefix+'SavedAddressId']=a.id; state.draft[prefix+'Accuracy']=''; const f=event.target.form; if(f){['Lat','Lng','Accuracy','SavedAddressId'].forEach(k=>{const el=f.querySelector(`[name="${prefix}${k}"]`); if(el)el.value='';}); const cb=f.querySelector(`#${prefix}-pin-confirmed`); if(cb)cb.checked=false;} }
+    else state.draft[prefix+'SavedAddressId']='';
+    saveDraft(); render(); return;
+  }
   if (event.target.id === 'saved-passenger') {
     syncDraftFromForm();
     const passenger = state.savedPassengers.find((item) => String(item.id) === event.target.value);
@@ -1260,7 +1529,7 @@ document.addEventListener('click', async (event) => {
     const auto = { son:'male', husband:'male', daughter:'female', wife:'female', self: state.user?.gender || '' }[rel];
     if (auto) state.draft.passengerGender = auto;
     if (rel === 'self' && state.user?.name) state.draft.passengerName = state.user.name;
-    saveDraft(); render(); return;
+    saveDraft(); render(); if (rel === 'other') document.getElementById('passenger-name')?.focus(); return;
   }
   const passengerGenderButton = event.target.closest('[data-passenger-gender]');
   if (passengerGenderButton) { syncDraftFromForm(); state.draft.passengerGender = passengerGenderButton.dataset.passengerGender; state.draft.savedPassengerId=''; saveDraft(); render(); return; }
@@ -1274,7 +1543,7 @@ document.addEventListener('click', async (event) => {
   const filterButton = event.target.closest('[data-orders-filter]');
   if (filterButton) { state.ordersFilter = filterButton.dataset.ordersFilter; render(); return; }
   const typeButton = event.target.closest('[data-order-type]');
-  if (typeButton) { syncDraftFromForm(); state.draft.type = typeButton.dataset.orderType; saveDraft(); render(); return; }
+  if (typeButton) { syncDraftFromForm(); state.draft.type = typeButton.dataset.orderType; if (state.draft.type !== 'ride' && String(state.draft.purchaseEstimate) === '0') state.draft.purchaseEstimate = ''; saveDraft(); render(); return; }
   const fareOther = event.target.closest('[data-fare-other]');
   if (fareOther) {
     const input = document.getElementById('proposed-fare');
@@ -1299,19 +1568,38 @@ document.addEventListener('click', async (event) => {
     const place = state.places[Number(placeButton.dataset.placeIndex)];
     syncDraftFromForm();
     state.draft.pickupAddress = place.name; state.draft.pickupLat = place.lat; state.draft.pickupLng = place.lng;
-    state.draft.placeName = place.name.split(',')[0]; saveDraft(); render(); return;
+    state.draft.placeName = place.shortName || place.name.split(',')[0]; state.draft.pickupPinConfirmed=''; state.draft.pickupAccuracy=''; state.draft.pickupSavedAddressId=''; saveDraft(); render(); return;
+  }
+  const recentBtn = event.target.closest('[data-recent-place]');
+  if (recentBtn) {
+    const place = state.recentPlaces.find((x) => String(x.orderId)===recentBtn.dataset.recentPlace && x.kind===recentBtn.dataset.recentKind);
+    if (place) { const prefix = recentBtn.dataset.recentPrefix || 'pickup';
+      const patch = { [prefix+'Address']: place.address, [prefix+'Lat']: place.lat ?? '', [prefix+'Lng']: place.lng ?? '',
+        [prefix+'PinConfirmed']: place.pinConfirmed ? '1' : '', [prefix+'SavedAddressId']: '', [prefix+'Accuracy']: '' };
+      if (prefix==='pickup' && place.orderType!=='ride') patch.placeName = place.name;
+      if (state.view==='create') { syncDraftFromForm(); Object.assign(state.draft, patch); saveDraft(); render(); }
+      else startCreate({ type: place.orderType==='ride'?'purchase':undefined, ...patch }, 1);
+    }
+    return;
   }
   const button = event.target.closest('[data-action]');
   if (!button) return;
   const action = button.dataset.action;
   try {
+    if (action === 'toggle-install-help') { state.installHelpOpen = !state.installHelpOpen; render(false); return; }
     if (action === 'install-app') {
       const prompt = state.installPrompt;
-      if (!prompt) return;
-      await prompt.prompt();
-      const choice = await prompt.userChoice.catch(() => null);
+      if (!prompt) { state.installHelpOpen = true; render(false); return; }
       state.installPrompt = null;
-      if (choice?.outcome !== 'accepted') { state.installDismissed = true; localStorage.setItem('ingobia_install_dismissed', '1'); }
+      try {
+        await prompt.prompt();
+        const choice = await prompt.userChoice.catch(() => null);
+        if (choice?.outcome === 'accepted') toast('بدأ تثبيت انجوبيا');
+        else { state.installDismissed = true; localStorage.setItem('ingobia_install_dismissed', '1'); state.installHelpOpen = true; }
+      } catch {
+        state.installHelpOpen = true;
+        toast('المتصفح ما فتحش نافذة التثبيت. شوف الطريقة اليدوية لجهازك.');
+      }
       render(false); return;
     }
     if (action === 'dismiss-install') {
@@ -1319,8 +1607,13 @@ document.addEventListener('click', async (event) => {
     }
     if (action === 'toggle-location') { state.locationEdit = !state.locationEdit; render(); return; }
     if (action === 'geo-home') { geolocate('home'); return; }
-    if (action === 'start-purchase') { startCreate({ type: 'purchase' }); return; }
-    if (action === 'start-delivery') { startCreate({ type: 'pickup_delivery', purchaseEstimate: '0' }); return; }
+    if (action === 'geo-address') { geolocate('address'); return; }
+    if (action === 'use-saved-address') { const a=state.savedAddresses.find(x=>String(x.id)===button.dataset.id);
+      if(a){ setSavedLocation(a.address, a.lat, a.lng, a.pinConfirmed); state.locationEdit=false; toast('اخترنا '+a.label+' للتوصيل'); render(); } return; }
+    if (action === 'default-address') { await api('/api/me/addresses/'+button.dataset.id+'/default',{method:'POST',body:{}}); await loadOrders(); render(false); toast('بقى العنوان الأساسي'); return; }
+    if (action === 'delete-address') { await api('/api/me/addresses/'+button.dataset.id,{method:'DELETE'}); await loadOrders(); render(false); toast('اتحذف العنوان'); return; }
+    if (action === 'start-purchase') { startCreate({ type: 'purchase', purchaseEstimate: String(state.draft.purchaseEstimate) === '0' ? '' : state.draft.purchaseEstimate }); return; }
+    if (action === 'start-delivery') { startCreate({ type: 'pickup_delivery', purchaseEstimate: '' }); return; }
     if (action === 'start-ride') { startCreate({ type: 'ride', purchaseEstimate: '0', passengerCount: state.draft.passengerCount || '1' }); return; }
     if (action === 'toggle-theme') { applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true); render(); return; }
     if (action === 'shortcut') { startCreate(JSON.parse(button.dataset.patch)); return; }
@@ -1329,7 +1622,7 @@ document.addEventListener('click', async (event) => {
       if (order) startCreate({
         type: order.type, placeName: order.placeName, pickupAddress: order.pickupAddress,
         pickupLat: order.pickupLat || '', pickupLng: order.pickupLng || '',
-        dropoffAddress: order.dropoffAddress, dropoffLat: order.dropoffLat || '', dropoffLng: order.dropoffLng || '',
+        dropoffAddress: order.dropoffAddress, dropoffLat: order.dropoffLat || '', dropoffLng: order.dropoffLng || '', pickupPinConfirmed: order.pickupPinConfirmed?'1':'', dropoffPinConfirmed: order.dropoffPinConfirmed?'1':'', pickupSavedAddressId:'', dropoffSavedAddressId:'',
         details: order.details, quantity: order.quantity || '', notes: order.notes || '',
         purchaseEstimate: String(order.purchaseEstimate), proposedFare: String(order.finalFare || order.proposedFare), promisedMinutes: '',
         passengerCount: String(order.passengerCount || 1), vehiclePreference: order.vehiclePreference || 'standard', vehicleType: order.vehicleType || 'taxi', preferredCaptainGender: order.preferredCaptainGender || 'any', stops: order.stops || '', passengerGender: order.passengerGender || '', passengerRelationship: order.passengerRelationship || '', passengerName: order.passengerName || '', passengerPhone: order.passengerPhone || '', savedPassengerId:'', savePassenger:'', recipientName: order.recipientName || '', recipientPhone: order.recipientPhone || '',
@@ -1381,14 +1674,16 @@ document.addEventListener('click', async (event) => {
     if (action === 'logout') {
       await api('/api/auth/logout', { method: 'POST', body: {} }).catch(() => {});
       await window.ingobiaGoogleSignOut?.().catch(() => {});
-      state.token = ''; state.user = null; state.myOrders = []; state.openOrders = []; state.admin = null;
+      state.token=''; state.user=null; state.myOrders=[]; state.openOrders=[]; state.admin=null; state.savedAddresses=[]; state.recentPlaces=[]; state.geoStatus={}; state.addressPin=null; state.savedPassengers=[];
       localStorage.removeItem('ingobia_token'); setView('home');
     }
     if (action === 'search-places') {
       syncDraftFromForm();
       const q = document.getElementById('place-query').value.trim();
       if (!q) { toast('اكتب اسم المكان الأول'); return; }
-      const data = await api(`/api/places/search?q=${encodeURIComponent(q)}`);
+      const biasLat = state.draft.pickupLat || state.draft.dropoffLat || ''; const biasLng = state.draft.pickupLng || state.draft.dropoffLng || '';
+      const data = await api(`/api/places/search?q=${encodeURIComponent(q)}${biasLat&&biasLng?`&lat=${biasLat}&lng=${biasLng}`:''}`);
+      state.placesAttribution = data.attribution || '';
       state.places = data.places || []; render();
       document.getElementById('place-query').value = q;
       if (!state.places.length) toast('ملقيناش نتائج. اكتبه يدويًا');
@@ -1454,13 +1749,26 @@ document.addEventListener('click', async (event) => {
     if (action === 'admin-suspend') { await api(`/api/admin/users/${button.dataset.user}/suspend`, { method: 'POST', body: {} }); await refresh('وقفنا الحساب'); }
     if (action === 'admin-activate') { await api(`/api/admin/users/${button.dataset.user}/activate`, { method: 'POST', body: {} }); await refresh('فعّلنا الحساب'); }
     if (action === 'admin-lift-order-suspension') { await api(`/api/admin/users/${button.dataset.user}/lift-order-suspension`, { method: 'POST', body: {} }); await refresh('رفعنا إيقاف استقبال الطلبات'); }
+    if (action === 'admin-lift-trust-probation') {
+      const note = prompt('سبب رفع متابعة الثقة');
+      if (!note) return;
+      await api(`/api/admin/users/${button.dataset.user}/lift-trust-probation`, { method: 'POST', body: { note } });
+      await refresh('رفعنا متابعة الثقة');
+    }
     if (action === 'admin-confirm-purchase') { await api(`/api/admin/point-purchases/${button.dataset.id}/confirm`, { method: 'POST', body: {} }); await refresh('أكدنا الشراء وزودنا النقاط'); }
     if (action === 'admin-reject-purchase') { await api(`/api/admin/point-purchases/${button.dataset.id}/reject`, { method: 'POST', body: {} }); await refresh('رفضنا طلب الشراء'); }
-  } catch (error) { toast(error.message); }
+  } catch (error) { toast(friendlyErrorMessage(error)); }
   finally { button.disabled = false; }
 });
 
 document.addEventListener('submit', async (event) => {
+  if (event.target.id === 'saved-address-form') {
+    event.preventDefault(); const f = new FormData(event.target);
+    try { await api('/api/me/addresses', { method:'POST', body:{ label:f.get('label'), kind:f.get('kind'), address:f.get('address'), notes:f.get('notes')||'',
+      lat: state.addressPin?.lat ?? '', lng: state.addressPin?.lng ?? '', pinConfirmed: f.get('pinConfirmed')==='1', isDefault: f.get('isDefault')==='1' } });
+      state.addressPin=null; await loadOrders(); render(false); toast('اتحفظ العنوان');
+    } catch(e){ toast(friendlyErrorMessage(e)); } return;
+  }
   const form = event.target;
   if (!form.id && !form.className) return;
   event.preventDefault();
@@ -1539,12 +1847,12 @@ document.addEventListener('submit', async (event) => {
       await refresh('اتبعت التقييم');
     }
     if (form.classList.contains('complaint-form')) {
-      await api(`/api/orders/${form.dataset.order}/complaint`, { method: 'POST', body: data });
-      await refresh('اتبعت الشكوى للإدارة');
+      const result = await api(`/api/orders/${form.dataset.order}/complaint`, { method: 'POST', body: data });
+      await refresh(result.message || 'اتبعت الشكوى للإدارة');
     }
     if (form.id === 'buy-points-form') {
       const result = await api('/api/captain/points/purchase', { method: 'POST', body: { points: Number(data.points) } });
-      toast(result.message || 'اتسجل طلب شراء النقاط'); await refresh();
+      toast(safeUserMessage(result.message, 'اتسجل طلب شراء النقاط')); await refresh();
     }
     if (form.id === 'verification-form') {
       await api('/api/me/verification', { method: 'POST', body: data });
@@ -1558,7 +1866,13 @@ document.addEventListener('submit', async (event) => {
       await api(`/api/admin/complaints/${form.dataset.id}/status`, { method: 'POST', body: { status: data.status, note: data.note, outcome: data.outcome } });
       await refresh('اتحدثت الشكوى');
     }
-  } catch (error) { toast(error.message); }
+    if (form.classList.contains('trust-incident-form')) {
+      const body = { decision: data.decision, type: data.type, severity: data.severity, note: data.note };
+      if (data.restriction) body.restriction = data.restriction;
+      await api(`/api/admin/incidents/${form.dataset.id}/review`, { method: 'POST', body });
+      await refresh('اتسجل قرار واقعة الثقة');
+    }
+  } catch (error) { toast(friendlyErrorMessage(error)); }
   finally { if (submitButton) submitButton.disabled = false; }
 });
 

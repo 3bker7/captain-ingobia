@@ -6,9 +6,13 @@
 
 - `GET /api/health` — حالة API وقاعدة البيانات والإصدار و`requestId`؛ يرجع `503` عند تعذر قاعدة البيانات.
 - `GET /api/version` — نفس بيانات الإصدار/الصحة لفحوص النشر والمراقبة.
-- `GET /api/config` — حدود الأجرة والنقاط وشرائح الرسوم وحالة مزودي الخرائط/الدفع/الإشعارات دون أسرار.
-- `GET /api/rankings/captains`
-- `GET /api/rankings/customers`
+- `GET /api/config` — حدود الأجرة والنقاط وشرائح الرسوم وحالة مزودي الخرائط/الدفع/الإشعارات دون أسرار، و`trust` بحدود الثقة (`newUserCompletedOrders: 3`, `limitedPurchaseEgp: 500`, `purchasedPointsExcluded: true`).
+- `GET /api/rankings/captains` — أفضل 100 بعد 50 طلبًا مكتملًا؛ كل صف يشمل `trust` والشارات دون بريد/هاتف/كود دعوة/إعفاءات.
+- `GET /api/rankings/customers` — بعد 3 طلبات مكتملة ونقاط ثقة فعلية؛ نفس حماية الخصوصية.
+
+## الثقة
+
+كل مستخدم في `user`/`offer.captain`/`order.customer`/`order.captain`/الترتيب يحمل `trust`: `{ score|null, level, label, isNew, confidence, badges[], factors[], probation, explanation }`. قبل 3 طلبات مكتملة `score: null` والمستوى «جديد». العوامل عربية قصيرة: طلبات مكتملة، تقييم معدّل، إلغاء ذاتي، التزام بالوقت، تحقق وعمر حساب، وقائع مثبتة، ومنع تلاعب. شراء نقاط التفاوض مستبعد، وتكرار نفس الطرف مخفض الوزن. سبب المتابعة التفصيلي لصاحب الحساب والإدارة فقط. راجع `docs/TRUST.md`.
 - `GET /api/places/search?q=...` — بحث أماكن للمستخدم المسجل، مع بديل إدخال يدوي عند الفشل.
 
 ## الحساب
@@ -45,7 +49,7 @@
 - `POST /api/orders/:id/cancel`
 - `POST /api/orders/:id/dispute`
 - `POST /api/orders/:id/rating` — بعد الاكتمال فقط ومرة واحدة لكل طرف.
-- `POST /api/orders/:id/complaint`
+- `POST /api/orders/:id/complaint` — `{ category: theft|fraud|safety|damage|delay|no_show|abuse|payment|quality|other, details }`؛ ينشئ شكوى وواقعة ثقة `reported` ويرجع `trustIncidentId`. لا أثر على الثقة قبل إثبات الإدارة.
 
 ## نقاط الكابتن
 
@@ -55,12 +59,15 @@
 
 ## الإدارة
 
-- `GET /api/admin/dashboard` — يشمل مؤشرات النزاعات ومراجعة التحقق والاحتيال.
+- `GET /api/admin/dashboard` — يشمل مؤشرات النزاعات ومراجعة التحقق والاحتيال، و`stats.openTrustIncidents` و`stats.probationUsers` وقائمة `trustIncidents`.
 - `POST /api/admin/users/:id/verify|reject-verification|request-verification-changes|suspend|activate|lift-order-suspension` — قرارات التحقق من `pending` فقط؛ الرفض/طلب التعديل يتطلبان `note` ويُبلَّغ الكابتن.
 - `POST /api/admin/point-purchases/:id/confirm|reject` — بديل يدوي مدقق؛ التأكيد لا يضيف النقاط مرتين.
 - `POST /api/admin/users/:id/phone-verification/confirm|reject` — بديل يدوي لتوثيق الهاتف، يتطلب `note`.
 - `POST /api/admin/fee-tiers` — إضافة شريحة غير متداخلة، خصوصًا فوق 200 جنيه.
 - `POST /api/admin/fee-tiers/:id/deactivate` — تعطيل شريحة مع تدقيق؛ الأجور داخلها تحتاج بديلًا قبل قبول عروضها.
+- `POST /api/admin/incidents` — إنشاء واقعة ثقة إدارية `{ userId, type, severity, details, orderId?, evidenceNote?, decision?: proven, note? }`.
+- `POST /api/admin/incidents/:id/review` — `{ decision: under_review|proven|rejected|resolved, note, type?, severity?, restriction?, probationDays?, pauseDays? }`؛ القرارات النهائية تتطلب `note`. الإثبات يطبق متابعة/قيدًا متناسبًا ويزامن الشكوى المرتبطة.
+- `POST /api/admin/users/:id/lift-trust-probation` — رفع متابعة الثقة بسبب `note` مكتوب ومدقق.
 - `POST /api/admin/complaints/:id/status` — `{ status, note?, outcome?: resume|cancel }`. الحالات النهائية تتطلب `note`؛ نزاع الطلب يعود لحالته قبل النزاع عند `resume` أو يُلغى عند `cancel`، ويُبلَّغ الطرفان.
 - `GET /api/admin/export/orders|users|ledger|complaints.csv` — تصدير CSV إداري محدود ومدقق، مع حماية من صيغ جداول البيانات.
 
@@ -78,9 +85,17 @@
 - `422` عند أجرة أقل من 30 أو أجرة فوق 200 دون شريحة رسوم إدارية.
 - `409` مع `code: account_exists` عند محاولة Google ببريد حساب قائم غير مرتبط.
 - `403` عند تقديم كابتن غير موثق عرضًا، أو كابتن بلا سيارة/لوحة على مشوار.
+- `403` مع `code: trust_orders_paused` أثناء إيقاف طلبات بعد واقعة خطيرة مثبتة، و`code: trust_limited_value` عند تجاوز حد مشتريات 500 جنيه أثناء المتابعة المتوسطة.
 
 ## صفحات عامة
 
 - `/privacy` — سياسة الخصوصية.
 - `/customer-terms` — بنود العملاء (تشمل المشاوير).
 - `/captain-guide` — دليل الكباتن (يشمل المشاوير والترخيص والتأمين).
+
+## Saved addresses, recent places, pins
+- `GET/POST /api/me/addresses`, `POST /api/me/addresses/:id/default`, `DELETE /api/me/addresses/:id` (customer, owner-only, max 20, one default).
+- `GET /api/me/recent-places?limit=8` — only from the customer's real non-cancelled orders.
+- Coordinates require `pickupPinConfirmed`/`dropoffPinConfirmed`; `0,0` and out-of-range rejected.
+- `distanceKm`/`distanceFromCaptainKm` are straight-line estimates only, never road distance or ETA.
+- `GET /api/places/search?q=&lat=&lng=` optional bias; failure returns manual fallback, never fake places.

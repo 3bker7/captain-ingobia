@@ -85,11 +85,11 @@ test('all existing API-backed actions remain wired', () => {
 });
 
 test('design tokens, touch targets, safe area, and cache version are present', () => {
-  for (const token of ['#0f766e', '#0b4f49', '#f4f7f6', '#101816', '#f59e0b']) assert.ok(css.includes(token));
+  for (const token of ['#087f6f', '#f7f3ea', '#121a18', '#63d6be', '#ffc46b']) assert.ok(css.includes(token));
   assert.match(css, /min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.match(sw, /ingobia-v9/);
+  assert.match(sw, /ingobia-v12/);
 });
 
 test('passenger ride is a primary service with 3-step creation and safety copy', () => {
@@ -136,4 +136,69 @@ test('mobile audit: clear hierarchy, custom fare, collapsed optional ride fields
   assert.match(app, /prefers-color-scheme: dark/);
   assert.match(app, /addEventListener\?\.\('change'/);
   assert.equal((app.match(/data-register-gender=/g) || []).length, 2, 'one gender choice only');
+});
+
+test('Google auth CSP, same-domain helper proxy, and Arabic-only errors', () => {
+  const headers = fs.readFileSync(path.join(root, 'public/_headers'), 'utf8');
+  const proxy = fs.readFileSync(path.join(root, 'functions/__/auth/[[path]].js'), 'utf8');
+  assert.match(headers, /script-src[^;]*https:\/\/apis\.google\.com/);
+  assert.match(headers, /connect-src[^;]*https:\/\/apis\.google\.com/);
+  assert.match(headers, /connect-src[^;]*https:\/\/identitytoolkit\.googleapis\.com/);
+  assert.match(headers, /frame-src 'self' https:\/\/accounts\.google\.com https:\/\/captain-ingobia\.firebaseapp\.com/);
+  assert.match(googleAuth, /location\.hostname === 'ingobia\.pages\.dev'/);
+  assert.match(googleAuth, /auth\/internal-error/);
+  assert.match(proxy, /captain-ingobia\.firebaseapp\.com/);
+  assert.match(proxy, /redirect: 'manual'/);
+  assert.match(sw, /__\/auth\//);
+  for (const code of ['auth/internal-error','auth/popup-blocked','auth/too-many-requests','auth/web-storage-unsupported','auth/missing-initial-state']) {
+    assert.ok(app.includes(code), `missing Arabic mapping ${code}`);
+  }
+  assert.doesNotMatch(app, /return messages\[error\?\.code\] \|\| error\?\.message/);
+  assert.match(app, /Never expose Firebase\/Google technical text/);
+});
+
+test('PWA install genuine, manifest/icons/SW, no raw errors, design system', () => {
+  const fs = require('node:fs'); const path = require('node:path');
+  const root = path.join(__dirname, '..', 'public');
+  const manifest = JSON.parse(fs.readFileSync(path.join(root,'manifest.webmanifest'),'utf8'));
+  assert.equal(manifest.start_url,'/'); assert.equal(manifest.scope,'/'); assert.equal(manifest.display,'standalone');
+  assert.ok(manifest.icons.some(i=>i.sizes==='192x192'&&i.type==='image/png'));
+  assert.ok(manifest.icons.some(i=>i.purpose==='maskable'));
+  for (const [f,dim] of [['icon-192.png',192],['icon-512.png',512],['icon-maskable-512.png',512],['apple-touch-icon.png',180]]) {
+    const b=fs.readFileSync(path.join(root,f)); assert.equal(b.subarray(1,4).toString(),'PNG');
+    assert.equal(b.readUInt32BE(16),dim); assert.equal(b.readUInt32BE(20),dim);
+  }
+  const sw=fs.readFileSync(path.join(root,'sw.js'),'utf8');
+  assert.match(sw,/ingobia-v1[0-9]/); assert.match(sw,/icon-maskable-512/); assert.match(sw,/manifest\.webmanifest/);
+  const app=fs.readFileSync(path.join(root,'app.js'),'utf8');
+  assert.match(app,/state\.installPrompt \? '<button[^>]*install-app/);
+  assert.match(app,/طريقة التثبيت على جهازي/); assert.match(app,/isStandaloneApp/);
+  assert.match(app,/auth\/internal-error/); assert.doesNotMatch(app,/toast\(error\.message\)/);
+  assert.match(app,/data-saved-address-prefix/); assert.match(app,/recent-places/); assert.match(app,/pin-confirm|PinConfirmed/);
+  const css=fs.readFileSync(path.join(root,'styles.css'),'utf8');
+  assert.match(css,/color-scheme:only light/); assert.match(css,/--toast-bg/);
+  assert.match(css,/prefers-reduced-motion:reduce/); assert.match(css,/hero-ride/);
+});
+
+test('Instinct live review: install strip, estimate, gender labels, confirmation, other passenger, service order', () => {
+  assert.match(app, /state\.view === 'home' && state\.installPrompt/);
+  assert.doesNotMatch(app, /startCreate\(\{ type: 'pickup_delivery', purchaseEstimate: '0' \}\)/);
+  assert.match(app, /id="purchase-estimate"[^>]*placeholder="مثال: 200"/);
+  assert.match(app, /اكتب قيمة المشتريات المتوقعة، أو 0 لو مفيش قيمة/);
+  assert.match(app, /لسه ناقص قيمة الحاجة/);
+  assert.match(app, /نوع الراكب[\s\S]*راكب راجل[\s\S]*راكبة ست/);
+  assert.match(app, /نوع الكابتن المفضل[\s\S]*كابتن راجل[\s\S]*كابتن ست/);
+  assert.match(app, /\['نوع المركبة'/);
+  assert.match(app, /\['مستوى المركبة'/);
+  assert.match(app, /passengerRelationship === 'other' \? 'open'/);
+  assert.match(app, /اسم الشخص اللي هيركب/);
+  assert.match(app, /if \(rel === 'other'\) document\.getElementById\('passenger-name'\)\?\.focus\(\)/);
+  const homeOrder = [...app.matchAll(/data-action="start-(ride|purchase|delivery)"/g)].map((m) => m[1]);
+  assert.deepEqual(homeOrder.slice(0, 3), ['ride', 'purchase', 'delivery']);
+  const createOrder = [...app.matchAll(/data-order-type="(ride|purchase|pickup_delivery)"/g)].map((m) => m[1]);
+  assert.deepEqual(createOrder.slice(0, 3), ['ride', 'purchase', 'pickup_delivery']);
+  assert.match(app, /ride: 'وصلني', purchase: 'اشتريلي', pickup_delivery: 'وصّل حاجة'/);
+  assert.match(app, /أكتر من 105 ج/);
+  assert.doesNotMatch(app, /مبلغ تاني/);
+  assert.doesNotMatch(app, /toast\(error\.message\)/);
 });

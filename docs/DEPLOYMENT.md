@@ -64,6 +64,7 @@ GitHub Actions اليدوي في `.github/workflows/deploy-firebase-hosting.yml`
 - `worker/migrations/0003_waslny_safety.sql` — نوع المستخدم وإيقاف الطلبات ومخالفات سلامة وصلني.
 - `worker/migrations/0004_passenger_gender.sql` — الراكب الفعلي والركاب المحفوظون والمستلم.
 - `worker/migrations/0005_hardening_indexes.sql` — فهارس الجلسات والطلبات والتدقيق والإشعارات.
+- `worker/migrations/0009_trust_rank.sql` — أعمدة متابعة الثقة في `users` وجدول `trust_incidents` وفهارسه. الـ Worker ينشئها دفاعيًا وقت التشغيل أيضًا، لكن طبّق الترحيل صراحة على D1 الإنتاجي وتحقق منه قبل الاعتماد على مراجعة الوقائع إنتاجيًا.
 - `worker/migrations/0002_rides.sql` — إعادة بناء جدول `orders` في قواعد D1 القديمة حتى يسمح قيد النوع بـ `ride`، مع أعمدة الركاب وتفضيل السيارة ومحطات التوقف. **يجب تشغيله على D1 الإنتاجي قبل قبول مشاوير**؛ الـ Worker يضيف الأعمدة تلقائيًا لكنه لا يستطيع تعديل قيد CHECK القديم.
 
 قواعد Firestore وStorage مغلقة عمدًا: الخادم مصدر الحقيقة للفلوس والمزاد، ولا وصول مباشر من العميل حتى تُصمم قواعد دقيقة. FCM يحتاج مشروع Firebase ومفاتيح إشعارات وربط أجهزة المستخدمين؛ لا يُفعّل بمجرد وجود `firebase.json`.
@@ -133,3 +134,10 @@ npm run backup:d1
 ## حماية المعدل
 
 حدود التطبيق منفصلة حسب العملية، لكن ذاكرة Worker ليست عالمية. قبل الإطلاق التجاري فعّل Cloudflare WAF/Rate Limiting على مسارات الدخول والتسجيل وGoogle وإنشاء الطلبات، مع تنبيهات عند موجات 401/403/429.
+
+## Google sign-in on Cloudflare Pages
+
+- Firebase Authentication: Google provider enabled; authorized domain `ingobia.pages.dev`.
+- Google Cloud OAuth web client: authorized redirect URI must include `https://ingobia.pages.dev/__/auth/handler` before deploying the same-domain `authDomain` build.
+- Pages Function `functions/__/auth/[[path]].js` transparently proxies `/__/auth/*` to `captain-ingobia.firebaseapp.com`; this is required for redirect sign-in in browsers blocking third-party storage.
+- CSP must allow Firebase/Google Auth script, connect, frame, and form-action origins in `public/_headers`.

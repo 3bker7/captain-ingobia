@@ -25,7 +25,7 @@ async function register(role, extra = {}) {
 async function makeOrder(fare = 50, purchaseEstimate = 200) {
   const result = await req('/api/orders', { method: 'POST', token: customer.token, body: {
     type: 'purchase', placeName: 'محل اختبار', pickupAddress: 'الزقازيق', dropoffAddress: 'القاهرة',
-    pickupLat: 30.5877, pickupLng: 31.502, dropoffLat: 30.0444, dropoffLng: 31.2357,
+    pickupLat: 30.5877, pickupLng: 31.502, pickupPinConfirmed: true, dropoffLat: 30.0444, dropoffLng: 31.2357, dropoffPinConfirmed: true,
     details: 'غرض اختبار', quantity: '1', purchaseEstimate, proposedFare: fare,
     platformFee: 0, finalFare: 1, // client tampering must be ignored by server
   }});

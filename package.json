@@ -6,12 +6,26 @@
   "name": "captain-ingobia",
   "private": true,
   "scripts": {
-    "check": "node --check src/server.js && node --check src/domain.js && node --check src/firebase-auth.js && node --check src/providers.js && node --check public/app.js && node --experimental-vm-modules -e \"const fs=require('fs'),vm=require('vm');new vm.SourceTextModule(fs.readFileSync('public/google-auth.js','utf8'))\" && node --check worker/src/index.js && bash -n scripts/backup-d1.sh",
+    "check": "node --check src/server.js && node --check src/domain.js && node --check src/firebase-auth.js && node --check src/providers.js && node --check public/app.js && node --check public/native-notifications.js && node --experimental-vm-modules -e \"const fs=require('fs'),vm=require('vm');new vm.SourceTextModule(fs.readFileSync('public/google-auth.js','utf8'))\" && node --check worker/src/index.js && bash -n scripts/backup-d1.sh",
     "dev": "node --watch src/server.js",
     "start": "node --env-file-if-exists=.env src/server.js",
     "test": "node --test tests/*.test.js",
-    "backup:d1": "bash scripts/backup-d1.sh"
+    "backup:d1": "bash scripts/backup-d1.sh",
+    "cap:sync": "cap sync android",
+    "android:apk": "bash scripts/build-android-apk.sh"
   },
   "type": "commonjs",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "dependencies": {
+    "@capacitor/android": "8.7.2",
+    "@capacitor/app": "8.1.3",
+    "@capacitor/core": "8.7.2",
+    "@capacitor/keyboard": "8.0.7",
+    "@capacitor/local-notifications": "8.3.2",
+    "@capacitor/push-notifications": "8.1.4",
+    "@capacitor/splash-screen": "8.0.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.7.2"
+  }
 }

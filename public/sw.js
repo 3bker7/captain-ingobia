@@ -1,5 +1,5 @@
-const CACHE = 'ingobia-v9';
-const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/api-config.js', '/firebase-config.js', '/google-auth.js', '/privacy', '/customer-terms', '/captain-guide', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/logo-lockup.svg'];
+const CACHE = 'ingobia-v12';
+const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/api-config.js', '/firebase-config.js', '/google-auth.js', '/native-notifications.js', '/privacy', '/customer-terms', '/captain-guide', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg'];
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
 });
@@ -15,7 +15,7 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/__/auth/')) return;
   event.respondWith(fetch(request).then((response) => {
     if (response.ok && response.type === 'basic') {
       const copy = response.clone();

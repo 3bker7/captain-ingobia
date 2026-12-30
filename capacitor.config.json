@@ -31,6 +31,19 @@
     "Keyboard": {
       "resize": "body",
       "resizeOnFullScreen": true
+    },
+    "PushNotifications": {
+      "presentationOptions": [
+        "badge",
+        "sound",
+        "alert",
+        "banner",
+        "list"
+      ]
+    },
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_ingobia",
+      "iconColor": "#0F766E"
     }
   }
 }
