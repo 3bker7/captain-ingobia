@@ -9,6 +9,9 @@ const root = path.join(__dirname, '..');
 const app = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'public/styles.css'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'public/sw.js'), 'utf8');
+const googleAuth = fs.readFileSync(path.join(root, 'public/google-auth.js'), 'utf8');
+const redirects = fs.readFileSync(path.join(root, 'public/_redirects'), 'utf8');
+const index = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
 
 test('home is rich, task-first, and free of explanatory walls', () => {
   for (const copy of ['عايز إيه النهارده؟', 'اشتريلي', 'وصّل حاجة', 'صيدلية', 'سوبر ماركت', 'اطلب تاني', 'أماكن طلبت منها']) {
@@ -32,11 +35,34 @@ test('create order has exactly three named steps and separate money', () => {
   assert.match(app, /ابعت للكباتن/);
 });
 
-test('legal detail lives in dedicated privacy and terms views', () => {
-  assert.match(app, /function privacyView\(\)/);
-  assert.match(app, /function termsView\(\)/);
-  assert.match(app, /سياسة الخصوصية/);
-  assert.match(app, /الشروط والأحكام/);
+test('standalone legal pages have shareable routes and formal copy', () => {
+  for (const fn of ['privacyView', 'customerTermsView', 'captainGuideView']) {
+    assert.match(app, new RegExp(`function ${fn}\\(\\)`));
+  }
+  for (const copy of ['سياسة الخصوصية', 'بنود العملاء', 'دليل الكباتن', '3 محاولات تفاوض مجانية', 'النقطة الإضافية بسعر 5 جنيهات']) {
+    assert.ok(app.includes(copy), `missing ${copy}`);
+  }
+  for (const route of ['/privacy', '/customer-terms', '/captain-guide']) {
+    assert.ok(app.includes(route), `missing route ${route}`);
+    assert.ok(redirects.includes(`${route} /index.html 200`), `missing redirect ${route}`);
+    assert.ok(sw.includes(route), `missing SW route ${route}`);
+  }
+});
+
+test('public copy contains no owner or internal notes', () => {
+  assert.doesNotMatch(app, /احمد|أحمد|مزودي خدمة فعليين|دون مفاتيح|حسابك في انجوبيا|العميل ينشر ويختار|عنوان API|الدفع لسه مش مفعّل|الصافي يحتاج إعداد إدارة|تشغيلية أولية/);
+  assert.match(app, /المتابعة باستخدام Google/);
+  assert.match(app, /أو بالبريد وكلمة المرور/);
+});
+
+test('Google sign-in uses Firebase popup with redirect fallback and backend exchange', () => {
+  assert.match(googleAuth, /signInWithPopup/);
+  assert.match(googleAuth, /signInWithRedirect/);
+  assert.match(googleAuth, /getRedirectResult/);
+  assert.match(googleAuth, /getIdToken\(true\)/);
+  assert.match(app, /\/api\/auth\/google/);
+  assert.match(app, /pendingCreate = false; state\.createStep = 3/);
+  assert.match(index, /google-auth\.js/);
 });
 
 test('no fake trust, ETA, nearby-count, or featured-offer claims', () => {
@@ -46,7 +72,7 @@ test('no fake trust, ETA, nearby-count, or featured-offer claims', () => {
 test('all existing API-backed actions remain wired', () => {
   const endpoints = [
     '/api/config', '/api/me', '/api/orders/mine', '/api/orders/open', '/api/rankings/captains',
-    '/api/auth/login', '/api/auth/register', '/api/auth/logout', '/api/orders',
+    '/api/auth/login', '/api/auth/register', '/api/auth/google', '/api/auth/logout', '/api/me/phone', '/api/orders',
     '/offers', '/accept-offer', '/reject-offer', '/transition', '/purchase',
     '/price-approval', '/confirm-receipt', '/cancel', '/dispute', '/rating', '/complaint',
     '/api/captain/points/purchase', '/api/me/verification', '/api/places/search',
@@ -63,5 +89,33 @@ test('design tokens, touch targets, safe area, and cache version are present', (
   assert.match(css, /min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.match(sw, /ingobia-v2/);
+  assert.match(sw, /ingobia-v4/);
+});
+
+test('passenger ride is a primary service with 3-step creation and safety copy', () => {
+  for (const copy of ['اطلب مشوار', 'منين؟ لفين؟', 'أجرة المشوار اللي تقترحها', 'تأكيد المشوار',
+    'عدد الركاب', 'راجع رقم لوحة السيارة', 'start-ride', "type: 'ride'"]) {
+    assert.ok(app.includes(copy), `missing ride copy ${copy}`);
+  }
+  assert.match(app, /hero-actions three/);
+  assert.match(app, /المشاوير والسلامة/);
+  assert.match(app, /الترخيص والتأمين/);
+  assert.doesNotMatch(app, /لا تقدم انجوبيا نقل أشخاص/);
+});
+
+test('theme toggle: system default, persistence, pre-paint, meta and color-scheme', () => {
+  assert.match(index, /name="color-scheme" content="light dark"/);
+  assert.match(index, /localStorage\.getItem\('ingobia_theme'\)/);
+  assert.match(index, /prefers-color-scheme: dark/);
+  assert.match(index, /document\.documentElement\.dataset\.theme/);
+  assert.ok(index.indexOf('ingobia_theme') < index.indexOf('/styles.css'), 'pre-paint script must run before CSS');
+  assert.match(app, /data-action="toggle-theme"/);
+  assert.match(app, /تفعيل الوضع الليلي/);
+  assert.match(app, /تفعيل الوضع النهاري/);
+  assert.match(app, /localStorage\.setItem\('ingobia_theme', next\)/);
+  assert.match(app, /document\.documentElement\.style\.colorScheme = next/);
+  assert.match(app, /meta\[name="theme-color"\]/);
+  assert.match(css, /html\[data-theme="dark"\]/);
+  assert.match(css, /color-scheme:dark/);
+  assert.match(css, /color-scheme:light/);
 });

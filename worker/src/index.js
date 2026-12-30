@@ -28,24 +28,45 @@ export function cairoDateKey(date = new Date()) {
 }
 export function validateOrderInput(input = {}) {
   const errors = [];
-  if (!['purchase', 'pickup_delivery'].includes(input.type)) errors.push('نوع الطلب غير صحيح');
-  if (!String(input.placeName || '').trim()) errors.push('اسم المكان مطلوب');
-  if (!String(input.pickupAddress || '').trim()) errors.push('عنوان الاستلام مطلوب');
-  if (!String(input.dropoffAddress || '').trim()) errors.push('عنوان التسليم مطلوب');
-  if (!String(input.details || '').trim()) errors.push('تفاصيل الغرض مطلوبة');
-  const purchaseEstimate = money(input.purchaseEstimate);
+  const type = input.type;
+  if (!['purchase', 'pickup_delivery', 'ride'].includes(type)) errors.push('نوع الطلب غير صحيح');
+  const isRide = type === 'ride';
+  if (!isRide && !String(input.placeName || '').trim()) errors.push('اسم المكان مطلوب');
+  if (!String(input.pickupAddress || '').trim()) errors.push(isRide ? 'مكان الركوب مطلوب' : 'عنوان الاستلام مطلوب');
+  if (!String(input.dropoffAddress || '').trim()) errors.push(isRide ? 'الوجهة مطلوبة' : 'عنوان التسليم مطلوب');
+  if (!isRide && !String(input.details || '').trim()) errors.push('تفاصيل الغرض مطلوبة');
+  const purchaseEstimate = isRide ? 0 : money(input.purchaseEstimate);
   const proposedFare = money(input.proposedFare);
   if (purchaseEstimate === null || purchaseEstimate < 0) errors.push('قيمة المشتريات غير صحيحة');
   if (proposedFare === null || proposedFare < MIN_CAPTAIN_FARE) {
     errors.push(`الحد الأدنى لأجرة الكابتن ${MIN_CAPTAIN_FARE} جنيهًا`);
   }
+  let passengerCount = null;
+  let vehiclePreference = null;
+  let stops = null;
+  if (isRide) {
+    passengerCount = Number(input.passengerCount ?? 1);
+    if (!Number.isInteger(passengerCount) || passengerCount < 1 || passengerCount > 8) {
+      errors.push('عدد الركاب من 1 إلى 8');
+    }
+    vehiclePreference = String(input.vehiclePreference || 'standard').trim();
+    if (!['standard', 'comfort', 'family'].includes(vehiclePreference)) {
+      errors.push('تفضيل السيارة غير صحيح');
+    }
+    stops = String(input.stops || '').trim() || null;
+    if (stops && stops.length > 300) errors.push('محطات التوقف طويلة جدًا');
+  }
   for (const key of ['pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng']) {
-    if (input[key] !== undefined && input[key] !== null && input[key] !== '' && !Number.isFinite(Number(input[key]))) {
+    if (input[key] !== undefined && input[key] !== null && input[key] !== ''
+      && !Number.isFinite(Number(input[key]))) {
       errors.push('إحداثيات الموقع غير صحيحة');
       break;
     }
   }
-  return { ok: errors.length === 0, errors, purchaseEstimate, proposedFare };
+  return {
+    ok: errors.length === 0, errors, purchaseEstimate, proposedFare,
+    passengerCount, vehiclePreference, stops,
+  };
 }
 export function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {
   const amount = money(fare);
@@ -134,6 +155,71 @@ export async function verifyPassword(password, stored) {
   for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
   return diff === 0;
 }
+
+export const FIREBASE_JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+let firebaseJwksCache = { keys: null, expiresAt: 0 };
+function googleAuthError(message = 'تعذر التحقق من حساب Google') {
+  const error = httpError(401, message);
+  error.code = 'invalid_google_token';
+  return error;
+}
+function decodeJwtJson(segment) {
+  try {
+    const padded = segment.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(segment.length / 4) * 4, '=');
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(padded), (c) => c.charCodeAt(0))));
+  } catch { throw googleAuthError(); }
+}
+function base64UrlToBytes(value) {
+  const padded = value.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(value.length / 4) * 4, '=');
+  return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+}
+async function fetchFirebaseJwks(fetchImpl = fetch) {
+  if (firebaseJwksCache.keys && Date.now() < firebaseJwksCache.expiresAt) return firebaseJwksCache.keys;
+  const response = await fetchImpl(FIREBASE_JWKS_URL, { headers: { Accept: 'application/json' } });
+  if (!response.ok) throw googleAuthError('تعذر التحقق من حساب Google الآن');
+  const body = await response.json();
+  if (!Array.isArray(body.keys)) throw googleAuthError();
+  const maxAge = Number(String(response.headers.get('cache-control') || '').match(/max-age=(\d+)/)?.[1] || 3600);
+  firebaseJwksCache = { keys: body.keys, expiresAt: Date.now() + Math.max(60, maxAge) * 1000 };
+  return body.keys;
+}
+export async function verifyFirebaseGoogleIdToken(idToken, options = {}) {
+  const projectId = options.projectId || 'captain-ingobia';
+  const nowSeconds = Math.floor((options.nowMs ?? Date.now()) / 1000);
+  const parts = String(idToken || '').split('.');
+  if (parts.length !== 3) throw googleAuthError();
+  const header = decodeJwtJson(parts[0]);
+  const payload = decodeJwtJson(parts[1]);
+  if (header.alg !== 'RS256' || !header.kid) throw googleAuthError();
+  if (payload.aud !== projectId) throw googleAuthError();
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) throw googleAuthError();
+  if (!payload.sub || typeof payload.sub !== 'string') throw googleAuthError();
+  if (!Number.isFinite(payload.exp) || payload.exp <= nowSeconds) throw googleAuthError('انتهت جلسة Google، حاول مرة أخرى');
+  if (!Number.isFinite(payload.iat) || payload.iat > nowSeconds + 60) throw googleAuthError();
+  if (!Number.isFinite(payload.auth_time) || payload.auth_time > nowSeconds + 60) throw googleAuthError();
+  if (payload.firebase?.sign_in_provider !== 'google.com') throw googleAuthError();
+  const email = String(payload.email || '').trim().toLowerCase();
+  if (!email || payload.email_verified !== true) throw googleAuthError('يلزم بريد Google موثّق');
+  const keys = options.jwks || await fetchFirebaseJwks(options.fetchImpl);
+  const jwk = keys.find((key) => key.kid === header.kid && key.kty === 'RSA');
+  if (!jwk) throw googleAuthError();
+  let valid = false;
+  try {
+    const publicKey = await crypto.subtle.importKey(
+      'jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'],
+    );
+    valid = await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5', publicKey, base64UrlToBytes(parts[2]),
+      encoder.encode(`${parts[0]}.${parts[1]}`),
+    );
+  } catch { valid = false; }
+  if (!valid) throw googleAuthError();
+  return {
+    subject: payload.sub, email,
+    name: String(payload.name || '').trim(),
+    picture: typeof payload.picture === 'string' ? payload.picture : null,
+  };
+}
 const newId = (prefix) => `${prefix}_${crypto.randomUUID()}`;
 const referralCode = () => `ING-${bytesToHex(crypto.getRandomValues(new Uint8Array(4))).toUpperCase()}`;
 function httpError(status, message) {
@@ -173,6 +259,12 @@ async function ensureSeedData(db, env) {
     ['tier_default_50_100', 50, 100, 10],
     ['tier_default_101_200', 101, 200, 15],
   ];
+  await db.run(`CREATE TABLE IF NOT EXISTS auth_identities (
+    provider TEXT NOT NULL, subject TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id), email TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY(provider, subject), UNIQUE(provider, user_id)
+  )`);
   await db.batch(tiers.map(([id, min, max, fee]) => [
     `INSERT OR IGNORE INTO fee_tiers(id,min_fare,max_fare,fee,active,created_by,created_at)
      VALUES(?,?,?,?,1,'system',?)`,
@@ -317,7 +409,13 @@ class ApiContext {
     if (!user) return null;
     const stats = await this.userStats(user.id);
     return {
-      id: user.id, role: user.role, name: user.name, phone: user.phone, email: user.email,
+      id: user.id, role: user.role, name: user.name,
+      phone: String(user.phone || '').startsWith('google:') ? '' : user.phone,
+      needsPhone: String(user.phone || '').startsWith('google:'),
+      authProvider: (await this.db.one(
+        'SELECT provider FROM auth_identities WHERE user_id=?', user.id,
+      ))?.provider || 'password',
+      email: user.email,
       status: user.status, verificationStatus: user.verification_status,
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
       referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders,
@@ -351,6 +449,7 @@ class ApiContext {
       id: offer.id, orderId: offer.order_id, captainId: offer.captain_id,
       captain: captain ? {
         id: captain.id, name: captain.name, vehicleType: captain.vehicle_type,
+        vehiclePlate: captain.vehicle_plate,
         stats, rankingEligible: stats.completedOrders >= RANKING_MIN_COMPLETED,
       } : null,
       kind: offer.kind, fare: offer.fare, status: offer.status,
@@ -373,25 +472,28 @@ class ApiContext {
       id: order.id, type: order.type, status: order.status,
       customer: customer ? {
         id: customer.id, name: customer.name,
-        phone: viewer && (viewer.id === customer.id || viewer.id === order.captain_id || viewer.role === 'admin') ? customer.phone : undefined,
+        phone: viewer && (viewer.id === customer.id || viewer.id === order.captain_id || viewer.role === 'admin') ? (String(customer.phone || '').startsWith('google:') ? '' : customer.phone) : undefined,
         stats: customerStats,
       } : null,
       captain: captain ? {
         id: captain.id, name: captain.name,
-        phone: viewer && (viewer.id === captain.id || viewer.id === order.customer_id || viewer.role === 'admin') ? captain.phone : undefined,
-        vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, stats: captainStats,
+        phone: viewer && (viewer.id === captain.id || viewer.id === order.customer_id || viewer.role === 'admin') ? (String(captain.phone || '').startsWith('google:') ? '' : captain.phone) : undefined,
+        vehicleType: captain.vehicle_type,
+        vehiclePlate: captain.vehicle_plate, vehiclePlate: captain.vehicle_plate, stats: captainStats,
       } : null,
       placeName: order.place_name, pickupAddress: order.pickup_address, dropoffAddress: order.dropoff_address,
       pickupLat: order.pickup_lat, pickupLng: order.pickup_lng,
       dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng,
       distanceKm: haversineKm(order.pickup_lat, order.pickup_lng, order.dropoff_lat, order.dropoff_lng),
       details: order.details, quantity: order.quantity, notes: order.notes,
+      passengerCount: order.passenger_count, vehiclePreference: order.vehicle_preference,
+      stops: order.stops,
       purchaseEstimate: order.purchase_estimate, proposedFare: order.proposed_fare, finalFare: order.final_fare,
       actualPurchaseAmount: order.actual_purchase_amount, invoiceData: order.invoice_data,
       substituteText: order.substitute_text, priceApprovalStatus: order.price_approval_status,
       platformFee: order.platform_fee, standardPlatformFee: order.standard_platform_fee,
       feeExemptApplied: Boolean(order.fee_exempt_applied),
-      estimatedCustomerTotal: money(order.purchase_estimate + (order.final_fare || order.proposed_fare)),
+      estimatedCustomerTotal: money((order.type === 'ride' ? 0 : order.purchase_estimate) + (order.final_fare || order.proposed_fare)),
       offers, createdAt: order.created_at, updatedAt: order.updated_at, completedAt: order.completed_at,
     };
   }
@@ -497,6 +599,7 @@ export async function handleRequest(request, env = {}) {
       mapsProvider: env.GOOGLE_MAPS_API_KEY ? 'google-configured' : 'openstreetmap-manual-fallback',
       paymentProviderConfigured: Boolean(env.PAYMENT_PROVIDER && env.PAYMENT_API_KEY),
       pushConfigured: Boolean(env.FCM_SERVER_KEY || env.FIREBASE_PROJECT_ID),
+      googleSignInConfigured: true,
     });
   }
 
@@ -558,6 +661,88 @@ export async function handleRequest(request, env = {}) {
     if (found.status !== 'active') throw httpError(403, 'الحساب موقوف');
     return ctx.sendAuth(found, 200);
   }
+  if (method === 'POST' && pathname === '/api/auth/google') {
+    rateLimit(request, 'google');
+    const identity = await verifyFirebaseGoogleIdToken(body.idToken, {
+      projectId: env.FIREBASE_PROJECT_ID || 'captain-ingobia',
+      jwks: env.FIREBASE_JWKS || null,
+      fetchImpl: env.FIREBASE_JWKS_FETCH || undefined,
+    });
+    const linked = await ctx.db.one(
+      'SELECT * FROM auth_identities WHERE provider=? AND subject=?', 'google', identity.subject,
+    );
+    if (user) {
+      if (linked && linked.user_id !== user.id) throw httpError(409, 'حساب Google مرتبط بحساب آخر');
+      if (user.email && user.email.toLowerCase() !== identity.email) {
+        throw httpError(409, 'بريد Google مختلف عن بريد حسابك الحالي');
+      }
+      const statements = [];
+      if (!linked) statements.push([
+        'INSERT INTO auth_identities VALUES(?,?,?,?,?,?)',
+        ['google', identity.subject, user.id, identity.email, nowIso(), nowIso()],
+      ]);
+      if (!user.email) statements.push(['UPDATE users SET email=? WHERE id=?', [identity.email, user.id]]);
+      if (statements.length) await ctx.db.batch(statements);
+      await ctx.audit(user.id, 'user', user.id, 'google_linked', {});
+      return ctx.sendAuth(await ctx.db.one('SELECT * FROM users WHERE id=?', user.id), 200);
+    }
+    if (linked) {
+      const found = await ctx.db.one('SELECT * FROM users WHERE id=?', linked.user_id);
+      if (!found || found.status !== 'active') throw httpError(403, 'الحساب موقوف');
+      await ctx.db.run(
+        'UPDATE auth_identities SET email=?, updated_at=? WHERE provider=? AND subject=?',
+        identity.email, nowIso(), 'google', identity.subject,
+      );
+      return ctx.sendAuth(found, 200);
+    }
+    if (await ctx.db.one('SELECT id FROM users WHERE email=?', identity.email)) {
+      const error = httpError(409, 'لديك حساب بهذا البريد. سجّل الدخول أولًا ثم اربط Google من حسابك.');
+      error.code = 'account_exists';
+      throw error;
+    }
+    const role = body.role || 'customer';
+    if (!['customer', 'captain'].includes(role)) throw httpError(422, 'اختر عميل أو كابتن');
+    let referredBy = null;
+    if (role === 'captain' && body.referralCode) {
+      const referrer = await ctx.db.one(
+        'SELECT * FROM users WHERE referral_code=? AND role=?',
+        String(body.referralCode).trim().toUpperCase(), 'captain',
+      );
+      if (!referrer) throw httpError(422, 'كود الدعوة غير صحيح');
+      referredBy = referrer.id;
+    }
+    const userId = newId('usr');
+    const name = identity.name.length >= 2 ? identity.name : identity.email.split('@')[0];
+    const statements = [[
+      `INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,
+        vehicle_type,vehicle_plate,referral_code,referred_by,created_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [userId, role, name, `google:${await sha256Hex(identity.subject)}`, identity.email,
+        `google-only:${bytesToHex(crypto.getRandomValues(new Uint8Array(24)))}`, 'active',
+        role === 'captain' ? 'pending' : 'not_required', body.vehicleType || null,
+        body.vehiclePlate || null, referralCode(), referredBy, nowIso()],
+    ], [
+      'INSERT INTO auth_identities VALUES(?,?,?,?,?,?)',
+      ['google', identity.subject, userId, identity.email, nowIso(), nowIso()],
+    ]];
+    if (role === 'captain') statements.push(['INSERT INTO point_wallets VALUES(?,0)', [userId]]);
+    await ctx.db.batch(statements);
+    await ctx.audit(userId, 'user', userId, 'registered_google', { role, referredBy });
+    return ctx.sendAuth(await ctx.db.one('SELECT * FROM users WHERE id=?', userId), 201);
+  }
+  if ((method === 'PATCH' || method === 'POST') && pathname === '/api/me/phone') {
+    ctx.requireRole(['customer', 'captain', 'admin']);
+    const phone = String(body.phone || '').replace(/[\s-]/g, '');
+    if (!/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم الهاتف غير صحيح');
+    if (await ctx.db.one('SELECT id FROM users WHERE phone=? AND id<>?', phone, user.id)) {
+      throw httpError(409, 'رقم الهاتف مسجل بالفعل');
+    }
+    await ctx.db.run('UPDATE users SET phone=? WHERE id=?', phone, user.id);
+    await ctx.audit(user.id, 'user', user.id, 'phone_updated', {});
+    return json(request, 200, {
+      user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', user.id)),
+    });
+  }
   if (method === 'POST' && pathname === '/api/auth/logout') {
     const token = bearerToken(request) || cookieValue(request, 'ingobia_session');
     if (token) await ctx.db.run('DELETE FROM sessions WHERE token_hash=?', await sha256Hex(token));
@@ -577,6 +762,16 @@ export async function handleRequest(request, env = {}) {
   }
   if (method === 'POST' && pathname === '/api/me/verification') {
     ctx.requireRole(['captain']);
+    if (body.phone) {
+      const phone = String(body.phone).replace(/[\s-]/g, '');
+      if (!/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم الهاتف غير صحيح');
+      if (await ctx.db.one('SELECT id FROM users WHERE phone=? AND id<>?', phone, user.id)) {
+        throw httpError(409, 'رقم الهاتف مسجل بالفعل');
+      }
+      await ctx.db.run('UPDATE users SET phone=? WHERE id=?', phone, user.id);
+    }
+    const current = await ctx.db.one('SELECT phone FROM users WHERE id=?', user.id);
+    if (String(current.phone).startsWith('google:')) throw httpError(422, 'أضف رقم هاتفك لإتمام التحقق');
     await ctx.db.run(
       `UPDATE users SET vehicle_type=COALESCE(?,vehicle_type),
        vehicle_plate=COALESCE(?,vehicle_plate), verification_status=? WHERE id=?`,
@@ -593,6 +788,9 @@ export async function handleRequest(request, env = {}) {
 
   if (method === 'POST' && pathname === '/api/orders') {
     ctx.requireRole(['customer']);
+    if (String(user.phone || '').startsWith('google:')) {
+      throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
+    }
     const validation = validateOrderInput(body);
     if (!validation.ok) throw httpError(422, validation.errors.join('، '));
     const prohibited = /(سلاح|مخدر|حشيش|هيروين|كوكايين|خمر|كحول|weapon|drug|cocaine|heroin|alcohol)/i;
@@ -602,16 +800,23 @@ export async function handleRequest(request, env = {}) {
     const orderId = newId('ord');
     const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
     const stamp = nowIso();
+    const isRide = body.type === 'ride';
     await ctx.db.run(
       `INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,
         pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,details,quantity,notes,
-        purchase_estimate,proposed_fare,status,promised_minutes,created_at,updated_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      orderId, user.id, body.type, String(body.placeName).trim(),
+        purchase_estimate,proposed_fare,passenger_count,vehicle_preference,stops,
+        status,promised_minutes,created_at,updated_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      orderId, user.id, body.type,
+      isRide ? String(body.placeName || body.pickupAddress).trim() : String(body.placeName).trim(),
       String(body.pickupAddress).trim(), String(body.dropoffAddress).trim(),
       num(body.pickupLat), num(body.pickupLng), num(body.dropoffLat), num(body.dropoffLng),
-      String(body.details).trim(), body.quantity || null, body.notes || null,
-      validation.purchaseEstimate, validation.proposedFare, 'published',
+      isRide
+        ? String(body.details || `مشوار · ${validation.passengerCount} راكب`).trim()
+        : String(body.details).trim(),
+      isRide ? null : body.quantity || null, body.notes || null,
+      validation.purchaseEstimate, validation.proposedFare,
+      validation.passengerCount, validation.vehiclePreference, validation.stops, 'published',
       body.promisedMinutes ? Math.max(1, Number(body.promisedMinutes)) : null, stamp, stamp,
     );
     await ctx.audit(user.id, 'order', orderId, 'created', {
@@ -656,6 +861,9 @@ export async function handleRequest(request, env = {}) {
       view.distanceFromCaptainKm = haversineKm(lat, lng, order.pickup_lat, order.pickup_lng);
       return view;
     }));
+    if (!user.vehicle_type || !user.vehicle_plate) {
+      orders = orders.filter((order) => order.type !== 'ride');
+    }
     if (lat && lng) {
       orders = orders.sort((a, b) => (a.distanceFromCaptainKm ?? 9999) - (b.distanceFromCaptainKm ?? 9999));
     }
@@ -703,6 +911,9 @@ export async function handleRequest(request, env = {}) {
         throw httpError(409, 'الطلب لم يعد متاحًا للعروض');
       }
       if (order.customer_id === user.id) throw httpError(422, 'لا يمكنك تقديم عرض على طلبك');
+      if (order.type === 'ride' && (!user.vehicle_type || !user.vehicle_plate)) {
+        throw httpError(403, 'أضف بيانات سيارتك ورقم اللوحة قبل قبول المشاوير');
+      }
       const pending = await ctx.db.one(
         "SELECT * FROM offers WHERE order_id=? AND captain_id=? AND status='pending'", orderId, user.id,
       );
@@ -850,6 +1061,7 @@ export async function handleRequest(request, env = {}) {
       const transitions = {
         en_route_pickup: ['captain_selected'],
         arrived_pickup: ['en_route_pickup'],
+        purchased_or_received: ['arrived_pickup'],
         en_route_customer: ['purchased_or_received'],
         delivered: ['en_route_customer'],
       };
@@ -857,6 +1069,9 @@ export async function handleRequest(request, env = {}) {
       if (!transitions[next]) throw httpError(422, 'مرحلة غير صحيحة');
       const order = await ctx.getOrder(orderId);
       if (order.captain_id !== user.id) throw httpError(403, 'هذا الطلب ليس مسندًا إليك');
+      if (next === 'purchased_or_received' && order.type !== 'ride') {
+        throw httpError(422, 'مرحلة غير صحيحة');
+      }
       if (!transitions[next].includes(order.status)) {
         throw httpError(409, 'لا يمكن الانتقال لهذه المرحلة الآن');
       }
@@ -874,6 +1089,7 @@ export async function handleRequest(request, env = {}) {
       ctx.requireRole(['captain']);
       const order = await ctx.getOrder(orderId);
       if (order.captain_id !== user.id) throw httpError(403, 'هذا الطلب ليس مسندًا إليك');
+      if (order.type === 'ride') throw httpError(422, 'تسجيل المشتريات لا ينطبق على المشاوير');
       if (order.status !== 'arrived_pickup') throw httpError(409, 'سجّل الوصول لمكان الاستلام أولًا');
       const actual = money(body.actualPurchaseAmount);
       if (actual === null || actual < 0) throw httpError(422, 'القيمة الفعلية غير صحيحة');
@@ -1113,7 +1329,7 @@ export async function handleRequest(request, env = {}) {
       purchase: await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', purchaseId),
       message: env.PAYMENT_PROVIDER
         ? 'تم إنشاء طلب الشراء بانتظار تأكيد بوابة الدفع.'
-        : 'بوابة الدفع غير مفعّلة بعد؛ الطلب مسجل بانتظار تأكيد الإدارة، ولم تُضف نقاط قبل التأكيد.',
+        : 'تم تسجيل طلب شراء النقاط. ستُضاف النقاط بعد تأكيد الدفع.',
     });
   }
 
@@ -1305,7 +1521,10 @@ export default {
     } catch (error) {
       const status = error.status || 500;
       if (status >= 500) console.error(error);
-      return json(request, status, { error: error.message || 'حدث خطأ غير متوقع' });
+      return json(request, status, {
+        error: error.message || 'حدث خطأ غير متوقع',
+        ...(error.code ? { code: error.code } : {}),
+      });
     }
   },
 };

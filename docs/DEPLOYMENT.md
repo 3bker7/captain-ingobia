@@ -50,6 +50,19 @@ GitHub Actions اليدوي في `.github/workflows/deploy-firebase-hosting.yml`
 - Secret: `FIREBASE_TOKEN` أو حساب خدمة بأقل صلاحيات ممكنة.
 - Variable: `FIREBASE_PROJECT_ID`
 
+### تفعيل تسجيل Google
+
+الكود جاهز، لكن يجب التأكد في Firebase Console لمشروع `captain-ingobia`:
+
+1. Authentication ← Sign-in method ← تفعيل **Google** واختيار بريد الدعم ثم Save.
+2. Authentication ← Settings ← Authorized domains ← التأكد من وجود `ingobia.pages.dev`، وإضافته دون `https://` أو منفذ إن لم يكن موجودًا. أضف `localhost` فقط إذا أردت اختبار Google محليًا.
+3. لا تضع أي مفتاح خدمة في الواجهة؛ الإعداد العام في `public/firebase-config.js` فقط، والخادم يتحقق من ID token عبر Google JWKS. متغير Worker الاختياري `FIREBASE_PROJECT_ID` قيمته الافتراضية في الكود `captain-ingobia`.
+
+### ترحيلات D1
+
+- `worker/migrations/0001_google_auth.sql` — جدول `auth_identities` لربط Google.
+- `worker/migrations/0002_rides.sql` — إعادة بناء جدول `orders` في قواعد D1 القديمة حتى يسمح قيد النوع بـ `ride`، مع أعمدة الركاب وتفضيل السيارة ومحطات التوقف. **يجب تشغيله على D1 الإنتاجي قبل قبول مشاوير**؛ الـ Worker يضيف الأعمدة تلقائيًا لكنه لا يستطيع تعديل قيد CHECK القديم.
+
 قواعد Firestore وStorage مغلقة عمدًا: الخادم مصدر الحقيقة للفلوس والمزاد، ولا وصول مباشر من العميل حتى تُصمم قواعد دقيقة. FCM يحتاج مشروع Firebase ومفاتيح إشعارات وربط أجهزة المستخدمين؛ لا يُفعّل بمجرد وجود `firebase.json`.
 
 ## تشغيل API

@@ -33,16 +33,33 @@ function money(value) {
 
 function validateOrderInput(input = {}) {
   const errors = [];
-  if (!['purchase', 'pickup_delivery'].includes(input.type)) errors.push('نوع الطلب غير صحيح');
-  if (!String(input.placeName || '').trim()) errors.push('اسم المكان مطلوب');
-  if (!String(input.pickupAddress || '').trim()) errors.push('عنوان الاستلام مطلوب');
-  if (!String(input.dropoffAddress || '').trim()) errors.push('عنوان التسليم مطلوب');
-  if (!String(input.details || '').trim()) errors.push('تفاصيل الغرض مطلوبة');
-  const purchaseEstimate = money(input.purchaseEstimate);
+  const type = input.type;
+  if (!['purchase', 'pickup_delivery', 'ride'].includes(type)) errors.push('نوع الطلب غير صحيح');
+  const isRide = type === 'ride';
+  if (!isRide && !String(input.placeName || '').trim()) errors.push('اسم المكان مطلوب');
+  if (!String(input.pickupAddress || '').trim()) errors.push(isRide ? 'مكان الركوب مطلوب' : 'عنوان الاستلام مطلوب');
+  if (!String(input.dropoffAddress || '').trim()) errors.push(isRide ? 'الوجهة مطلوبة' : 'عنوان التسليم مطلوب');
+  if (!isRide && !String(input.details || '').trim()) errors.push('تفاصيل الغرض مطلوبة');
+  const purchaseEstimate = isRide ? 0 : money(input.purchaseEstimate);
   const proposedFare = money(input.proposedFare);
   if (purchaseEstimate === null || purchaseEstimate < 0) errors.push('قيمة المشتريات غير صحيحة');
   if (proposedFare === null || proposedFare < MIN_CAPTAIN_FARE) {
     errors.push(`الحد الأدنى لأجرة الكابتن ${MIN_CAPTAIN_FARE} جنيهًا`);
+  }
+  let passengerCount = null;
+  let vehiclePreference = null;
+  let stops = null;
+  if (isRide) {
+    passengerCount = Number(input.passengerCount ?? 1);
+    if (!Number.isInteger(passengerCount) || passengerCount < 1 || passengerCount > 8) {
+      errors.push('عدد الركاب من 1 إلى 8');
+    }
+    vehiclePreference = String(input.vehiclePreference || 'standard').trim();
+    if (!['standard', 'comfort', 'family'].includes(vehiclePreference)) {
+      errors.push('تفضيل السيارة غير صحيح');
+    }
+    stops = String(input.stops || '').trim() || null;
+    if (stops && stops.length > 300) errors.push('محطات التوقف طويلة جدًا');
   }
   for (const key of ['pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng']) {
     if (input[key] !== undefined && input[key] !== null && input[key] !== '' && !Number.isFinite(Number(input[key]))) {
@@ -50,7 +67,7 @@ function validateOrderInput(input = {}) {
       break;
     }
   }
-  return { ok: errors.length === 0, errors, purchaseEstimate, proposedFare };
+  return { ok: errors.length === 0, errors, purchaseEstimate, proposedFare, passengerCount, vehiclePreference, stops };
 }
 
 function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {

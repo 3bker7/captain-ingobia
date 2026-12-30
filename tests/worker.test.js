@@ -237,3 +237,69 @@ test('full fake-D1 flow: register, verify, direct accept, stages, completion and
   assert.equal(dashboard.data.stats.platformFees, 10);
   assert.equal(dashboard.data.stats.completedOrders, 1);
 });
+
+test('worker ride: purchase estimate ignored, vehicle gate, lifecycle and fee', async () => {
+  const admin = await req('/api/auth/login', {
+    method: 'POST', body: { identifier: 'admin@ingobia.test', password: 'admin-password-123' },
+  });
+  const customer = await req('/api/auth/register', {
+    method: 'POST',
+    body: { role: 'customer', name: 'راكب Worker', phone: '01333333333', password: 'password123' },
+  });
+  assert.equal(customer.status, 201, JSON.stringify(customer.data));
+  const driver = await req('/api/auth/register', {
+    method: 'POST',
+    body: {
+      role: 'captain', name: 'سائق Worker', phone: '01444444444', password: 'password123',
+      vehicleType: 'عربية', vehiclePlate: 'أ ب ج 123',
+    },
+  });
+  assert.equal(driver.status, 201, JSON.stringify(driver.data));
+  await req(`/api/admin/users/${driver.data.user.id}/verify`, {
+    method: 'POST', token: admin.data.token, body: {},
+  });
+  const noVehicle = await req('/api/auth/register', {
+    method: 'POST',
+    body: { role: 'captain', name: 'بدون سيارة', phone: '01555555555', password: 'password123' },
+  });
+  await req(`/api/admin/users/${noVehicle.data.user.id}/verify`, {
+    method: 'POST', token: admin.data.token, body: {},
+  });
+  const created = await req('/api/orders', {
+    method: 'POST', token: customer.data.token,
+    body: {
+      type: 'ride', pickupAddress: 'الزقازيق', dropoffAddress: 'القاهرة',
+      passengerCount: 2, vehiclePreference: 'standard', purchaseEstimate: 999, proposedFare: 60,
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.order.purchaseEstimate, 0);
+  assert.equal(created.data.order.estimatedCustomerTotal, 60);
+  const rideId = created.data.order.id;
+  const blocked = await req(`/api/orders/${rideId}/offers`, {
+    method: 'POST', token: noVehicle.data.token,
+    body: { kind: 'accept', idempotencyKey: 'worker-ride-novehicle' },
+  });
+  assert.equal(blocked.status, 403);
+  const offer = await req(`/api/orders/${rideId}/offers`, {
+    method: 'POST', token: driver.data.token,
+    body: { kind: 'negotiate', fare: 70, idempotencyKey: 'worker-ride-negotiate' },
+  });
+  assert.equal(offer.status, 201, JSON.stringify(offer.data));
+  assert.equal(offer.data.offer.captain.vehiclePlate, 'أ ب ج 123');
+  assert.equal(offer.data.points.freeRemaining, 2);
+  await req(`/api/orders/${rideId}/accept-offer`, {
+    method: 'POST', token: customer.data.token, body: { offerId: offer.data.offer.id },
+  });
+  for (const status of ['en_route_pickup', 'arrived_pickup', 'purchased_or_received', 'en_route_customer', 'delivered']) {
+    const transition = await req(`/api/orders/${rideId}/transition`, {
+      method: 'POST', token: driver.data.token, body: { status },
+    });
+    assert.equal(transition.status, 200, `${status}: ${JSON.stringify(transition.data)}`);
+  }
+  const completed = await req(`/api/orders/${rideId}/confirm-receipt`, {
+    method: 'POST', token: customer.data.token, body: {},
+  });
+  assert.equal(completed.data.order.status, 'completed');
+  assert.equal(completed.data.order.platformFee, 10);
+});

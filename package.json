@@ -6,7 +6,7 @@
   "name": "captain-ingobia",
   "private": true,
   "scripts": {
-    "check": "node --check src/server.js && node --check src/domain.js && node --check public/app.js",
+    "check": "node --check src/server.js && node --check src/domain.js && node --check src/firebase-auth.js && node --check public/app.js && node --experimental-vm-modules -e \"const fs=require('fs'),vm=require('vm');new vm.SourceTextModule(fs.readFileSync('public/google-auth.js','utf8'))\" && node --check worker/src/index.js",
     "dev": "node --watch src/server.js",
     "start": "node --env-file-if-exists=.env src/server.js",
     "test": "node --test tests/*.test.js"

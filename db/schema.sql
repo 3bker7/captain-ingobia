@@ -19,6 +19,18 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+
+CREATE TABLE IF NOT EXISTS auth_identities (
+  provider TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY(provider, subject),
+  UNIQUE(provider, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -30,7 +42,7 @@ CREATE TABLE IF NOT EXISTS orders (
   id TEXT PRIMARY KEY,
   customer_id TEXT NOT NULL REFERENCES users(id),
   captain_id TEXT REFERENCES users(id),
-  type TEXT NOT NULL CHECK (type IN ('purchase','pickup_delivery')),
+  type TEXT NOT NULL CHECK (type IN ('purchase','pickup_delivery','ride')),
   place_name TEXT NOT NULL,
   pickup_address TEXT NOT NULL,
   dropoff_address TEXT NOT NULL,
@@ -44,6 +56,9 @@ CREATE TABLE IF NOT EXISTS orders (
   purchase_estimate NUMERIC(12,2) NOT NULL CHECK (purchase_estimate >= 0),
   proposed_fare NUMERIC(12,2) NOT NULL CHECK (proposed_fare >= 30),
   final_fare NUMERIC(12,2) CHECK (final_fare IS NULL OR final_fare >= 30),
+  passenger_count INTEGER CHECK (passenger_count IS NULL OR passenger_count BETWEEN 1 AND 8),
+  vehicle_preference TEXT,
+  stops TEXT,
   actual_purchase_amount NUMERIC(12,2),
   invoice_object_key TEXT,
   substitute_text TEXT,

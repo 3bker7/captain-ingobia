@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const domain = require('./domain');
+const { verifyFirebaseGoogleIdToken } = require('./firebase-auth');
 
 const ROOT = path.join(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -42,6 +43,12 @@ function initDb(dbPath) {
       vehicle_type TEXT, vehicle_plate TEXT, referral_code TEXT UNIQUE, referred_by TEXT,
       fee_exempt_orders INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS auth_identities (
+      provider TEXT NOT NULL, subject TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id), email TEXT NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      PRIMARY KEY(provider, subject), UNIQUE(provider, user_id)
+    );
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
       expires_at TEXT NOT NULL, created_at TEXT NOT NULL
@@ -55,6 +62,7 @@ function initDb(dbPath) {
       actual_purchase_amount REAL, invoice_data TEXT, substitute_text TEXT,
       price_approval_status TEXT NOT NULL DEFAULT 'not_needed',
       status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,
+      passenger_count INTEGER, vehicle_preference TEXT, stops TEXT,
       platform_fee REAL, standard_platform_fee REAL, fee_exempt_applied INTEGER NOT NULL DEFAULT 0,
       cancelled_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
     );
@@ -112,6 +120,12 @@ function initDb(dbPath) {
     );
   `);
 
+  const orderColumns = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
+  for (const [name, definition] of [
+    ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['stops', 'TEXT'],
+  ]) {
+    if (!orderColumns.includes(name)) db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
+  }
   const tierCount = db.prepare('SELECT COUNT(*) AS c FROM fee_tiers WHERE active=1').get().c;
   if (!tierCount) {
     const insert = db.prepare('INSERT INTO fee_tiers(id,min_fare,max_fare,fee,active,created_by,created_at) VALUES(?,?,?,?,1,?,?)');
@@ -181,7 +195,11 @@ function createApp(options = {}) {
     if (!user) return null;
     const stats = userStats(user.id);
     return {
-      id: user.id, role: user.role, name: user.name, phone: user.phone, email: user.email,
+      id: user.id, role: user.role, name: user.name,
+      phone: String(user.phone || '').startsWith('google:') ? '' : user.phone,
+      needsPhone: String(user.phone || '').startsWith('google:'),
+      authProvider: one("SELECT provider FROM auth_identities WHERE user_id=?", user.id)?.provider || 'password',
+      email: user.email,
       status: user.status, verificationStatus: user.verification_status,
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
       referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders,
@@ -209,7 +227,7 @@ function createApp(options = {}) {
     const fee = domain.feeForFare(offer.fare, feeTiers());
     return {
       id: offer.id, orderId: offer.order_id, captainId: offer.captain_id,
-      captain: captain ? { id: captain.id, name: captain.name, vehicleType: captain.vehicle_type, stats: userStats(captain.id), rankingEligible: userStats(captain.id).completedOrders >= 50 } : null,
+      captain: captain ? { id: captain.id, name: captain.name, vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, stats: userStats(captain.id), rankingEligible: userStats(captain.id).completedOrders >= 50 } : null,
       kind: offer.kind, fare: offer.fare, status: offer.status,
       platformFee: fee, captainNet: fee === null ? null : domain.money(offer.fare - fee),
       feeNeedsAdminConfig: fee === null, createdAt: offer.created_at,
@@ -222,17 +240,18 @@ function createApp(options = {}) {
     const distanceKm = domain.haversineKm(order.pickup_lat, order.pickup_lng, order.dropoff_lat, order.dropoff_lng);
     return {
       id: order.id, type: order.type, status: order.status,
-      customer: customer ? { id: customer.id, name: customer.name, phone: viewer && (viewer.id === customer.id || viewer.id === order.captain_id || viewer.role === 'admin') ? customer.phone : undefined, stats: userStats(customer.id) } : null,
-      captain: captain ? { id: captain.id, name: captain.name, phone: viewer && (viewer.id === captain.id || viewer.id === order.customer_id || viewer.role === 'admin') ? captain.phone : undefined, vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, stats: userStats(captain.id) } : null,
+      customer: customer ? { id: customer.id, name: customer.name, phone: viewer && (viewer.id === customer.id || viewer.id === order.captain_id || viewer.role === 'admin') ? (String(customer.phone||'').startsWith('google:') ? '' : customer.phone) : undefined, stats: userStats(customer.id) } : null,
+      captain: captain ? { id: captain.id, name: captain.name, phone: viewer && (viewer.id === captain.id || viewer.id === order.customer_id || viewer.role === 'admin') ? (String(captain.phone||'').startsWith('google:') ? '' : captain.phone) : undefined, vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, stats: userStats(captain.id) } : null,
       placeName: order.place_name, pickupAddress: order.pickup_address, dropoffAddress: order.dropoff_address,
       pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng,
       distanceKm, details: order.details, quantity: order.quantity, notes: order.notes,
+      passengerCount: order.passenger_count, vehiclePreference: order.vehicle_preference, stops: order.stops,
       purchaseEstimate: order.purchase_estimate, proposedFare: order.proposed_fare, finalFare: order.final_fare,
       actualPurchaseAmount: order.actual_purchase_amount, invoiceData: order.invoice_data,
       substituteText: order.substitute_text, priceApprovalStatus: order.price_approval_status,
       platformFee: order.platform_fee, standardPlatformFee: order.standard_platform_fee,
       feeExemptApplied: Boolean(order.fee_exempt_applied),
-      estimatedCustomerTotal: domain.money(order.purchase_estimate + (order.final_fare || order.proposed_fare)),
+      estimatedCustomerTotal: domain.money((order.type === 'ride' ? 0 : order.purchase_estimate) + (order.final_fare || order.proposed_fare)),
       offers, createdAt: order.created_at, updatedAt: order.updated_at, completedAt: order.completed_at,
     };
   }
@@ -287,6 +306,7 @@ function createApp(options = {}) {
         mapsProvider: process.env.GOOGLE_MAPS_API_KEY ? 'google-configured' : 'openstreetmap-manual-fallback',
         paymentProviderConfigured: Boolean(process.env.PAYMENT_PROVIDER && process.env.PAYMENT_API_KEY),
         pushConfigured: Boolean(process.env.FCM_SERVER_KEY),
+        googleSignInConfigured: true,
       });
     }
 
@@ -329,6 +349,74 @@ function createApp(options = {}) {
       if (found.status !== 'active') throw httpError(403, 'الحساب موقوف');
       return sendAuth(res, found, 200);
     }
+    if (method === 'POST' && pathname === '/api/auth/google') {
+      rateLimit(req, 'google');
+      const identity = await (options.verifyGoogleIdToken || verifyFirebaseGoogleIdToken)(body.idToken, {
+        projectId: options.firebaseProjectId || process.env.FIREBASE_PROJECT_ID || 'captain-ingobia',
+        jwks: options.firebaseJwks,
+      });
+      const linked = one('SELECT * FROM auth_identities WHERE provider=? AND subject=?', 'google', identity.subject);
+      if (user) {
+        if (linked && linked.user_id !== user.id) throw httpError(409, 'حساب Google مرتبط بحساب آخر');
+        if (user.email && user.email.toLowerCase() !== identity.email) {
+          throw httpError(409, 'بريد Google مختلف عن بريد حسابك الحالي');
+        }
+        tx(() => {
+          if (!linked) run('INSERT INTO auth_identities VALUES(?,?,?,?,?,?)',
+            'google', identity.subject, user.id, identity.email, nowIso(), nowIso());
+          if (!user.email) run('UPDATE users SET email=? WHERE id=?', identity.email, user.id);
+          audit(user.id, 'user', user.id, 'google_linked', {});
+        });
+        return sendAuth(res, one('SELECT * FROM users WHERE id=?', user.id), 200);
+      }
+      if (linked) {
+        const found = one('SELECT * FROM users WHERE id=?', linked.user_id);
+        if (!found || found.status !== 'active') throw httpError(403, 'الحساب موقوف');
+        run('UPDATE auth_identities SET email=?, updated_at=? WHERE provider=? AND subject=?',
+          identity.email, nowIso(), 'google', identity.subject);
+        return sendAuth(res, found, 200);
+      }
+      if (one('SELECT id FROM users WHERE email=?', identity.email)) {
+        const error = httpError(409, 'لديك حساب بهذا البريد. سجّل الدخول أولًا ثم اربط Google من حسابك.');
+        error.code = 'account_exists';
+        throw error;
+      }
+      const role = body.role || 'customer';
+      if (!['customer', 'captain'].includes(role)) throw httpError(422, 'اختر عميل أو كابتن');
+      let referredBy = null;
+      if (role === 'captain' && body.referralCode) {
+        const referrer = one('SELECT * FROM users WHERE referral_code=? AND role=?',
+          String(body.referralCode).trim().toUpperCase(), 'captain');
+        if (!referrer) throw httpError(422, 'كود الدعوة غير صحيح');
+        referredBy = referrer.id;
+      }
+      const userId = id('usr');
+      const name = identity.name.length >= 2 ? identity.name : identity.email.split('@')[0];
+      tx(() => {
+        run(`INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,vehicle_type,vehicle_plate,referral_code,referred_by,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, userId, role, name,
+          `google:${sha256(identity.subject)}`, identity.email,
+          `google-only:${crypto.randomBytes(24).toString('hex')}`, 'active',
+          role === 'captain' ? 'pending' : 'not_required',
+          body.vehicleType || null, body.vehiclePlate || null, referralCode(), referredBy, nowIso());
+        run('INSERT INTO auth_identities VALUES(?,?,?,?,?,?)',
+          'google', identity.subject, userId, identity.email, nowIso(), nowIso());
+        if (role === 'captain') run('INSERT INTO point_wallets VALUES(?,0)', userId);
+        audit(userId, 'user', userId, 'registered_google', { role, referredBy });
+      });
+      return sendAuth(res, one('SELECT * FROM users WHERE id=?', userId), 201);
+    }
+    if ((method === 'PATCH' || method === 'POST') && pathname === '/api/me/phone') {
+      requireRole(user, ['customer', 'captain', 'admin']);
+      const phone = String(body.phone || '').replace(/[\s-]/g, '');
+      if (!/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم الهاتف غير صحيح');
+      if (one('SELECT id FROM users WHERE phone=? AND id<>?', phone, user.id)) {
+        throw httpError(409, 'رقم الهاتف مسجل بالفعل');
+      }
+      run('UPDATE users SET phone=? WHERE id=?', phone, user.id);
+      audit(user.id, 'user', user.id, 'phone_updated', {});
+      return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', user.id)) });
+    }
     if (method === 'POST' && pathname === '/api/auth/logout') {
       const token = bearerToken(req) || cookieValue(req, 'ingobia_session');
       if (token) run('DELETE FROM sessions WHERE token_hash=?', sha256(token));
@@ -345,6 +433,15 @@ function createApp(options = {}) {
     }
     if (method === 'POST' && pathname === '/api/me/verification') {
       requireRole(user, ['captain']);
+      if (body.phone) {
+        const phone = String(body.phone).replace(/[\s-]/g, '');
+        if (!/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم الهاتف غير صحيح');
+        if (one('SELECT id FROM users WHERE phone=? AND id<>?', phone, user.id)) throw httpError(409, 'رقم الهاتف مسجل بالفعل');
+        run('UPDATE users SET phone=? WHERE id=?', phone, user.id);
+      }
+      if (String(one('SELECT phone FROM users WHERE id=?', user.id).phone).startsWith('google:')) {
+        throw httpError(422, 'أضف رقم هاتفك لإتمام التحقق');
+      }
       run('UPDATE users SET vehicle_type=COALESCE(?,vehicle_type), vehicle_plate=COALESCE(?,vehicle_plate), verification_status=? WHERE id=?',
         body.vehicleType || null, body.vehiclePlate || null, 'pending', user.id);
       audit(user.id, 'user', user.id, 'verification_submitted', { hasDocumentReference: Boolean(body.documentReference) });
@@ -353,6 +450,7 @@ function createApp(options = {}) {
 
     if (method === 'POST' && pathname === '/api/orders') {
       requireRole(user, ['customer']);
+      if (String(user.phone || '').startsWith('google:')) throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
       const validation = domain.validateOrderInput(body);
       if (!validation.ok) throw httpError(422, validation.errors.join('، '));
       const prohibited = /(سلاح|مخدر|حشيش|هيروين|كوكايين|خمر|كحول|weapon|drug|cocaine|heroin|alcohol)/i;
@@ -360,11 +458,16 @@ function createApp(options = {}) {
       const orderId = id('ord');
       const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
       tx(() => {
-        run(`INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,details,quantity,notes,purchase_estimate,proposed_fare,status,promised_minutes,created_at,updated_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, orderId, user.id, body.type, String(body.placeName).trim(),
+        const isRide = body.type === 'ride';
+        run(`INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,details,quantity,notes,purchase_estimate,proposed_fare,passenger_count,vehicle_preference,stops,status,promised_minutes,created_at,updated_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, orderId, user.id, body.type,
+          isRide ? String(body.placeName || body.pickupAddress).trim() : String(body.placeName).trim(),
           String(body.pickupAddress).trim(), String(body.dropoffAddress).trim(), num(body.pickupLat), num(body.pickupLng),
-          num(body.dropoffLat), num(body.dropoffLng), String(body.details).trim(), body.quantity || null, body.notes || null,
-          validation.purchaseEstimate, validation.proposedFare, 'published',
+          num(body.dropoffLat), num(body.dropoffLng),
+          isRide ? String(body.details || `مشوار · ${validation.passengerCount} راكب`).trim() : String(body.details).trim(),
+          isRide ? null : body.quantity || null, body.notes || null,
+          validation.purchaseEstimate, validation.proposedFare,
+          validation.passengerCount, validation.vehiclePreference, validation.stops, 'published',
           body.promisedMinutes ? Math.max(1, Number(body.promisedMinutes)) : null, nowIso(), nowIso());
         audit(user.id, 'order', orderId, 'created', { proposedFare: validation.proposedFare, purchaseEstimate: validation.purchaseEstimate });
         const recent = one("SELECT COUNT(*) c FROM orders WHERE customer_id=? AND created_at>=datetime('now','-1 hour')", user.id).c;
@@ -393,6 +496,7 @@ function createApp(options = {}) {
           view.distanceFromCaptainKm = domain.haversineKm(lat, lng, o.pickup_lat, o.pickup_lng);
           return view;
         });
+      if (!user.vehicle_type || !user.vehicle_plate) orders = orders.filter((o) => o.type !== 'ride');
       if (lat && lng) orders.sort((a, b) => (a.distanceFromCaptainKm ?? 9999) - (b.distanceFromCaptainKm ?? 9999));
       return sendJson(res, 200, { orders, points: pointState(user.id) });
     }
@@ -425,6 +529,9 @@ function createApp(options = {}) {
           const order = getOrder(orderId);
           if (!['published', 'offers_available', 'negotiating'].includes(order.status)) throw httpError(409, 'الطلب لم يعد متاحًا للعروض');
           if (order.customer_id === user.id) throw httpError(422, 'لا يمكنك تقديم عرض على طلبك');
+          if (order.type === 'ride' && (!user.vehicle_type || !user.vehicle_plate)) {
+            throw httpError(403, 'أضف بيانات سيارتك ورقم اللوحة قبل قبول المشاوير');
+          }
           const pending = one("SELECT * FROM offers WHERE order_id=? AND captain_id=? AND status='pending'", orderId, user.id);
           if (pending) throw httpError(409, 'لديك عرض قائم على هذا الطلب بالفعل');
           const fare = kind === 'accept' ? order.proposed_fare : domain.money(body.fare);
@@ -492,6 +599,7 @@ function createApp(options = {}) {
         const transitions = {
           en_route_pickup: ['captain_selected'],
           arrived_pickup: ['en_route_pickup'],
+          purchased_or_received: ['arrived_pickup'],
           en_route_customer: ['purchased_or_received'],
           delivered: ['en_route_customer'],
         };
@@ -499,6 +607,7 @@ function createApp(options = {}) {
         if (!transitions[next]) throw httpError(422, 'مرحلة غير صحيحة');
         const order = getOrder(orderId);
         if (order.captain_id !== user.id) throw httpError(403, 'هذا الطلب ليس مسندًا إليك');
+        if (next === 'purchased_or_received' && order.type !== 'ride') throw httpError(422, 'مرحلة غير صحيحة');
         if (!transitions[next].includes(order.status)) throw httpError(409, 'لا يمكن الانتقال لهذه المرحلة الآن');
         const updated = setOrderStatus(order, next, user.id);
         notify(order.customer_id, 'تحديث حالة الطلب', `الحالة الآن: ${next}`, orderId);
@@ -509,6 +618,7 @@ function createApp(options = {}) {
         requireRole(user, ['captain']);
         const order = getOrder(orderId);
         if (order.captain_id !== user.id) throw httpError(403, 'هذا الطلب ليس مسندًا إليك');
+        if (order.type === 'ride') throw httpError(422, 'تسجيل المشتريات لا ينطبق على المشاوير');
         if (order.status !== 'arrived_pickup') throw httpError(409, 'سجّل الوصول لمكان الاستلام أولًا');
         const actual = domain.money(body.actualPurchaseAmount);
         if (actual === null || actual < 0) throw httpError(422, 'القيمة الفعلية غير صحيحة');
@@ -652,7 +762,7 @@ function createApp(options = {}) {
         purchase: one('SELECT * FROM point_purchases WHERE id=?', purchaseId),
         message: process.env.PAYMENT_PROVIDER
           ? 'تم إنشاء طلب الشراء بانتظار تأكيد بوابة الدفع.'
-          : 'بوابة الدفع غير مفعّلة بعد؛ الطلب مسجل بانتظار تأكيد الإدارة، ولم تُضف نقاط قبل التأكيد.',
+          : 'تم تسجيل طلب شراء النقاط. ستُضاف النقاط بعد تأكيد الدفع.',
       });
     }
 
@@ -797,7 +907,7 @@ function createApp(options = {}) {
     } catch (error) {
       const status = error.status || 500;
       if (status >= 500) console.error(error);
-      return sendJson(res, status, { error: error.message || 'حدث خطأ غير متوقع' });
+      return sendJson(res, status, { error: error.message || 'حدث خطأ غير متوقع', ...(error.code ? { code: error.code } : {}) });
     }
   });
   server.db = db;
@@ -865,4 +975,4 @@ if (require.main === module) {
   createApp().listen(port, host, () => console.log(`انجوبيا تعمل على http://${host}:${port}`));
 }
 
-module.exports = { createApp, initDb };
+module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken };

@@ -16,6 +16,18 @@ CREATE TABLE IF NOT EXISTS users (
   fee_exempt_orders INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS auth_identities (
+  provider TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  email TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(provider, subject),
+  UNIQUE(provider, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id),
@@ -26,13 +38,14 @@ CREATE TABLE IF NOT EXISTS orders (
   id TEXT PRIMARY KEY,
   customer_id TEXT NOT NULL REFERENCES users(id),
   captain_id TEXT REFERENCES users(id),
-  type TEXT NOT NULL CHECK(type IN ('purchase','pickup_delivery')),
+  type TEXT NOT NULL CHECK(type IN ('purchase','pickup_delivery','ride')),
   place_name TEXT NOT NULL,
   pickup_address TEXT NOT NULL,
   dropoff_address TEXT NOT NULL,
   pickup_lat REAL, pickup_lng REAL, dropoff_lat REAL, dropoff_lng REAL,
   details TEXT NOT NULL, quantity TEXT, notes TEXT,
   purchase_estimate REAL NOT NULL, proposed_fare REAL NOT NULL, final_fare REAL,
+  passenger_count INTEGER, vehicle_preference TEXT, stops TEXT,
   actual_purchase_amount REAL, invoice_data TEXT, substitute_text TEXT,
   price_approval_status TEXT NOT NULL DEFAULT 'not_needed',
   status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,

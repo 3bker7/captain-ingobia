@@ -1,0 +1,200 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { createApp, verifyFirebaseGoogleIdToken } = require('../src/server');
+
+const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-key', alg: 'RS256', use: 'sig' };
+const now = Math.floor(Date.now() / 1000);
+
+function token(overrides = {}, headerOverrides = {}) {
+  const header = { alg: 'RS256', kid: 'test-key', typ: 'JWT', ...headerOverrides };
+  const payload = {
+    iss: 'https://securetoken.google.com/captain-ingobia',
+    aud: 'captain-ingobia',
+    sub: 'google-subject-1',
+    email: 'customer@example.com',
+    email_verified: true,
+    name: 'عميل Google',
+    iat: now - 10,
+    auth_time: now - 10,
+    exp: now + 3600,
+    firebase: { sign_in_provider: 'google.com' },
+    ...overrides,
+  };
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const unsigned = `${encode(header)}.${encode(payload)}`;
+  const signature = crypto.sign('RSA-SHA256', Buffer.from(unsigned), privateKey).toString('base64url');
+  return `${unsigned}.${signature}`;
+}
+
+async function withServer(fn) {
+  const server = createApp({ dbPath: ':memory:', firebaseJwks: [jwk] });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const req = async (pathname, { method = 'GET', token: session, body } = {}) => {
+    const response = await fetch(`${base}${pathname}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(session ? { Authorization: `Bearer ${session}` } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: response.status, data: await response.json() };
+  };
+  try { await fn(req, server); }
+  finally { await new Promise((resolve) => server.close(resolve)); }
+}
+
+test('Firebase Google ID token verification rejects invalid signature, audience, issuer and expiry', async () => {
+  const valid = await verifyFirebaseGoogleIdToken(token(), { jwks: [jwk] });
+  assert.equal(valid.subject, 'google-subject-1');
+  await assert.rejects(() => verifyFirebaseGoogleIdToken(`${token()}x`, { jwks: [jwk] }), /تعذر التحقق/);
+  await assert.rejects(() => verifyFirebaseGoogleIdToken(token({ aud: 'other-project' }), { jwks: [jwk] }), /تعذر التحقق/);
+  await assert.rejects(() => verifyFirebaseGoogleIdToken(token({ iss: 'https://securetoken.google.com/other' }), { jwks: [jwk] }), /تعذر التحقق/);
+  await assert.rejects(() => verifyFirebaseGoogleIdToken(token({ exp: now - 1 }), { jwks: [jwk] }), /انتهت جلسة Google/);
+  await assert.rejects(() => verifyFirebaseGoogleIdToken(token({ firebase: { sign_in_provider: 'password' } }), { jwks: [jwk] }), /تعذر التحقق/);
+});
+
+test('Google creates customer, preserves role on return, and requires phone before ordering', async () => {
+  await withServer(async (req) => {
+    const created = await req('/api/auth/google', {
+      method: 'POST', body: { idToken: token(), role: 'customer' },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    assert.equal(created.data.user.role, 'customer');
+    assert.equal(created.data.user.authProvider, 'google');
+    assert.equal(created.data.user.needsPhone, true);
+    assert.equal(created.data.user.phone, '');
+
+    const blocked = await req('/api/orders', {
+      method: 'POST', token: created.data.token,
+      body: {
+        type: 'purchase', placeName: 'محل', pickupAddress: 'أ', dropoffAddress: 'ب',
+        details: 'طلب', purchaseEstimate: 100, proposedFare: 50,
+      },
+    });
+    assert.equal(blocked.status, 422);
+
+    const returned = await req('/api/auth/google', {
+      method: 'POST', body: { idToken: token(), role: 'captain' },
+    });
+    assert.equal(returned.status, 200);
+    assert.equal(returned.data.user.id, created.data.user.id);
+    assert.equal(returned.data.user.role, 'customer', 'existing role must be preserved');
+
+    const phone = await req('/api/me/phone', {
+      method: 'POST', token: returned.data.token, body: { phone: '01012345678' },
+    });
+    assert.equal(phone.status, 200, JSON.stringify(phone.data));
+    assert.equal(phone.data.user.needsPhone, false);
+  });
+});
+
+test('Google creates captain pending verification and cannot create admin', async () => {
+  await withServer(async (req) => {
+    const captain = await req('/api/auth/google', {
+      method: 'POST',
+      body: {
+        idToken: token({ sub: 'google-captain', email: 'captain@example.com', name: 'كابتن Google' }),
+        role: 'captain',
+      },
+    });
+    assert.equal(captain.status, 201, JSON.stringify(captain.data));
+    assert.equal(captain.data.user.role, 'captain');
+    assert.equal(captain.data.user.verificationStatus, 'pending');
+    assert.equal(captain.data.points.freeRemaining, 3);
+
+    const adminAttempt = await req('/api/auth/google', {
+      method: 'POST',
+      body: {
+        idToken: token({ sub: 'google-admin', email: 'admin2@example.com', name: 'محاولة إدارة' }),
+        role: 'admin',
+      },
+    });
+    assert.equal(adminAttempt.status, 422);
+  });
+});
+
+test('existing email is not auto-linked; signed-in owner can link Google safely', async () => {
+  await withServer(async (req) => {
+    const existing = await req('/api/auth/register', {
+      method: 'POST',
+      body: {
+        role: 'customer', name: 'عميل حالي', phone: '01098765432',
+        email: 'customer@example.com', password: 'password123',
+      },
+    });
+    assert.equal(existing.status, 201, JSON.stringify(existing.data));
+
+    const blocked = await req('/api/auth/google', {
+      method: 'POST', body: { idToken: token(), role: 'captain' },
+    });
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.data.code, 'account_exists');
+
+    const linked = await req('/api/auth/google', {
+      method: 'POST', token: existing.data.token, body: { idToken: token(), role: 'captain' },
+    });
+    assert.equal(linked.status, 200, JSON.stringify(linked.data));
+    assert.equal(linked.data.user.id, existing.data.user.id);
+    assert.equal(linked.data.user.role, 'customer');
+    assert.equal(linked.data.user.authProvider, 'google');
+  });
+});
+
+test('Worker verifies Google token and creates linked session', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const worker = await import('../worker/src/index.js');
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(fs.readFileSync(path.join(__dirname, '..', 'worker', 'schema.sql'), 'utf8'));
+  const prepare = (sql) => {
+    let params = [];
+    const statement = {
+      bind(...values) { params = values.map((v) => v === undefined ? null : v); return statement; },
+      async first() { return sqlite.prepare(sql).get(...params) || null; },
+      async all() { return { results: sqlite.prepare(sql).all(...params) }; },
+      async run() {
+        const result = sqlite.prepare(sql).run(...params);
+        return { success: true, meta: { changes: Number(result.changes || 0) } };
+      },
+      _runSync() {
+        const result = sqlite.prepare(sql).run(...params);
+        return { success: true, meta: { changes: Number(result.changes || 0) } };
+      },
+    };
+    return statement;
+  };
+  const env = {
+    DB: {
+      prepare,
+      async batch(statements) {
+        sqlite.exec('BEGIN IMMEDIATE');
+        try {
+          const results = statements.map((s) => s._runSync());
+          sqlite.exec('COMMIT');
+          return results;
+        } catch (error) { sqlite.exec('ROLLBACK'); throw error; }
+      },
+    },
+    FIREBASE_JWKS: [jwk],
+  };
+  const call = async (body) => {
+    const response = await worker.default.fetch(new Request('https://api.example.test/api/auth/google', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://ingobia.pages.dev' },
+      body: JSON.stringify(body),
+    }), env);
+    return { status: response.status, data: await response.json() };
+  };
+  const invalid = await call({ idToken: token({ aud: 'wrong' }), role: 'customer' });
+  assert.equal(invalid.status, 401);
+  const created = await call({ idToken: token(), role: 'customer' });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.user.authProvider, 'google');
+  const returned = await call({ idToken: token(), role: 'captain' });
+  assert.equal(returned.status, 200);
+  assert.equal(returned.data.user.role, 'customer');
+});

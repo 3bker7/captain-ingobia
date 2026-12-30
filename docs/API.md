@@ -15,20 +15,25 @@
 - `POST /api/auth/register` — `{ role: customer|captain, name, phone, email?, password, vehicleType?, vehiclePlate?, referralCode? }`
 - `POST /api/auth/login` — `{ identifier, password }`
 - `POST /api/auth/logout`
+- `POST /api/auth/google` — `{ idToken, role: customer|captain, referralCode? }`. يتحقق الخادم من توقيع Firebase ID token ومصدره وجمهوره وانتهائه عبر Google JWKS، ولا يثق ببريد أو معرّف يرسله العميل وحده. مستخدم جديد يُنشأ عميلًا أو كابتنًا بانتظار التحقق؛ لا يمكن إنشاء إدارة عبر Google. إذا كان البريد مرتبطًا بحساب كلمة مرور غير مرتبط بـ Google يرجع `409` مع `code: account_exists` دون ربط تلقائي؛ يسجل المستخدم دخوله أولًا ثم يربط Google من حسابه. عند الربط أثناء تسجيل الدخول يبقى دور الحساب الحالي كما هو.
 - `GET /api/me`
+- `POST|PATCH /api/me/phone` — `{ phone }` لإكمال رقم الهاتف بعد تسجيل Google قبل نشر طلب أو إرسال تحقق كابتن.
 - `POST /api/me/verification` — كابتن فقط.
 
 ## الطلبات والمزاد
 
-- `POST /api/orders` — عميل فقط. الحقول الإلزامية: `type`, `placeName`, `pickupAddress`, `dropoffAddress`, `details`, `purchaseEstimate`, `proposedFare`. الخادم يرفض أجرة أقل من 30 ويتجاهل أي رسوم/أجرة نهائية يرسلها العميل.
+- `POST /api/orders` — عميل فقط.
+  - شراء/توصيل: `type: purchase|pickup_delivery`, `placeName`, `pickupAddress`, `dropoffAddress`, `details`, `purchaseEstimate`, `proposedFare`.
+  - مشوار: `type: ride`, `pickupAddress` (الركوب), `dropoffAddress` (الوجهة), `passengerCount` من 1 إلى 8, `vehiclePreference: standard|comfort|family`, `stops?`, `proposedFare`. قيمة المشتريات تُتجاهل وتُحفظ صفرًا؛ الإجمالي هو الأجرة فقط.
+  - الخادم يرفض أجرة أقل من 30 ويتجاهل أي رسوم/أجرة نهائية يرسلها العميل.
 - `GET /api/orders/mine`
-- `GET /api/orders/open?lat=&lng=` — كابتن موثق فقط.
+- `GET /api/orders/open?lat=&lng=` — كابتن موثق فقط. المشاوير لا تظهر إلا لكابتن لديه نوع سيارة ورقم لوحة مسجلان.
 - `GET /api/orders/:id`
 - `POST /api/orders/:id/offers` — `{ kind: accept|negotiate, fare?, idempotencyKey }`. القبول المباشر لا يستهلك نقطة؛ التفاوض يستهلك نقطة واحدة عند أول إرسال فعلي فقط.
 - `POST /api/orders/:id/accept-offer` — عميل الطلب فقط؛ يثبت الكابتن والأجرة.
 - `POST /api/orders/:id/reject-offer`
-- `POST /api/orders/:id/transition` — مراحل الكابتن: `en_route_pickup`, `arrived_pickup`, `en_route_customer`, `delivered`.
-- `POST /api/orders/:id/purchase` — `{ actualPurchaseAmount, invoiceData?, substituteText? }`. الزيادة أو البديل يفتحان موافقة العميل.
+- `POST /api/orders/:id/transition` — مراحل الكابتن: `en_route_pickup`, `arrived_pickup`, `en_route_customer`, `delivered`. في المشوار تضاف `purchased_or_received` بمعنى ركوب العميل بعد `arrived_pickup` وقبل `en_route_customer`.
+- `POST /api/orders/:id/purchase` — لا ينطبق على المشاوير (`422`). — `{ actualPurchaseAmount, invoiceData?, substituteText? }`. الزيادة أو البديل يفتحان موافقة العميل.
 - `POST /api/orders/:id/price-approval` — `{ approved: boolean }`
 - `POST /api/orders/:id/confirm-receipt` — يكمل الطلب ويحسب الرسوم مرة واحدة.
 - `POST /api/orders/:id/cancel`
@@ -54,3 +59,11 @@
 - `402` عند انتهاء نقاط التفاوض.
 - `409` عند تكرار عرض قائم أو تقييم أو انتقال مرحلة غير صالح.
 - `422` عند أجرة أقل من 30 أو أجرة فوق 200 دون شريحة رسوم إدارية.
+- `409` مع `code: account_exists` عند محاولة Google ببريد حساب قائم غير مرتبط.
+- `403` عند تقديم كابتن غير موثق عرضًا، أو كابتن بلا سيارة/لوحة على مشوار.
+
+## صفحات عامة
+
+- `/privacy` — سياسة الخصوصية.
+- `/customer-terms` — بنود العملاء (تشمل المشاوير).
+- `/captain-guide` — دليل الكباتن (يشمل المشاوير والترخيص والتأمين).
