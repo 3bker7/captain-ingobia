@@ -392,7 +392,7 @@ test('startup performance: lazy Firebase, consistent swap font, idle rankings/SW
   assert.match(boot, /whenIdle\(\(\) => \{\s*navigator\.serviceWorker\.register/);
   // Signed-in data loads in parallel, not sequentially.
   const loadOrders = app.slice(app.indexOf('async function loadOrdersOnce()'), app.indexOf('async function loadRankings()'));
-  assert.match(loadOrders, /Promise\.all\(\[\s*api\('\/api\/orders\/mine'\)/);
+  assert.match(loadOrders, /Promise\.all\(\[\s*api\('\/api\/orders\/mine\?limit=30'\)/);
   // SW: stale-while-revalidate static, timed navigation fallback, no APK/API.
   const swText = fs.readFileSync(path.join(root, 'public/sw.js'), 'utf8');
   assert.match(swText, /Stale-while-revalidate/);

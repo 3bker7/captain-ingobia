@@ -50,15 +50,23 @@ function pinCoordinate(value) {
 function validatePin(input, prefix, label, errors) {
   const lat = pinCoordinate(input[`${prefix}Lat`]);
   const lng = pinCoordinate(input[`${prefix}Lng`]);
+  const rawAccuracy = input[`${prefix}Accuracy`];
+  const accuracy = rawAccuracy === undefined || rawAccuracy === null || rawAccuracy === '' ? null : Number(rawAccuracy);
   const confirmed = [true, 1, '1', 'true'].includes(input[`${prefix}PinConfirmed`]);
-  if (lat === null && lng === null) return { lat: null, lng: null, pinConfirmed: false };
+  if (accuracy !== null && (!Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 100000)) {
+    errors.push(`دقة موقع ${label} غير صحيحة`);
+  }
+  if (lat === null && lng === null) {
+    if (accuracy !== null) errors.push(`دقة موقع ${label} تحتاج إحداثيات`);
+    return { lat: null, lng: null, accuracy: null, pinConfirmed: false };
+  }
   if (lat === null || lng === null || !Number.isFinite(lat) || !Number.isFinite(lng)
     || lat < -90 || lat > 90 || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) {
     errors.push(`إحداثيات ${label} غير صحيحة`);
-    return { lat: null, lng: null, pinConfirmed: false };
+    return { lat: null, lng: null, accuracy: null, pinConfirmed: false };
   }
   if (!confirmed) errors.push(`أكّد دبوس ${label} قبل إرسال الطلب`);
-  return { lat, lng, pinConfirmed: confirmed };
+  return { lat, lng, accuracy: accuracy === null || !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 100000 ? null : Math.round(accuracy * 10) / 10, pinConfirmed: confirmed };
 }
 function validateSavedAddress(input = {}) {
   const errors = [];
@@ -132,7 +140,7 @@ function validateOrderInput(input = {}) {
   }
   const pickupPin = validatePin(input, 'pickup', isRide ? 'مكان الركوب' : 'مكان الاستلام', errors);
   const dropoffPin = validatePin(input, 'dropoff', isRide ? 'الوجهة' : 'مكان التوصيل', errors);
-  return { ok: errors.length === 0, errors, purchaseEstimate, proposedFare, passengerCount, vehiclePreference, vehicleType, stops, passengerGender, passengerRelationship, passengerName, passengerPhone, recipientName, recipientPhone, pickupLat: pickupPin.lat, pickupLng: pickupPin.lng, pickupPinConfirmed: pickupPin.pinConfirmed, dropoffLat: dropoffPin.lat, dropoffLng: dropoffPin.lng, dropoffPinConfirmed: dropoffPin.pinConfirmed, preferredCaptainGender: ['any','male','female'].includes(input.preferredCaptainGender) ? input.preferredCaptainGender : 'any' };
+  return { ok: errors.length === 0, errors, purchaseEstimate, proposedFare, passengerCount, vehiclePreference, vehicleType, stops, passengerGender, passengerRelationship, passengerName, passengerPhone, recipientName, recipientPhone, pickupLat: pickupPin.lat, pickupLng: pickupPin.lng, pickupPinConfirmed: pickupPin.pinConfirmed, pickupAccuracy: pickupPin.accuracy, dropoffLat: dropoffPin.lat, dropoffLng: dropoffPin.lng, dropoffPinConfirmed: dropoffPin.pinConfirmed, dropoffAccuracy: dropoffPin.accuracy, preferredCaptainGender: ['any','male','female'].includes(input.preferredCaptainGender) ? input.preferredCaptainGender : 'any' };
 }
 
 function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {
@@ -155,6 +163,14 @@ function haversineKm(aLat, aLng, bLat, bLng) {
   return Math.round(6371 * 2 * Math.asin(Math.sqrt(h)) * 100) / 100;
 }
 
+function approximateArea(address, fallback) {
+  const parts = String(address || '').split(/[,،]/).map((part) => part.trim()).filter(Boolean)
+    .filter((part) => !/^(مصر|egypt)$/i.test(part) && !/^\d+$/.test(part));
+  if (parts.length < 3) return fallback;
+  const area = parts.slice(-2).map((part) => part.replace(/[0-9٠-٩]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((part) => part && !/(شارع|طريق|ميدان|كوبري|عمارة|برج|شقة|دور|street|road|avenue|building)/i.test(part));
+  return area.length ? `منطقة ${area.join('، ')} تقريبًا` : fallback;
+}
 function trustIncidentClassification(category = '') {
   const value = String(category || '').trim().toLowerCase();
   if (['theft','steal','stolen','سرقة','سرقه'].includes(value)) return { type: 'theft', severity: 'serious' };
@@ -350,6 +366,7 @@ module.exports = {
   validateSavedAddress,
   feeForFare,
   haversineKm,
+  approximateArea,
   captainScore,
   customerScore,
   trustProfile,

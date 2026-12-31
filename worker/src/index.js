@@ -21,6 +21,21 @@ export const DEFAULT_FEE_TIERS = [
   { minFare: 50, maxFare: 100, fee: 10 },
   { minFare: 101, maxFare: 200, fee: 15 },
 ];
+// Refresh-token transport split (Node parity): browsers only ever receive
+// the refresh credential as an HttpOnly cookie, never JSON/localStorage.
+// The Android app (Capacitor WebView origin, or a non-browser client with
+// no Origin to forge) uses Bearer + Android Keystore storage.
+const NATIVE_CLIENT_ORIGINS = new Set(['https://localhost', 'capacitor://localhost']);
+export function isNativeTokenClient(origin, clientHeader) {
+  return NATIVE_CLIENT_ORIGINS.has(origin) || (!origin && clientHeader === 'android');
+}
+function nativeTokenClient(request) {
+  return isNativeTokenClient(request.headers.get('Origin'), request.headers.get('x-ingobia-client'));
+}
+// Rotated-out refresh replay inside this window = concurrent-refresh race
+// (retryable 409, session survives); after it = theft, revoke that device
+// session only.
+const REFRESH_REUSE_GRACE_MS = 60 * 1000;
 export const SESSION_IDLE_MS = 1000 * 60 * 60 * 24 * 30;
 export const SESSION_ABSOLUTE_MS = 1000 * 60 * 60 * 24 * 180;
 export const REFRESH_ABSOLUTE_MS = SESSION_ABSOLUTE_MS;
@@ -47,15 +62,92 @@ export const ROLE_CAPABILITY_DEFAULTS = {
   support: ['dashboard.view','users.view_limited','users.ban','orders.view_limited','orders.manage','complaints.view','complaints.manage','support.view','support.reply','support.assign','support.notes','support.manage','support.contact','support.escalate','fees.adjust','notifications.send','rank.view'],
   developer: CAPABILITY_KEYS,
 };
+const CAPABILITY_GRANT_MAX_MS = 90 * 24 * 60 * 60 * 1000;
+const FEE_RELIEF_LEDGER_TYPES = ['fee_waiver','fee_reduction','fee_refund','fee_adjustment','fee_exemption_applied'];
 
 export const SWITCHABLE_ROLES = ['customer', 'captain', 'admin', 'support', 'developer'];
 export const PRIVILEGED_ROLES = ['admin', 'support', 'developer'];
-export function grantedRoles(user) {
+const ROLE_GRANT_MAX_MS = 90 * 24 * 60 * 60 * 1000;
+function rawGrantedRoles(user) {
   if (!user || !(user.multi_role_enabled === 1 || user.multi_role_enabled === true)) return [];
   let parsed = [];
-  try { parsed = JSON.parse(user.granted_roles || '[]'); } catch { parsed = []; }
+  try { parsed = Array.isArray(user.granted_roles) ? user.granted_roles : JSON.parse(user.granted_roles || '[]'); } catch { parsed = []; }
   if (!Array.isArray(parsed)) return [];
   return [...new Set(parsed.filter((role) => SWITCHABLE_ROLES.includes(role)))];
+}
+function roleGrantExpiries(user) {
+  let parsed = {};
+  try {
+    parsed = user?.granted_role_expiries && typeof user.granted_role_expiries === 'object'
+      ? user.granted_role_expiries : JSON.parse(user?.granted_role_expiries || '{}');
+  } catch { parsed = {}; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const out = {};
+  for (const [role, value] of Object.entries(parsed)) {
+    if (SWITCHABLE_ROLES.includes(role) && typeof value === 'string' && value) out[role] = value;
+  }
+  return out;
+}
+// Temporary role grants: an expiry entry applies to every granted role except
+// the account base role (users.role), which is the permanent identity. An
+// expired (or malformed) expiry fails closed: the role stops being granted
+// immediately, so effectiveRole demotes live sessions to the fallback role
+// instead of letting a stale session active_role keep privileged access.
+export function grantedRoles(user, now = Date.now()) {
+  const expiries = roleGrantExpiries(user);
+  return rawGrantedRoles(user).filter((role) => {
+    if (role === baseRole(user) || !expiries[role]) return true;
+    return Date.parse(expiries[role]) > now;
+  });
+}
+function activeRoleGrantExpiries(user, roles = grantedRoles(user)) {
+  const expiries = roleGrantExpiries(user);
+  const out = {};
+  for (const role of roles) {
+    if (role !== baseRole(user) && expiries[role] && Date.parse(expiries[role]) > Date.now()) {
+      out[role] = new Date(expiries[role]).toISOString();
+    }
+  }
+  return out;
+}
+function expiredGrantedRoles(user, now = Date.now()) {
+  const granted = new Set(grantedRoles(user, now));
+  return rawGrantedRoles(user).filter((role) => role !== baseRole(user) && !granted.has(role));
+}
+// Build the expiry map for a mode/multi-role reshape. Omitting expiresAt
+// preserves an existing unexpired temporary grant (a reshape must never
+// silently extend it to permanent); expiresAt applies to every non-base
+// role, roleExpiresAt overrides per role, and an explicit null makes that
+// role permanent again. Temporary grants are capped at 90 days, like
+// exceptional capability grants.
+function roleGrantExpiryPlan(body, target, roles, base) {
+  const now = Date.now();
+  const existing = roleGrantExpiries(target);
+  const plan = {};
+  for (const role of roles) {
+    if (role !== base && existing[role] && Date.parse(existing[role]) > now) {
+      plan[role] = new Date(existing[role]).toISOString();
+    }
+  }
+  const apply = (role, value) => {
+    if (value === null) { delete plan[role]; return; }
+    const ms = Date.parse(value);
+    if (!(ms > now)) throw httpError(422, 'تاريخ انتهاء منح الدور غير صحيح', 'role_grant_expiry_invalid');
+    if (ms > now + ROLE_GRANT_MAX_MS) throw httpError(422, 'منح الدور المؤقت بحد أقصى 90 يومًا', 'role_grant_expiry_too_long');
+    plan[role] = new Date(ms).toISOString();
+  };
+  if (body && Object.prototype.hasOwnProperty.call(body, 'expiresAt') && body.expiresAt !== undefined) {
+    for (const role of roles) if (role !== base) apply(role, body.expiresAt);
+  }
+  if (body && body.roleExpiresAt !== undefined) {
+    if (!body.roleExpiresAt || typeof body.roleExpiresAt !== 'object' || Array.isArray(body.roleExpiresAt)) {
+      throw httpError(422, 'بيانات انتهاء منح الأدوار غير صحيحة', 'role_grant_expiry_invalid');
+    }
+    for (const [role, value] of Object.entries(body.roleExpiresAt)) {
+      if (roles.includes(role) && role !== base) apply(role, value);
+    }
+  }
+  return Object.keys(plan).length ? JSON.stringify(plan) : null;
 }
 export function baseRole(user) { return user?.base_role || user?.role || 'customer'; }
 export function effectiveRole(user, sessionRole) {
@@ -140,15 +232,21 @@ function pinCoordinate(value) {
 export function validatePin(input, prefix, label, errors) {
   const lat = pinCoordinate(input[`${prefix}Lat`]);
   const lng = pinCoordinate(input[`${prefix}Lng`]);
+  const rawAccuracy = input[`${prefix}Accuracy`];
+  const accuracy = rawAccuracy === undefined || rawAccuracy === null || rawAccuracy === '' ? null : Number(rawAccuracy);
   const confirmed = [true, 1, '1', 'true'].includes(input[`${prefix}PinConfirmed`]);
-  if (lat === null && lng === null) return { lat: null, lng: null, pinConfirmed: false };
+  if (accuracy !== null && (!Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 100000)) errors.push(`دقة موقع ${label} غير صحيحة`);
+  if (lat === null && lng === null) {
+    if (accuracy !== null) errors.push(`دقة موقع ${label} تحتاج إحداثيات`);
+    return { lat: null, lng: null, accuracy: null, pinConfirmed: false };
+  }
   if (lat === null || lng === null || !Number.isFinite(lat) || !Number.isFinite(lng)
     || lat < -90 || lat > 90 || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) {
     errors.push(`إحداثيات ${label} غير صحيحة`);
-    return { lat: null, lng: null, pinConfirmed: false };
+    return { lat: null, lng: null, accuracy: null, pinConfirmed: false };
   }
   if (!confirmed) errors.push(`أكّد دبوس ${label} قبل إرسال الطلب`);
-  return { lat, lng, pinConfirmed: confirmed };
+  return { lat, lng, accuracy: accuracy === null || !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 100000 ? null : Math.round(accuracy * 10) / 10, pinConfirmed: confirmed };
 }
 export function validateSavedAddress(input = {}) {
   const errors = [];
@@ -225,8 +323,8 @@ export function validateOrderInput(input = {}) {
   return {
     ok: errors.length === 0, errors, purchaseEstimate, proposedFare,
     passengerCount, vehiclePreference, vehicleType, stops, passengerGender, passengerRelationship, passengerName, passengerPhone, recipientName, recipientPhone,
-    pickupLat: pickupPin.lat, pickupLng: pickupPin.lng, pickupPinConfirmed: pickupPin.pinConfirmed,
-    dropoffLat: dropoffPin.lat, dropoffLng: dropoffPin.lng, dropoffPinConfirmed: dropoffPin.pinConfirmed,
+    pickupLat: pickupPin.lat, pickupLng: pickupPin.lng, pickupPinConfirmed: pickupPin.pinConfirmed, pickupAccuracy: pickupPin.accuracy,
+    dropoffLat: dropoffPin.lat, dropoffLng: dropoffPin.lng, dropoffPinConfirmed: dropoffPin.pinConfirmed, dropoffAccuracy: dropoffPin.accuracy,
     preferredCaptainGender: ['any','male','female'].includes(input.preferredCaptainGender) ? input.preferredCaptainGender : 'any',
   };
 }
@@ -247,6 +345,14 @@ export function haversineKm(aLat, aLng, bLat, bLng) {
   const h = Math.sin(dLat / 2) ** 2
     + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
   return Math.round(6371 * 2 * Math.asin(Math.sqrt(h)) * 100) / 100;
+}
+export function approximateArea(address, fallback) {
+  const parts = String(address || '').split(/[,،]/).map((part) => part.trim()).filter(Boolean)
+    .filter((part) => !/^(مصر|egypt)$/i.test(part) && !/^\d+$/.test(part));
+  if (parts.length < 3) return fallback;
+  const area = parts.slice(-2).map((part) => part.replace(/[0-9٠-٩]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((part) => part && !/(شارع|طريق|ميدان|كوبري|عمارة|برج|شقة|دور|street|road|avenue|building)/i.test(part));
+  return area.length ? `منطقة ${area.join('، ')} تقريبًا` : fallback;
 }
 export function trustIncidentClassification(category = '') {
   const value = String(category || '').trim().toLowerCase();
@@ -870,6 +976,33 @@ function httpError(status, message, code) {
   return error;
 }
 const cleanParams = (params) => params.map((value) => (value === undefined ? null : value));
+// Keyset (cursor) pagination, Node parity: cursor = last row's sort key +
+// id, so pages are stable/index-backed while new rows arrive (no OFFSET).
+function encodeCursor(values) {
+  return btoa(JSON.stringify(values)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function decodeCursor(raw, arity) {
+  if (!raw) return null;
+  try {
+    const text = atob(String(raw).replace(/-/g, '+').replace(/_/g, '/'));
+    const values = JSON.parse(text);
+    if (!Array.isArray(values) || values.length !== arity
+      || values.some((v) => !['string', 'number'].includes(typeof v) || String(v).length > 128)) throw new Error('bad cursor');
+    return values;
+  } catch { throw httpError(422, 'مؤشر الصفحة غير صحيح', 'invalid_cursor'); }
+}
+function pageParams(url, { limitParam = 'limit', cursorParam = 'cursor', defaultLimit = 50, maxLimit = 100, arity = 2 } = {}) {
+  const rawLimit = Number(url.searchParams.get(limitParam));
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0
+    ? Math.min(maxLimit, Math.max(1, Math.floor(rawLimit))) : defaultLimit;
+  return { limit, cursor: decodeCursor(url.searchParams.get(cursorParam), arity) };
+}
+function pageSlice(rows, limit, keyOf) {
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  return { page, pagination: { limit, hasMore,
+    nextCursor: hasMore && page.length ? encodeCursor(keyOf(page[page.length - 1])) : null } };
+}
 
 class Db {
   constructor(binding) {
@@ -1001,11 +1134,11 @@ async function ensureSeedDataOnce(db, env) {
     ['point_purchases','transfer_reference','TEXT'], ['point_purchases','status_reason','TEXT'],
     ['point_purchases','refunded_at','TEXT'], ['point_purchases','disputed_at','TEXT'], ['point_purchases','fulfillment_token','TEXT'],
     ['orders', 'ride_vehicle_type', 'TEXT'],
-    ['orders', 'preferred_captain_gender', "TEXT DEFAULT 'any'"], ['orders','passenger_gender','TEXT'], ['orders','passenger_relationship','TEXT'], ['orders','passenger_name','TEXT'], ['orders','passenger_phone','TEXT'], ['orders','recipient_name','TEXT'], ['orders','recipient_phone','TEXT'], ['orders','pre_dispute_status','TEXT'], ['orders','pickup_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"], ['orders','dropoff_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"],
+    ['orders', 'preferred_captain_gender', "TEXT DEFAULT 'any'"], ['orders','passenger_gender','TEXT'], ['orders','passenger_relationship','TEXT'], ['orders','passenger_name','TEXT'], ['orders','passenger_phone','TEXT'], ['orders','recipient_name','TEXT'], ['orders','recipient_phone','TEXT'], ['orders','pre_dispute_status','TEXT'], ['orders','pickup_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"], ['orders','dropoff_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"], ['orders','pickup_accuracy','REAL'], ['orders','dropoff_accuracy','REAL'],
     ['users','verification_document_reference','TEXT'], ['users','verification_note','TEXT'],
     ['users','verification_reviewed_at','TEXT'], ['users','verification_reviewed_by','TEXT'],
     ['notifications','read_at','TEXT'], ['complaints','resolution_note','TEXT'],
-    ['complaints','resolution_outcome','TEXT'], ['complaints','resolved_by','TEXT'], ['complaints','resolved_at','TEXT'], ['complaints','sla_due_at','TEXT'], ['complaints','first_response_at','TEXT'], ['complaints','assigned_to','TEXT'], ['complaints','assigned_at','TEXT'], ['users','deleted_at','TEXT'], ['users','trust_probation_until','TEXT'], ['users','trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['users','trust_restriction_reason','TEXT'], ['users','multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['users','granted_roles','TEXT'], ['users','active_role','TEXT'], ['users','fare_credit_balance',"REAL NOT NULL DEFAULT 0"], ['orders','fare_credit_applied',"REAL NOT NULL DEFAULT 0"], ['coupon_redemptions','idempotency_key','TEXT'],
+    ['complaints','resolution_outcome','TEXT'], ['complaints','resolved_by','TEXT'], ['complaints','resolved_at','TEXT'], ['complaints','sla_due_at','TEXT'], ['complaints','first_response_at','TEXT'], ['complaints','assigned_to','TEXT'], ['complaints','assigned_at','TEXT'], ['users','deleted_at','TEXT'], ['users','trust_probation_until','TEXT'], ['users','trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['users','trust_restriction_reason','TEXT'], ['users','multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['users','granted_roles','TEXT'], ['users','granted_role_expiries','TEXT'], ['users','active_role','TEXT'], ['users','fare_credit_balance',"REAL NOT NULL DEFAULT 0"], ['orders','fare_credit_applied',"REAL NOT NULL DEFAULT 0"], ['coupon_redemptions','idempotency_key','TEXT'],
     ['captain_documents','expires_at','TEXT'], ['captain_documents','superseded_at','TEXT'],
     ['captain_documents','image_width','INTEGER'], ['captain_documents','image_height','INTEGER'],
     ['sessions','active_role','TEXT'], ['sessions','last_seen_at','TEXT'], ['sessions','refresh_hash','TEXT'], ['sessions','prev_refresh_hash','TEXT'], ['sessions','refresh_expires_at','TEXT'], ['sessions','device_label','TEXT'], ['sessions','revoked_at','TEXT'], ['users','ban_until','TEXT'], ['users','ban_reason','TEXT'], ['users','closed_at','TEXT'], ['users','force_profile_completion',"INTEGER NOT NULL DEFAULT 0"],
@@ -1047,6 +1180,11 @@ async function ensureSeedDataOnce(db, env) {
     ['CREATE INDEX IF NOT EXISTS idx_support_threads_status ON support_threads(status,assigned_to,updated_at DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_support_messages_thread ON support_messages(thread_id,created_at)', []],
     ['CREATE INDEX IF NOT EXISTS idx_fee_exemptions_user ON fee_exemptions(user_id,status,expires_at)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_orders_created_id ON orders(created_at DESC, id DESC)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_users_created_id ON users(created_at DESC, id DESC)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_offers_captain_order ON offers(captain_id, order_id)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_support_threads_page ON support_threads(status, updated_at DESC, id DESC)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_support_messages_thread_page ON support_messages(thread_id, created_at, id)', []],
     ['CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_reset ON rate_limit_counters(reset_at)', []],
     ['CREATE INDEX IF NOT EXISTS idx_audit_entity_created ON audit_log(entity, entity_id, created_at DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders(customer_id, created_at DESC)', []],
@@ -1154,7 +1292,7 @@ function corsHeaders(request, env = {}) {
   if (origin) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Credentials'] = 'true';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Request-Id, Idempotency-Key';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Request-Id, Idempotency-Key, X-Ingobia-Client';
     headers['Access-Control-Expose-Headers'] = 'X-Request-Id, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset';
     headers['Access-Control-Allow-Methods'] = 'GET,POST,PUT,PATCH,DELETE,OPTIONS';
     headers.Vary = 'Origin';
@@ -1201,6 +1339,10 @@ function refreshCookie(request, token) {
   const secure = new URL(request.url).protocol === 'https:';
   const name = secure ? REFRESH_COOKIE : LEGACY_REFRESH_COOKIE;
   return `${name}=${token}; HttpOnly; Path=/; Max-Age=${REFRESH_ABSOLUTE_MS / 1000}; SameSite=Lax${secure ? '; Secure' : ''}`;
+}
+// Browser JSON never carries the refresh credential.
+function authPayload(request, user, token, refreshToken, points) {
+  return { user, token, ...(nativeTokenClient(request) ? { refreshToken } : {}), points };
 }
 function clearSessionCookies(request) {
   const secure = new URL(request.url).protocol === 'https:';
@@ -1727,8 +1869,8 @@ class ApiContext {
       byKey.set(key, { ...entry, useCount: 1 });
     };
     for (const order of rows) {
-      add({ kind: 'pickup', name: order.type === 'ride' ? order.pickup_address : order.place_name, address: order.pickup_address, lat: order.pickup_lat, lng: order.pickup_lng, pinConfirmed: Boolean(order.pickup_pin_confirmed), orderId: order.id, orderType: order.type, lastUsedAt: order.created_at });
-      add({ kind: 'dropoff', name: order.dropoff_address, address: order.dropoff_address, lat: order.dropoff_lat, lng: order.dropoff_lng, pinConfirmed: Boolean(order.dropoff_pin_confirmed), orderId: order.id, orderType: order.type, lastUsedAt: order.created_at });
+      add({ kind: 'pickup', name: order.type === 'ride' ? order.pickup_address : order.place_name, address: order.pickup_address, lat: order.pickup_lat, lng: order.pickup_lng, pinConfirmed: Boolean(order.pickup_pin_confirmed), accuracy: order.pickup_accuracy ?? null, orderId: order.id, orderType: order.type, lastUsedAt: order.created_at });
+      add({ kind: 'dropoff', name: order.dropoff_address, address: order.dropoff_address, lat: order.dropoff_lat, lng: order.dropoff_lng, pinConfirmed: Boolean(order.dropoff_pin_confirmed), accuracy: order.dropoff_accuracy ?? null, orderId: order.id, orderType: order.type, lastUsedAt: order.created_at });
     }
     return [...byKey.values()].sort((a, b) => String(b.lastUsedAt).localeCompare(String(a.lastUsedAt)) || b.useCount - a.useCount)
       .slice(0, Math.max(1, Math.min(12, Number(limit) || 8)));
@@ -1769,6 +1911,22 @@ class ApiContext {
   complaintView(c){if(!c)return null;const terminal=['proven','rejected','resolved'].includes(c.status);const due=c.sla_due_at||new Date(new Date(c.created_at).getTime()+COMPLAINT_SLA_HOURS*3600000).toISOString();const ms=new Date(due)-Date.now();return{...c,slaDueAt:due,firstResponseAt:c.first_response_at||null,slaState:terminal?'closed':ms<0?'overdue':ms<=86400000?'due_soon':'on_time'};}
   supportUserView(u){return u?{id:u.id,name:u.name,role:baseRole(u),status:u.status,verificationStatus:u.verification_status}:null;}
   supportOrderView(o){return o?{id:o.id,type:o.type,status:o.status,proposedFare:o.proposed_fare,finalFare:o.final_fare,platformFee:o.platform_fee,createdAt:o.created_at,updatedAt:o.updated_at}:null;}
+  async nominatimCacheGet(key) {
+    const row = await this.db.one('SELECT value,updated_at FROM system_settings WHERE key=?', key);
+    if (!row || Date.now() - Date.parse(row.updated_at || 0) > 30 * 24 * 60 * 60 * 1000) return null;
+    try { return JSON.parse(row.value); } catch { return null; }
+  }
+  async nominatimCacheSet(key, payload) {
+    await this.db.run('INSERT INTO system_settings VALUES(?,?,NULL,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at', key, JSON.stringify(payload), nowIso());
+  }
+  async claimNominatimGate() {
+    const now = Date.now();
+    await this.db.run("INSERT OR IGNORE INTO system_settings(key,value,updated_by,updated_at) SELECT 'nominatim:gate',value,NULL,updated_at FROM system_settings WHERE key='nominatim:last_call'");
+    const claimed = await this.db.one(`INSERT INTO system_settings(key,value,updated_by,updated_at) VALUES('nominatim:gate',?,NULL,?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+      WHERE CAST(system_settings.value AS INTEGER) <= ? RETURNING value`, JSON.stringify(now), nowIso(), now - 1100);
+    return Boolean(claimed);
+  }
   supportComplaintView(c){const v=this.complaintView(c);return v?{id:v.id,orderId:v.order_id,reporterId:v.reporter_id,againstId:v.against_id,category:v.category,details:v.details,status:v.status,assignedTo:v.assigned_to||null,slaDueAt:v.slaDueAt,firstResponseAt:v.firstResponseAt,slaState:v.slaState,createdAt:v.created_at,updatedAt:v.updated_at}:null;}
   captainDocumentUploadsEnabled(){return this.env.CAPTAIN_DOCUMENT_UPLOADS_ENABLED==='1'||this.env.CAPTAIN_DOCUMENT_UPLOADS_ENABLED===true;}
   captainDocumentImageDimensions(bytes,mimeType){
@@ -1893,7 +2051,7 @@ class ApiContext {
     const trust = this.trustForUser({ ...user, role: statsRole }, stats, options.includeTrustReason === true);
     return {
       id: user.id, role: options.roleOverride || activeRole, baseRole: accountBaseRole, activeRole,
-      multiRoleEnabled: granted.length > 0, grantedRoles: granted, name: user.name,
+      multiRoleEnabled: granted.length > 0, grantedRoles: granted, grantedRoleExpiries: activeRoleGrantExpiries(user, granted), name: user.name,
       phone: String(user.phone || '').startsWith('google:') ? '' : user.phone,
       needsPhone: String(user.phone || '').startsWith('google:'),
       phoneVerified: Boolean(user.phone_verified_at),
@@ -2075,6 +2233,12 @@ class ApiContext {
       order.captain_id ? this.db.one('SELECT * FROM users WHERE id=?', order.captain_id) : null,
       this.db.all('SELECT * FROM offers WHERE order_id=? ORDER BY created_at', order.id),
     ]);
+    const activeCaptainStages = ['captain_selected','en_route_pickup','arrived_pickup','awaiting_price_approval','purchased_or_received','en_route_customer','delivered'];
+    const exactLocation = Boolean(viewer && (viewer.id === order.customer_id
+      || await this.hasCap('orders.view', viewer)
+      || (viewer.id === order.captain_id && activeCaptainStages.includes(order.status))));
+    const pickupArea = approximateArea(order.pickup_address, 'منطقة الاستلام تقريبًا');
+    const dropoffArea = approximateArea(order.dropoff_address, 'منطقة التوصيل تقريبًا');
     const [customerStats, captainStats, offers] = await Promise.all([
       customer ? this.userStats(customer.id, 'customer') : null,
       captain ? this.userStats(captain.id, 'captain') : null,
@@ -2093,15 +2257,15 @@ class ApiContext {
         vehicleType: captain.vehicle_type,
         vehiclePlate: captain.vehicle_plate, verificationStatus: captain.verification_status, stats: captainStats, trust: this.trustForUser(captain, captainStats), activityRank: activityRank(captainStats, 'captain'),
       } : null,
-      placeName: order.place_name, pickupAddress: order.pickup_address, dropoffAddress: order.dropoff_address,
+      placeName: exactLocation ? order.place_name : pickupArea,
+      pickupAddress: exactLocation ? order.pickup_address : pickupArea,
+      dropoffAddress: exactLocation ? order.dropoff_address : dropoffArea,
+      pickupArea, dropoffArea, locationExact: exactLocation,
       ...(() => {
-        const activeCaptainStages = ['captain_selected','en_route_pickup','arrived_pickup','awaiting_price_approval','purchased_or_received','en_route_customer','delivered'];
-        const exact = Boolean(viewer && (viewer.id === order.customer_id || viewer.role === 'admin'
-          || (viewer.id === order.captain_id && activeCaptainStages.includes(order.status))));
         const mask = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 100) / 100);
-        return exact
-          ? { pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng, coordinatesExact: true }
-          : { pickupLat: mask(order.pickup_lat), pickupLng: mask(order.pickup_lng), dropoffLat: mask(order.dropoff_lat), dropoffLng: mask(order.dropoff_lng), coordinatesExact: false };
+        return exactLocation
+          ? { pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng, pickupAccuracy: order.pickup_accuracy ?? null, dropoffAccuracy: order.dropoff_accuracy ?? null, coordinatesExact: true }
+          : { pickupLat: mask(order.pickup_lat), pickupLng: mask(order.pickup_lng), dropoffLat: mask(order.dropoff_lat), dropoffLng: mask(order.dropoff_lng), pickupAccuracy: null, dropoffAccuracy: null, coordinatesExact: false };
       })(),
       pickupPinConfirmed: Boolean(order.pickup_pin_confirmed), dropoffPinConfirmed: Boolean(order.dropoff_pin_confirmed),
       distanceKm: haversineKm(order.pickup_lat, order.pickup_lng, order.dropoff_lat, order.dropoff_lng),
@@ -2116,7 +2280,7 @@ class ApiContext {
       passengerPhone: viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin') ? order.passenger_phone : null,
       recipientName: viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin') ? order.recipient_name : null,
       recipientPhone: viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin') ? order.recipient_phone : null,
-      stops: order.stops,
+      stops: exactLocation ? order.stops : null,
       purchaseEstimate: order.purchase_estimate, proposedFare: order.proposed_fare, finalFare: order.final_fare,
       actualPurchaseAmount: order.actual_purchase_amount, invoiceData: order.invoice_data,
       substituteText: order.substitute_text, priceApprovalStatus: order.price_approval_status,
@@ -2132,16 +2296,37 @@ class ApiContext {
     if (!user || !PRIVILEGED_ROLES.includes(user.role)) return [];
     const caps = new Set(ROLE_CAPABILITY_DEFAULTS[user.role] || []);
     const grants = await this.db.all(`SELECT * FROM capability_grants WHERE revoked_at IS NULL
-      AND (expires_at IS NULL OR expires_at>?)
+      AND expires_at IS NOT NULL AND expires_at>? AND julianday(expires_at)-julianday(created_at)<=90.000001
       AND ((subject_type='role' AND subject_id=?) OR (subject_type='user' AND subject_id=?))`, nowIso(), user.role, user.id);
     for (const g of grants) if (CAPABILITY_KEYS.includes(g.capability)) caps.add(g.capability);
-    if (user.role === 'support') caps.delete('coupons.manage');
+    if (user.role === 'support') { caps.delete('coupons.view'); caps.delete('coupons.manage'); }
     return [...caps];
   }
   async hasCap(cap, user = this.user) { return Boolean(user && (await this.capabilitiesFor(user)).includes(cap)); }
   async requireCap(cap) {
     this.requireRole(PRIVILEGED_ROLES);
     if (!(await this.hasCap(cap))) { const e = httpError(403, 'هذا الإجراء خارج صلاحياتك الممنوحة'); e.code = 'capability_required'; throw e; }
+  }
+  async feeReliefTotal(orderId) {
+    const row = await this.db.one(`SELECT COALESCE(SUM(amount),0) total FROM ledger WHERE order_id=?
+      AND type IN (${FEE_RELIEF_LEDGER_TYPES.map(() => '?').join(',')})`, orderId, ...FEE_RELIEF_LEDGER_TYPES);
+    return Number(row?.total || 0);
+  }
+  async feeCapPlan(order, currentFee) {
+    const priorRelief = await this.feeReliefTotal(order.id);
+    const originalFee = money(order.standard_platform_fee ?? (currentFee + priorRelief));
+    const supportFloor = Math.ceil(originalFee * 50) / 100;
+    return { priorRelief, originalFee, supportFloor, supportMaxRelief: money(originalFee - supportFloor) };
+  }
+  assertFeeReductionWithinCap(user, plan, currentFee, reduction) {
+    if (user.role === 'support') {
+      if (reduction > plan.supportMaxRelief + 0.001 || plan.priorRelief + reduction > plan.supportMaxRelief + 0.001
+        || currentFee - reduction < plan.supportFloor - 0.001) {
+        throw httpError(403, 'خصم خدمة العملاء تراكميًا بحد أقصى 50% من رسوم المنصة الأصلية، والأكتر يحتاج مدير أو مطور', 'support_fee_discount_limit');
+      }
+    } else if (plan.priorRelief + reduction > plan.originalFee + 0.001) {
+      throw httpError(409, 'تعديل الرسوم يتعارض مع تخفيضات مسجلة سابقة على الطلب', 'fee_adjustment_conflict');
+    }
   }
   isSuperAccount(target) { return Boolean(target && (baseRole(target) === 'developer' || grantedRoles(target).includes('developer'))); }
   cleanReason(body, required = true) {
@@ -2153,10 +2338,19 @@ class ApiContext {
     if (!t) return null;
     const isOwner = viewer && viewer.id === t.user_id;
     const staffViewer = viewer && PRIVILEGED_ROLES.includes(viewer.role) && !isOwner;
-    const owner = staffViewer ? await this.db.one('SELECT id,name,role,status,verification_status FROM users WHERE id=?', t.user_id) : null;
-    const assignee = staffViewer && t.assigned_to ? await this.db.one('SELECT id,name,role FROM users WHERE id=?', t.assigned_to) : null;
-    return { id: t.id, userId: staffViewer || isOwner ? t.user_id : null,
-      user: owner ? { id: owner.id, name: owner.name, role: owner.role, status: owner.status, verificationStatus: owner.verification_status } : null,
+    // List queries JOIN owner/assignee (owner_* / assignee_*) so an inbox
+    // page is one query, not two per thread; single-thread callers fall back.
+    const owner = !staffViewer ? null
+      : t.owner_id !== undefined ? (t.owner_id ? { id: t.owner_id, name: t.owner_name, role: t.owner_role, status: t.owner_status, verification_status: t.owner_verification_status } : null)
+      : await this.db.one('SELECT id,name,role,status,verification_status FROM users WHERE id=?', t.user_id);
+    const assignee = !staffViewer || !t.assigned_to ? null
+      : t.assignee_id !== undefined ? (t.assignee_id ? { id: t.assignee_id, name: t.assignee_name, role: t.assignee_role } : null)
+      : await this.db.one('SELECT id,name,role FROM users WHERE id=?', t.assigned_to);
+    const ordinarySupport = staffViewer && viewer.role === 'support';
+    return { id: t.id, userId: isOwner || (staffViewer && !ordinarySupport) ? t.user_id : null,
+      user: owner ? (ordinarySupport
+        ? { name: owner.name, role: owner.role, status: owner.status }
+        : { id: owner.id, name: owner.name, role: owner.role, status: owner.status, verificationStatus: owner.verification_status }) : null,
       orderId: t.order_id, subject: t.subject, category: t.category, status: t.status,
       assignedTo: staffViewer ? t.assigned_to : null,
       assignee: assignee ? { id: assignee.id, name: assignee.name, role: assignee.role } : null,
@@ -2199,19 +2393,174 @@ class ApiContext {
       couponCosts: get(byType.map((r) => r.type).filter((t) => t.startsWith('coupon_'))),
       exemptionsGranted: exemptions.c, totalLedger: byType.filter((r) => !['platform_fee','fee_exemption_applied'].includes(r.type)).reduce((a, r) => a + Number(r.total || 0), 0) };
   }
-  async issueSession(user, existing = null) {
+
+  parseLedgerMetadata(row) { try { return JSON.parse(row?.metadata || '{}') || {}; } catch { return {}; } }
+  async accountingFilters(url) {
+    const filters = { userId: url.searchParams.get('userId') || null, type: url.searchParams.get('type') || null,
+      from: url.searchParams.get('from') || null, to: url.searchParams.get('to') || null };
+    for (const key of ['from','to']) if (filters[key] && Number.isNaN(Date.parse(filters[key])))
+      throw httpError(422, 'تاريخ التصفية غير صحيح', 'invalid_accounting_date');
+    if (filters.from && filters.to && Date.parse(filters.from) > Date.parse(filters.to))
+      throw httpError(422, 'نطاق تاريخ المحاسبة غير صحيح', 'invalid_accounting_date_range');
+    if (filters.userId && !(await this.db.one('SELECT id FROM users WHERE id=?', filters.userId)))
+      throw httpError(404, 'الحساب غير موجود', 'accounting_user_not_found');
+    return filters;
+  }
+  async accountingLedgerPage(url, { defaultLimit = 500, maxLimit = 500 } = {}) {
+    const filters = await this.accountingFilters(url);
+    const { limit, cursor } = pageParams(url, { defaultLimit, maxLimit });
+    const where = ['1=1']; const params = [];
+    if (filters.userId) { where.push('user_id=?'); params.push(filters.userId); }
+    if (filters.type) { where.push('type=?'); params.push(filters.type); }
+    if (filters.from) { where.push('created_at>=?'); params.push(filters.from); }
+    if (filters.to) { where.push('created_at<=?'); params.push(filters.to); }
+    if (cursor) { where.push('(created_at<? OR (created_at=? AND id<?))'); params.push(cursor[0], cursor[0], cursor[1]); }
+    const fetched = await this.db.all(`SELECT * FROM ledger WHERE ${where.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ?`, ...params, limit + 1);
+    const { page, pagination } = pageSlice(fetched, limit, (row) => [row.created_at, row.id]);
+    return { filters, rows: page, pagination: { ...pagination, rowCount: page.length,
+      isComplete: !pagination.hasMore, cursor: url.searchParams.get('cursor') || null } };
+  }
+  async accountingLegacyReport() {
+    const stamp = nowIso();
+    const [possibleDoubleExemptions, orphanUser, orphanOrder, unrelated, reversals, informational] = await Promise.all([
+      this.db.all(`SELECT u.id user_id, u.fee_exempt_orders counter_orders,
+          COALESCE(SUM(f.orders_remaining),0) active_grant_orders, COUNT(f.id) active_grants
+        FROM users u JOIN fee_exemptions f ON f.user_id=u.id AND f.kind='orders' AND f.status='active'
+          AND f.orders_remaining>0 AND (f.starts_at IS NULL OR f.starts_at<=?) AND (f.expires_at IS NULL OR f.expires_at>?)
+        WHERE u.fee_exempt_orders>0 GROUP BY u.id,u.fee_exempt_orders ORDER BY u.id LIMIT 501`, stamp, stamp),
+      this.db.all(`SELECT l.id,l.user_id,l.order_id,l.type,l.amount,l.reference,l.created_at FROM ledger l
+        LEFT JOIN users u ON u.id=l.user_id WHERE l.user_id IS NOT NULL AND u.id IS NULL ORDER BY l.created_at DESC,l.id DESC LIMIT 501`),
+      this.db.all(`SELECT l.id,l.user_id,l.order_id,l.type,l.amount,l.reference,l.created_at FROM ledger l
+        LEFT JOIN orders o ON o.id=l.order_id WHERE l.order_id IS NOT NULL AND o.id IS NULL ORDER BY l.created_at DESC,l.id DESC LIMIT 501`),
+      this.db.all(`SELECT l.id,l.user_id,l.order_id,l.type,l.amount,l.reference,l.created_at FROM ledger l
+        JOIN orders o ON o.id=l.order_id WHERE l.user_id IS NOT NULL AND l.user_id<>o.customer_id
+          AND (o.captain_id IS NULL OR l.user_id<>o.captain_id) ORDER BY l.created_at DESC,l.id DESC LIMIT 501`),
+      this.db.all("SELECT * FROM ledger WHERE type='reversal' ORDER BY created_at DESC,id DESC LIMIT 5001"),
+      this.db.one(`SELECT COUNT(*) entries, COALESCE(SUM(amount),0) total FROM ledger WHERE type IN ('platform_fee','fee_exemption_applied')`),
+    ]);
+    const reversalIssues = []; const seenOriginals = new Map();
+    for (const row of reversals) {
+      const meta = this.parseLedgerMetadata(row); const originalReference = meta.reversesReference || null;
+      const original = originalReference ? await this.db.one('SELECT * FROM ledger WHERE reference=?', originalReference) : null;
+      const issues = [];
+      if (!originalReference) issues.push('missing_original_reference');
+      else if (!original) issues.push('original_not_found');
+      else {
+        if (seenOriginals.has(originalReference)) issues.push('duplicate_reversal');
+        seenOriginals.set(originalReference, row.id);
+        if (Math.abs(Number(row.amount) + Number(original.amount)) > 0.005) issues.push('amount_mismatch');
+        if ((row.user_id || null) !== (original.user_id || null)) issues.push('user_mismatch');
+        if ((row.order_id || null) !== (original.order_id || null)) issues.push('order_mismatch');
+        if (original.type === 'reversal') issues.push('reverses_reversal');
+        if (['platform_fee','fee_exemption_applied'].includes(original.type)) issues.push('reverses_informational_entry');
+      }
+      if (issues.length) reversalIssues.push({ id: row.id, reference: row.reference, reversesReference: originalReference, issues });
+    }
+    const sections = { possibleDoubleOrdersExemptions: possibleDoubleExemptions.slice(0, 500),
+      orphanUserLedger: orphanUser.slice(0, 500), orphanOrderLedger: orphanOrder.slice(0, 500),
+      unrelatedUserOrderLedger: unrelated.slice(0, 500), reversalIssues: reversalIssues.slice(0, 500) };
+    const truncated = possibleDoubleExemptions.length > 500 || orphanUser.length > 500 || orphanOrder.length > 500
+      || unrelated.length > 500 || reversalIssues.length > 500 || reversals.length > 5000;
+    return { readOnly: true, productionSettlementPerformed: false, generatedAt: stamp,
+      requiresOwnerApprovalBeforeSettlement: true,
+      note: 'تقرير فحص فقط؛ لم يتم تعديل أي رصيد أو إعفاء أو قيد.',
+      summary: { possibleDoubleOrdersExemptions: sections.possibleDoubleOrdersExemptions.length,
+        orphanUserLedger: sections.orphanUserLedger.length, orphanOrderLedger: sections.orphanOrderLedger.length,
+        unrelatedUserOrderLedger: sections.unrelatedUserOrderLedger.length, reversalIssues: sections.reversalIssues.length,
+        informationalEntries: informational.entries, informationalTotal: informational.total },
+      ...sections, metadata: { rowLimitPerSection: 500, isComplete: !truncated, truncated } };
+  }
+  async validateAccountingSettlement(actor, body, rawAmount) {
+    const types = ['adjustment_credit','adjustment_debit','fee_waiver','fee_reduction','fee_refund','fee_adjustment','reversal'];
+    const type = String(body.type || 'adjustment_credit');
+    if (!types.includes(type)) throw httpError(422, 'نوع التسوية غير صحيح', 'invalid_accounting_type');
+    if (actor.role === 'support' && type.startsWith('fee_'))
+      throw httpError(403, 'تخفيض رسوم خدمة العملاء من تعديل رسوم الطلب فقط حتى 50% تراكميًا وبملاحظة للمدير', 'support_fee_discount_limit');
+    let userId = body.userId ? String(body.userId) : null;
+    let orderId = body.orderId ? String(body.orderId) : null;
+    let amount = rawAmount; let original = null; let reversesReference = null;
+    if (type === 'reversal') {
+      reversesReference = String(body.reversesReference || '').trim() || null;
+      const reversesEntryId = String(body.reversesEntryId || '').trim() || null;
+      if (!reversesReference && !reversesEntryId)
+        throw httpError(422, 'حدد مرجع القيد الأصلي للعكس', 'reversal_original_required');
+      original = reversesEntryId ? await this.db.one('SELECT * FROM ledger WHERE id=?', reversesEntryId)
+        : await this.db.one('SELECT * FROM ledger WHERE reference=?', reversesReference);
+      if (!original) throw httpError(404, 'القيد الأصلي غير موجود', 'reversal_original_not_found');
+      if (reversesReference && original.reference !== reversesReference)
+        throw httpError(409, 'مرجع القيد الأصلي لا يطابق القيد المحدد', 'reversal_original_mismatch');
+      reversesReference = original.reference;
+      if (original.type === 'reversal') throw httpError(409, 'لا يمكن عكس قيد عكس', 'reversal_of_reversal_forbidden');
+      if (['platform_fee','fee_exemption_applied'].includes(original.type))
+        throw httpError(409, 'هذا قيد توضيحي للرسوم ولا يُعكس كتسوية رصيد', 'reversal_informational_forbidden');
+      if (actor.role === 'support' && original.type.startsWith('fee_'))
+        throw httpError(403, 'عكس قيود الرسوم للمدير والمطور فقط', 'support_fee_discount_limit');
+      if (amount !== null && amount !== undefined && Math.abs(Math.abs(amount) - Math.abs(Number(original.amount))) > 0.005)
+        throw httpError(422, 'قيمة العكس يجب أن تساوي قيمة القيد الأصلي', 'reversal_amount_mismatch');
+      if (userId && userId !== (original.user_id || null))
+        throw httpError(422, 'حساب العكس لا يطابق حساب القيد الأصلي', 'reversal_user_mismatch');
+      if (orderId && orderId !== (original.order_id || null))
+        throw httpError(422, 'طلب العكس لا يطابق طلب القيد الأصلي', 'reversal_order_mismatch');
+      userId = original.user_id || null; orderId = original.order_id || null;
+      amount = money(-Number(original.amount));
+      const priorRows = await this.db.all("SELECT * FROM ledger WHERE type='reversal'");
+      const prior = priorRows.find((row) => this.parseLedgerMetadata(row).reversesReference === reversesReference);
+      if (prior) return { type, userId, orderId, amount, original, reversesReference,
+        priorReversal: prior, priorIdempotencyKey: this.parseLedgerMetadata(prior).idempotencyKey || null };
+    } else {
+      if (amount === null || amount === undefined || !(amount > 0))
+        throw httpError(422, 'مبلغ التسوية يجب أن يكون أكبر من صفر', 'invalid_accounting_amount');
+      amount = type === 'adjustment_debit' ? -Math.abs(amount) : Math.abs(amount);
+    }
+    if (userId) {
+      const target = await this.db.one('SELECT id,status FROM users WHERE id=?', userId);
+      if (!target) throw httpError(404, 'الحساب غير موجود', 'accounting_user_not_found');
+      if (target.status === 'deleted') throw httpError(409, 'لا يمكن تسوية حساب محذوف', 'accounting_user_deleted');
+    }
+    if (orderId) {
+      const order = await this.db.one('SELECT id,customer_id,captain_id FROM orders WHERE id=?', orderId);
+      if (!order) throw httpError(404, 'الطلب غير موجود', 'accounting_order_not_found');
+      if (userId && userId !== order.customer_id && userId !== order.captain_id)
+        throw httpError(422, 'الحساب لا يخص هذا الطلب', 'accounting_user_order_mismatch');
+    }
+    if (type.startsWith('fee_') && (!userId || !orderId))
+      throw httpError(422, 'تسوية الرسوم تحتاج حسابًا وطلبًا مرتبطين', 'accounting_fee_target_required');
+    return { type, userId, orderId, amount, original, reversesReference, priorReversal: null };
+  }
+  accountingIdempotencyMatches(existing, plan, key, reason) {
+    const meta = this.parseLedgerMetadata(existing);
+    return existing.type === plan.type && Math.abs(Number(existing.amount) - Number(plan.amount)) <= 0.005
+      && (existing.user_id || null) === (plan.userId || null) && (existing.order_id || null) === (plan.orderId || null)
+      && meta.reason === reason && (meta.idempotencyKey === key || existing.reference === `accounting_adjustment:${key}`)
+      && (meta.reversesReference || null) === (plan.reversesReference || null);
+  }
+  async issueSession(user) {
     const token = base64Url(crypto.getRandomValues(new Uint8Array(32)));
     const refreshToken = base64Url(crypto.getRandomValues(new Uint8Array(48)));
-    const createdAt = existing?.created_at || nowIso();
+    const createdAt = nowIso();
     const absolute = Date.parse(createdAt) + SESSION_ABSOLUTE_MS;
-    const statements = [];
-    if (existing) statements.push(['DELETE FROM sessions WHERE token_hash=?', [existing.token_hash]]);
-    statements.push([`INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at,refresh_hash,prev_refresh_hash,refresh_expires_at,device_label)
-      VALUES(?,?,?,?,?,?,?,?,?,?)`, [await sha256Hex(token), user.id,
+    await this.db.run(`INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at,refresh_hash,prev_refresh_hash,refresh_expires_at,device_label)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`, await sha256Hex(token), user.id,
       new Date(Math.min(Date.now() + SESSION_IDLE_MS, absolute)).toISOString(), createdAt, user.role, nowIso(),
-      await sha256Hex(refreshToken), existing?.refresh_hash || null, new Date(absolute).toISOString(),
-      existing?.device_label || String(this.request.headers.get('x-device-label') || this.request.headers.get('user-agent') || 'جهاز').slice(0, 120)]]);
-    await this.db.batch(statements);
+      await sha256Hex(refreshToken), null, new Date(absolute).toISOString(),
+      String(this.request.headers.get('x-device-label') || this.request.headers.get('user-agent') || 'جهاز').slice(0, 120));
+    return { token, refreshToken };
+  }
+  // Atomic compare-and-swap rotation of one device session (Node parity):
+  // a single conditional UPDATE, so concurrent refresh/role-switch cannot
+  // fork the session. The loser gets a retryable 409 and stays signed in.
+  async rotateSession(user, existing) {
+    if (!existing) throw httpError(409, 'جاري تحديث الجلسة، حاول مرة أخرى', 'session_rotation_conflict');
+    const token = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const refreshToken = base64Url(crypto.getRandomValues(new Uint8Array(48)));
+    const absolute = Date.parse(existing.created_at) + SESSION_ABSOLUTE_MS;
+    const changed = await this.db.run(`UPDATE sessions SET token_hash=?, refresh_hash=?, prev_refresh_hash=refresh_hash,
+        expires_at=?, last_seen_at=?, active_role=?, refresh_expires_at=?
+      WHERE token_hash=? AND refresh_hash IS ? AND user_id=?`,
+      await sha256Hex(token), await sha256Hex(refreshToken),
+      new Date(Math.min(Date.now() + SESSION_IDLE_MS, absolute)).toISOString(), nowIso(), user.role,
+      new Date(absolute).toISOString(), existing.token_hash, existing.refresh_hash || null, user.id);
+    if (!changesOf(changed)) throw httpError(409, 'جاري تحديث الجلسة، حاول مرة أخرى', 'session_rotation_conflict');
     return { token, refreshToken };
   }
   requireRole(roles) {
@@ -2512,6 +2861,29 @@ class ApiContext {
     await this.notify(captain.id, 'مكافأة دعوة كابتن', 'حصلت على إعفاء رسوم 15 طلبًا.');
     return true;
   }
+  // Expired temporary role grants are pruned on first authenticated use
+  // (Node parity): granted_roles/active_role fall back and every device
+  // session in an expired role is demoted in place, never signed out.
+  async pruneExpiredRoleGrants(account) {
+    if (!account) return account;
+    const expired = expiredGrantedRoles(account);
+    if (!expired.length) return account;
+    const remaining = grantedRoles(account);
+    const fallback = remaining.includes(account.active_role) ? account.active_role : baseRole(account);
+    const expiries = activeRoleGrantExpiries(account, remaining);
+    await this.db.batch([
+      ['UPDATE users SET granted_roles=?, granted_role_expiries=?, active_role=?, multi_role_enabled=? WHERE id=?',
+        [remaining.length ? JSON.stringify(remaining) : null,
+         Object.keys(expiries).length ? JSON.stringify(expiries) : null,
+         fallback, remaining.length ? 1 : 0, account.id]],
+      [`UPDATE sessions SET active_role=? WHERE user_id=? AND active_role IN (${expired.map(() => '?').join(',')})`,
+        [fallback, account.id, ...expired]],
+      ['INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)',
+        [newId('aud'), account.id, 'user', account.id, 'role_grant_expired',
+         JSON.stringify({ roles: expired, fallbackRole: fallback }), nowIso()]],
+    ]);
+    return this.db.one('SELECT * FROM users WHERE id=?', account.id);
+  }
   async authenticate() {
     const token = sessionToken(this.request);
     if (!token) return null;
@@ -2525,6 +2897,12 @@ class ApiContext {
     const now = Date.now();
     const absoluteExpiry = Date.parse(row.session_created_at) + SESSION_ABSOLUTE_MS;
     if (absoluteExpiry <= now) { await this.db.run('DELETE FROM sessions WHERE token_hash=?', tokenHash); return null; }
+    // Access expiry + 30-day idle enforced (Node parity): the client then
+    // silently rotates via refresh cookie/Keystore; the row survives access
+    // expiry so refresh can rotate, and refresh enforces idle + absolute.
+    const accessExpiry = Date.parse(row.session_expires_at || row.session_last_seen_at || row.session_created_at);
+    if (!(accessExpiry > now)) return null;
+    if (now - Date.parse(row.session_last_seen_at || row.session_created_at) > SESSION_IDLE_MS) return null;
     if (row.status === 'suspended' && row.ban_until && Date.parse(row.ban_until) <= now && !row.closed_at) {
       await this.db.run("UPDATE users SET status='active', ban_until=NULL, ban_reason=NULL WHERE id=?", row.id);
       row.status = 'active'; row.ban_until = null; row.ban_reason = null;
@@ -2537,19 +2915,20 @@ class ApiContext {
       await this.db.run('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?',
         nowIso(), new Date(Math.min(now + SESSION_IDLE_MS, absoluteExpiry)).toISOString(), tokenHash);
     }
-    const { session_active_role, session_created_at, session_expires_at, session_last_seen_at, session_revoked_at, ...account } = row;
+    const { session_active_role, session_created_at, session_expires_at, session_last_seen_at, session_revoked_at, ...rawAccount } = row;
+    const account = await this.pruneExpiredRoleGrants(rawAccount);
     this.user = withEffectiveRole(account, session_active_role);
     this.user.sessionId = tokenHash.slice(0, 16);
     return this.user;
   }
   async sendAuth(rawUser, status) {
-    const user = withEffectiveRole(rawUser);
+    const user = withEffectiveRole(await this.pruneExpiredRoleGrants(rawUser));
     const issued = await this.issueSession(user);
     const [publicUser, points] = await Promise.all([
       this.publicUser(user),
       user.role === 'captain' ? this.pointState(user.id) : null,
     ]);
-    return json(this.request, status, { user: publicUser, token: issued.token, refreshToken: issued.refreshToken, points },
+    return json(this.request, status, authPayload(this.request, publicUser, issued.token, issued.refreshToken, points),
       { 'Set-Cookie': [sessionCookie(this.request, issued.token), refreshCookie(this.request, issued.refreshToken)] });
   }
 }
@@ -2592,7 +2971,7 @@ export async function handleRequest(request, env = {}) {
           const sessionCols = new Set((await ctx.db.all("SELECT name FROM pragma_table_info('sessions')")).map((r) => r.name));
           const userCols = new Set((await ctx.db.all("SELECT name FROM pragma_table_info('users')")).map((r) => r.name));
           if (!['active_role','last_seen_at','refresh_hash','prev_refresh_hash','refresh_expires_at','device_label','revoked_at'].every((c) => sessionCols.has(c))
-            || !['ban_until','ban_reason','closed_at','force_profile_completion'].every((c) => userCols.has(c))) schema = 'missing';
+            || !['ban_until','ban_reason','closed_at','force_profile_completion','granted_role_expiries'].every((c) => userCols.has(c))) schema = 'missing';
         }
       } catch { schema = 'error'; }
     }
@@ -2917,7 +3296,7 @@ export async function handleRequest(request, env = {}) {
     }
     const token = sessionToken(request);
     if (token) await ctx.db.run('DELETE FROM sessions WHERE token_hash=?', await sha256Hex(token));
-    const refresh = body.refreshToken || refreshCookieValue(request);
+    const refresh = (nativeTokenClient(request) ? body.refreshToken : null) || refreshCookieValue(request);
     if (refresh) await ctx.db.run('DELETE FROM sessions WHERE refresh_hash=?', await sha256Hex(refresh));
     if (user) await ctx.audit(user.id, 'user', user.id, 'logout', {});
     return json(request, 200, { ok: true }, { 'Set-Cookie': clearSessionCookies(request) });
@@ -2934,6 +3313,8 @@ export async function handleRequest(request, env = {}) {
     const previousRole = user.role;
     const currentHash = await sha256Hex(sessionToken(request) || '');
     const current = await ctx.db.one('SELECT * FROM sessions WHERE token_hash=?', currentHash);
+    // Atomic CAS rotation first; a concurrent rotation fails retryable.
+    const issued = await ctx.rotateSession({ ...user, role: nextRole }, current);
     const statements = [['UPDATE users SET active_role=? WHERE id=?', [nextRole, user.id]]];
     if (nextRole === 'captain') {
       statements.push(['INSERT OR IGNORE INTO point_wallets VALUES(?,0)', [user.id]]);
@@ -2943,14 +3324,12 @@ export async function handleRequest(request, env = {}) {
       [newId('aud'), user.id, 'user', user.id, 'role_switched',
         JSON.stringify({ from: previousRole, to: nextRole, baseRole: baseRole(user) }), nowIso()]]);
     await ctx.db.batch(statements);
-    const issued = await ctx.issueSession({ ...user, role: nextRole }, current);
     const updated = withEffectiveRole(await ctx.db.one('SELECT * FROM users WHERE id=?', user.id), nextRole);
     ctx.user = updated;
-    return json(request, 200, {
-      user: await ctx.publicUser(updated),
-      token: issued.token, refreshToken: issued.refreshToken,
-      points: updated.role === 'captain' ? await ctx.pointState(updated.id) : null,
-    }, { 'Set-Cookie': [sessionCookie(request, issued.token), refreshCookie(request, issued.refreshToken)] });
+    return json(request, 200,
+      authPayload(request, await ctx.publicUser(updated), issued.token, issued.refreshToken,
+        updated.role === 'captain' ? await ctx.pointState(updated.id) : null),
+      { 'Set-Cookie': [sessionCookie(request, issued.token), refreshCookie(request, issued.refreshToken)] });
   }
   if (method === 'GET' && pathname === '/api/me') {
     ctx.requireRole(SWITCHABLE_ROLES);
@@ -2992,25 +3371,47 @@ export async function handleRequest(request, env = {}) {
     if (!coupon || !coupon.active || (coupon.starts_at && Date.parse(coupon.starts_at) > now) || (coupon.expires_at && Date.parse(coupon.expires_at) <= now)) throw httpError(404, 'الكوبون غير متاح');
     if (coupon.audience !== 'both' && coupon.audience !== user.role) throw httpError(403, 'الكوبون ده مش مخصص لنوع حسابك');
     const redemptionId = newId('coupon_redemption');
+    const stamp = nowIso();
+    // Atomic guard inside the INSERT ... SELECT itself (not only the JS
+    // pre-check above): if the coupon is deactivated, edited to start later,
+    // expires, or its audience changes between the pre-check and this D1
+    // batch, the redemption row simply does not land and every reward
+    // statement below (guarded on that row, amounts read from it) is a no-op.
     const statements = [[
       `INSERT INTO coupon_redemptions(id,coupon_id,user_id,reward_type,amount,idempotency_key,created_at)
-       SELECT ?,?,?,?,?,?,? WHERE EXISTS (
-         SELECT 1 FROM coupons WHERE id=? AND active=1
+       SELECT ?, id, ?, reward_type, amount, ?, ? FROM coupons
+       WHERE id=? AND active=1
+         AND (starts_at IS NULL OR starts_at <= ?)
+         AND (expires_at IS NULL OR expires_at > ?)
+         AND (audience='both' OR audience=?)
          AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
-         AND (SELECT COUNT(*) FROM coupon_redemptions WHERE coupon_id=? AND user_id=?) < per_user_limit)
-       AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM coupon_redemptions WHERE user_id=? AND idempotency_key=?))`,
-      [redemptionId, coupon.id, user.id, coupon.reward_type, coupon.amount, idempotencyKey, nowIso(), coupon.id, coupon.id, user.id, idempotencyKey, user.id, idempotencyKey],
+         AND (SELECT COUNT(*) FROM coupon_redemptions WHERE coupon_id=? AND user_id=?) < per_user_limit
+         AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM coupon_redemptions WHERE user_id=? AND idempotency_key=?))`,
+      [redemptionId, user.id, idempotencyKey, stamp, coupon.id, stamp, stamp, user.role, coupon.id, user.id, idempotencyKey, user.id, idempotencyKey],
     ], [
       `UPDATE coupons SET redemption_count=redemption_count+1, updated_at=? WHERE id=? AND EXISTS (SELECT 1 FROM coupon_redemptions WHERE id=?)`,
-      [nowIso(), coupon.id, redemptionId],
-    ]];
-    if (coupon.reward_type === 'fee_exempt_orders') statements.push([`UPDATE users SET fee_exempt_orders=fee_exempt_orders+? WHERE id=? AND EXISTS (SELECT 1 FROM coupon_redemptions WHERE id=?)`, [coupon.amount, user.id, redemptionId]]);
-    if (coupon.reward_type === 'negotiation_points') statements.push([`INSERT INTO point_wallets(captain_id,balance) SELECT ?,? WHERE EXISTS (SELECT 1 FROM coupon_redemptions WHERE id=?) ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance`, [user.id, coupon.amount, redemptionId]]);
-    if (coupon.reward_type === 'fare_credit') statements.push([`UPDATE users SET fare_credit_balance=fare_credit_balance+? WHERE id=? AND EXISTS (SELECT 1 FROM coupon_redemptions WHERE id=?)`, [coupon.amount, user.id, redemptionId]]);
-    statements.push([`INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at) SELECT ?,?,NULL,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM coupon_redemptions WHERE id=?)`,
-      [newId('led'), user.id, `coupon_${coupon.reward_type}`, coupon.amount, `coupon_redemption:${redemptionId}`, JSON.stringify({ couponId: coupon.id, code: coupon.code, platformFunded: coupon.reward_type === 'fare_credit' }), nowIso(), redemptionId]]);
-    statements.push([`INSERT INTO audit_log(id,actor_id,entity,entity_id,action,metadata,created_at) SELECT ?,?,'coupon',?,'redeemed',?,? WHERE EXISTS (SELECT 1 FROM coupon_redemptions WHERE id=?)`,
-      [newId('aud'), user.id, coupon.id, JSON.stringify({ redemptionId, rewardType: coupon.reward_type, amount: coupon.amount }), nowIso(), redemptionId]]);
+      [stamp, coupon.id, redemptionId],
+    ],
+    [`UPDATE users SET fee_exempt_orders=fee_exempt_orders+(SELECT amount FROM coupon_redemptions WHERE id=?)
+      WHERE id=? AND EXISTS (SELECT 1 FROM coupon_redemptions WHERE id=? AND reward_type='fee_exempt_orders')`,
+      [redemptionId, user.id, redemptionId]],
+    [`INSERT INTO point_wallets(captain_id,balance)
+      SELECT ?, amount FROM coupon_redemptions WHERE id=? AND reward_type='negotiation_points'
+      ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance`,
+      [user.id, redemptionId]],
+    [`UPDATE users SET fare_credit_balance=fare_credit_balance+(SELECT amount FROM coupon_redemptions WHERE id=?)
+      WHERE id=? AND EXISTS (SELECT 1 FROM coupon_redemptions WHERE id=? AND reward_type='fare_credit')`,
+      [redemptionId, user.id, redemptionId]],
+    [`INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+      SELECT ?,?,NULL,'coupon_'||reward_type,amount,?,
+        json_object('couponId',coupon_id,'code',?,'platformFunded',CASE WHEN reward_type='fare_credit' THEN json('true') ELSE json('false') END),?
+      FROM coupon_redemptions WHERE id=?`,
+      [newId('led'), user.id, `coupon_redemption:${redemptionId}`, coupon.code, stamp, redemptionId]],
+    [`INSERT INTO audit_log(id,actor_id,entity,entity_id,action,metadata,created_at)
+      SELECT ?,?,'coupon',coupon_id,'redeemed',
+        json_object('redemptionId',id,'rewardType',reward_type,'amount',amount),?
+      FROM coupon_redemptions WHERE id=?`,
+      [newId('aud'), user.id, stamp, redemptionId]]];
     let results;
     try { results = await ctx.db.batch(statements); } catch (error) {
       const raced = await existingRedemption();
@@ -3022,8 +3423,15 @@ export async function handleRequest(request, env = {}) {
       const raced = await existingRedemption();
       if (raced?.code === code) return redeemResponse(raced.id, true, raced.coupon_id);
       if (raced) throw httpError(409, 'مفتاح منع التكرار مستخدم مع كوبون مختلف', 'idempotency_key_conflict');
+      // The atomic guard rejected the insert: classify from the fresh row
+      // (expiry/start/audience may have changed after the pre-check).
+      const fresh = await ctx.db.one('SELECT * FROM coupons WHERE id=?', coupon.id);
+      const failNow = Date.now();
+      if (!fresh || !fresh.active || (fresh.starts_at && Date.parse(fresh.starts_at) > failNow)
+        || (fresh.expires_at && Date.parse(fresh.expires_at) <= failNow)) throw httpError(404, 'الكوبون غير متاح');
+      if (fresh.audience !== 'both' && fresh.audience !== user.role) throw httpError(403, 'الكوبون ده مش مخصص لنوع حسابك');
       const mine = await ctx.db.one('SELECT COUNT(*) c FROM coupon_redemptions WHERE coupon_id=? AND user_id=?', coupon.id, user.id);
-      throw httpError(409, mine.c >= coupon.per_user_limit ? 'استخدمت الكوبون ده قبل كده' : 'خلصت مرات استخدام الكوبون');
+      throw httpError(409, mine.c >= fresh.per_user_limit ? 'استخدمت الكوبون ده قبل كده' : 'خلصت مرات استخدام الكوبون');
     }
     await ctx.notify(user.id, 'تم تفعيل الكوبون', coupon.title);
     return redeemResponse(redemptionId, false, coupon.id);
@@ -3031,7 +3439,7 @@ export async function handleRequest(request, env = {}) {
   if(method==='POST'&&pathname==='/api/me/consent'){ctx.requireRole(['customer','captain']);const versions=body.versions||{};const before=await ctx.consentState(user);for(const d of before.required)if(versions[d]!==LEGAL_DOCUMENTS[d].version)throw httpError(409,'تغيرت نسخة البنود، راجعها ثم وافق على النسخة الحالية');await ctx.recordConsent(user.id,user.role,'profile');await ctx.audit(user.id,'consent',user.id,'accepted_current_versions',{versions});return json(request,200,{consent:await ctx.consentState(user)});}
   if(method==='GET'&&pathname==='/api/me/complaints'){ctx.requireRole(SWITCHABLE_ROLES);const rows=await ctx.db.all('SELECT * FROM complaints WHERE reporter_id=? ORDER BY created_at DESC LIMIT 100',user.id);return json(request,200,{complaints:rows.map(c=>ctx.complaintView(c))});}
   if(method==='GET'&&pathname==='/api/me/export'){ctx.requireRole(SWITCHABLE_ROLES);await rateLimit(ctx, request,'export',user.id);const payload=await ctx.accountExport(user);await ctx.audit(user.id,'user',user.id,'data_exported',{orders:payload.orders.length,complete:true});return json(request,200,payload,{'Content-Disposition':'attachment; filename="ingobia-my-data.json"','Cache-Control':'no-store'});}
-  if(method==='POST'&&pathname==='/api/me/delete-account'){ctx.requireRole(['customer','captain']);if(String(body.confirmation||'')!=='حذف حسابي')throw httpError(422,'اكتب «حذف حسابي» للتأكيد');const blockers=await ctx.deletionBlockers(user);if(blockers.length){const e=httpError(409,blockers[0].message,blockers[0].code);e.blockers=blockers;throw e;}await ctx.db.batch([['DELETE FROM notification_deliveries WHERE user_id=? OR device_id IN (SELECT id FROM push_devices WHERE user_id=?) OR notification_id IN (SELECT id FROM notifications WHERE user_id=?)',[user.id,user.id,user.id]],['DELETE FROM notifications WHERE user_id=?',[user.id]],['DELETE FROM push_devices WHERE user_id=?',[user.id]],['DELETE FROM sessions WHERE user_id=?',[user.id]],['DELETE FROM support_messages WHERE thread_id IN (SELECT id FROM support_threads WHERE user_id=?)',[user.id]],['DELETE FROM support_threads WHERE user_id=?',[user.id]],["UPDATE support_messages SET body='[رسالة من حساب محذوف]' WHERE sender_id=?",[user.id]],['UPDATE support_threads SET assigned_to=NULL, assigned_at=NULL WHERE assigned_to=?',[user.id]],['DELETE FROM auth_identities WHERE user_id=?',[user.id]],['DELETE FROM saved_passengers WHERE owner_id=?',[user.id]],['DELETE FROM saved_addresses WHERE owner_id=?',[user.id]],['DELETE FROM captain_documents WHERE captain_id=?',[user.id]],['DELETE FROM phone_verification_challenges WHERE user_id=?',[user.id]],['DELETE FROM point_wallets WHERE captain_id=? AND balance=0',[user.id]],['UPDATE orders SET passenger_name=NULL,passenger_phone=NULL,recipient_name=NULL,recipient_phone=NULL,invoice_data=NULL WHERE customer_id=? OR captain_id=?',[user.id,user.id]],[`UPDATE users SET name='حساب محذوف',phone=?,email=NULL,password_hash=?,status='deleted',deleted_at=?,vehicle_type=NULL,vehicle_plate=NULL,gender=NULL,verification_document_reference=NULL,verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL,referral_code=NULL,referred_by=NULL,order_suspended_until=NULL,suspension_reason=NULL,trust_probation_until=NULL,trust_restriction='none',trust_restriction_reason=NULL,phone_verified_at=NULL,phone_verification_status='unverified',multi_role_enabled=0,granted_roles=NULL,active_role=NULL WHERE id=?`,[`deleted:${user.id}`,`deleted:${bytesToHex(crypto.getRandomValues(new Uint8Array(24)))}`,nowIso(),user.id]]]);await ctx.audit(user.id,'user',user.id,'account_deleted_anonymized',{retained:'order_financial_audit_records'});return json(request,200,{ok:true,deleted:true},{'Set-Cookie':clearSessionCookies(request),'Cache-Control':'no-store'});}
+  if(method==='POST'&&pathname==='/api/me/delete-account'){ctx.requireRole(['customer','captain']);if(String(body.confirmation||'')!=='حذف حسابي')throw httpError(422,'اكتب «حذف حسابي» للتأكيد');const blockers=await ctx.deletionBlockers(user);if(blockers.length){const e=httpError(409,blockers[0].message,blockers[0].code);e.blockers=blockers;throw e;}await ctx.db.batch([['DELETE FROM notification_deliveries WHERE user_id=? OR device_id IN (SELECT id FROM push_devices WHERE user_id=?) OR notification_id IN (SELECT id FROM notifications WHERE user_id=?)',[user.id,user.id,user.id]],['DELETE FROM notifications WHERE user_id=?',[user.id]],['DELETE FROM push_devices WHERE user_id=?',[user.id]],['DELETE FROM sessions WHERE user_id=?',[user.id]],['DELETE FROM support_messages WHERE thread_id IN (SELECT id FROM support_threads WHERE user_id=?)',[user.id]],['DELETE FROM support_threads WHERE user_id=?',[user.id]],["UPDATE support_messages SET sender_id='deleted-account', sender_role='deleted', body='[رسالة من حساب محذوف]' WHERE sender_id=?",[user.id]],['UPDATE support_threads SET assigned_to=NULL, assigned_at=NULL WHERE assigned_to=?',[user.id]],['DELETE FROM auth_identities WHERE user_id=?',[user.id]],['DELETE FROM saved_passengers WHERE owner_id=?',[user.id]],['DELETE FROM saved_addresses WHERE owner_id=?',[user.id]],['DELETE FROM captain_documents WHERE captain_id=?',[user.id]],['DELETE FROM phone_verification_challenges WHERE user_id=?',[user.id]],['DELETE FROM point_wallets WHERE captain_id=? AND balance=0',[user.id]],['UPDATE orders SET passenger_name=NULL,passenger_phone=NULL,recipient_name=NULL,recipient_phone=NULL,invoice_data=NULL WHERE customer_id=? OR captain_id=?',[user.id,user.id]],[`UPDATE users SET name='حساب محذوف',phone=?,email=NULL,password_hash=?,status='deleted',deleted_at=?,vehicle_type=NULL,vehicle_plate=NULL,gender=NULL,verification_document_reference=NULL,verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL,referral_code=NULL,referred_by=NULL,order_suspended_until=NULL,suspension_reason=NULL,trust_probation_until=NULL,trust_restriction='none',trust_restriction_reason=NULL,phone_verified_at=NULL,phone_verification_status='unverified',multi_role_enabled=0,granted_roles=NULL,granted_role_expiries=NULL,active_role=NULL WHERE id=?`,[`deleted:${user.id}`,`deleted:${bytesToHex(crypto.getRandomValues(new Uint8Array(24)))}`,nowIso(),user.id]]]);await ctx.audit(user.id,'user',user.id,'account_deleted_anonymized',{retained:'order_financial_audit_records'});return json(request,200,{ok:true,deleted:true},{'Set-Cookie':clearSessionCookies(request),'Cache-Control':'no-store'});}
   if(pathname==='/api/me/documents'&&method==='GET'){
     ctx.requireRole(['captain']);
     const state=await ctx.captainDocumentState(user);
@@ -3314,6 +3722,7 @@ export async function handleRequest(request, env = {}) {
         [`${prefix}Lat`]: body[`${prefix}Lat`] === '' || body[`${prefix}Lat`] === undefined ? saved.lat : body[`${prefix}Lat`],
         [`${prefix}Lng`]: body[`${prefix}Lng`] === '' || body[`${prefix}Lng`] === undefined ? saved.lng : body[`${prefix}Lng`],
         [`${prefix}PinConfirmed`]: body[`${prefix}PinConfirmed`] ?? Boolean(saved.pin_confirmed),
+        [`${prefix}Accuracy`]: body[`${prefix}Lat`] === '' || body[`${prefix}Lat`] === undefined || body[`${prefix}Lng`] === '' || body[`${prefix}Lng`] === undefined ? '' : body[`${prefix}Accuracy`],
       };
     }
     const validation = validateOrderInput(body);
@@ -3329,14 +3738,14 @@ export async function handleRequest(request, env = {}) {
     const isRide = body.type === 'ride';
     await ctx.db.run(
       `INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,
-        pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,pickup_pin_confirmed,dropoff_pin_confirmed,details,quantity,notes,
+        pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,pickup_pin_confirmed,dropoff_pin_confirmed,pickup_accuracy,dropoff_accuracy,details,quantity,notes,
         purchase_estimate,proposed_fare,passenger_count,vehicle_preference,ride_vehicle_type,preferred_captain_gender,passenger_gender,passenger_relationship,passenger_name,passenger_phone,recipient_name,recipient_phone,stops,
         status,promised_minutes,created_at,updated_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       orderId, user.id, body.type,
       isRide ? String(body.placeName || body.pickupAddress).trim() : String(body.placeName).trim(),
       String(body.pickupAddress).trim(), String(body.dropoffAddress).trim(),
-      validation.pickupLat, validation.pickupLng, validation.dropoffLat, validation.dropoffLng, validation.pickupPinConfirmed ? 1 : 0, validation.dropoffPinConfirmed ? 1 : 0,
+      validation.pickupLat, validation.pickupLng, validation.dropoffLat, validation.dropoffLng, validation.pickupPinConfirmed ? 1 : 0, validation.dropoffPinConfirmed ? 1 : 0, validation.pickupAccuracy, validation.dropoffAccuracy,
       isRide
         ? String(body.details || `وصلني · ${validation.passengerCount} راكب`).trim()
         : String(body.details).trim(),
@@ -3357,17 +3766,26 @@ export async function handleRequest(request, env = {}) {
 
   if (method === 'GET' && pathname === '/api/orders/mine') {
     ctx.requireRole(SWITCHABLE_ROLES);
-    const rows = user.role === 'admin'
-      ? await ctx.db.all('SELECT * FROM orders ORDER BY created_at DESC LIMIT 200')
-      : user.role === 'customer'
-        ? await ctx.db.all('SELECT * FROM orders WHERE customer_id=? ORDER BY created_at DESC', user.id)
-        : await ctx.db.all(
-          `SELECT * FROM orders WHERE captain_id=?
-           OR id IN (SELECT order_id FROM offers WHERE captain_id=?) ORDER BY created_at DESC`,
-          user.id, user.id,
-        );
+    const { limit, cursor } = pageParams(url);
+    const where = []; const params = [];
+    if (user.role === 'customer') { where.push('customer_id=?'); params.push(user.id); }
+    else if (user.role !== 'admin') {
+      where.push('(captain_id=? OR EXISTS (SELECT 1 FROM offers WHERE offers.order_id=orders.id AND offers.captain_id=?))');
+      params.push(user.id, user.id);
+    }
+    if (cursor) { where.push('(created_at<? OR (created_at=? AND id<?))'); params.push(cursor[0], cursor[0], cursor[1]); }
+    const rows = await ctx.db.all(`SELECT * FROM orders ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY created_at DESC, id DESC LIMIT ?`, ...params, limit + 1);
+    const { page, pagination } = pageSlice(rows, limit, (o) => [o.created_at, o.id]);
+    const summary = user.role === 'captain' ? await (async () => {
+      const agg = await ctx.db.one(`SELECT COUNT(*) c, COALESCE(SUM(final_fare),0) gross,
+        COALESCE(SUM(platform_fee),0) fees FROM orders WHERE captain_id=? AND status='completed'`, user.id);
+      return { completedOrders: agg.c, grossFare: agg.gross, platformFees: agg.fees,
+        netEarnings: money(agg.gross - agg.fees) };
+    })() : null;
     return json(request, 200, {
-      orders: await Promise.all(rows.map((order) => ctx.orderView(order, user))),
+      orders: await Promise.all(page.map((order) => ctx.orderView(order, user))),
+      pagination, summary, nextCursor: pagination.nextCursor, hasMore: pagination.hasMore,
     });
   }
 
@@ -3379,41 +3797,46 @@ export async function handleRequest(request, env = {}) {
     const suspension = ctx.orderSuspension(user);
     const trustRestriction = ctx.activeTrustRestriction(user);
     if (suspension || trustRestriction?.restriction === 'orders_paused') {
-      return json(request, 200, { orders: [], points: await ctx.pointState(user.id), orderSuspension: suspension, trustRestriction });
+      return json(request, 200, { orders: [], points: await ctx.pointState(user.id), orderSuspension: suspension, trustRestriction, pagination: { limit: 0, hasMore: false, nextCursor: null } });
     }
     const lat = url.searchParams.get('lat');
     const lng = url.searchParams.get('lng');
-    const rows = await ctx.db.all(
-      `SELECT * FROM orders WHERE status IN ('published','offers_available','negotiating')
-       AND customer_id<>? ORDER BY created_at DESC LIMIT 100`, user.id,
-    );
-    let orders = await Promise.all(rows.map(async (order) => {
+    const { limit, cursor } = pageParams(url);
+    // Gender/vehicle/trust eligibility filtered in SQL with the customer
+    // JOINed once — no per-order gender lookup (N+1), and pages contain
+    // only eligible orders. Effective preference mirrors
+    // captainMatchesPreference/isProhibitedMotorcycleRide (Node parity).
+    const passengerGenderSql = `CASE WHEN o.passenger_gender IN ('male','female') THEN o.passenger_gender
+      WHEN customer.gender IN ('male','female') THEN customer.gender END`;
+    const effectivePrefSql = `CASE WHEN o.type='ride' AND COALESCE(o.ride_vehicle_type,'taxi')='motorcycle'
+        AND (${passengerGenderSql}) IS NOT NULL THEN (${passengerGenderSql})
+      ELSE COALESCE(NULLIF(o.preferred_captain_gender,''),'any') END`;
+    const where = [`o.status IN ('published','offers_available','negotiating')`, 'o.customer_id<>?',
+      `((${effectivePrefSql})='any' OR (${effectivePrefSql})=?)`];
+    const params = [user.id, ctx.validGender(user.gender)];
+    if (!user.vehicle_type || !user.vehicle_plate || !ctx.validGender(user.gender)) where.push(`o.type<>'ride'`);
+    else {
+      const captainVehicle = ctx.normalizeCaptainVehicle(user.vehicle_type);
+      if (captainVehicle) { where.push(`(o.type<>'ride' OR COALESCE(o.ride_vehicle_type,'taxi')=?)`); params.push(captainVehicle); }
+    }
+    if (trustRestriction?.restriction === 'limited_value') {
+      where.push('COALESCE(o.purchase_estimate,0)<=?'); params.push(TRUST_LIMITED_PURCHASE_EGP);
+    }
+    if (cursor) { where.push('(o.created_at<? OR (o.created_at=? AND o.id<?))'); params.push(cursor[0], cursor[0], cursor[1]); }
+    const rows = await ctx.db.all(`SELECT o.* FROM orders o JOIN users customer ON customer.id=o.customer_id
+      WHERE ${where.join(' AND ')} ORDER BY o.created_at DESC, o.id DESC LIMIT ?`, ...params, limit + 1);
+    const { page, pagination } = pageSlice(rows, limit, (o) => [o.created_at, o.id]);
+    let orders = await Promise.all(page.map(async (order) => {
       const view = await ctx.orderView(order, user);
       view.distanceFromCaptainKm = haversineKm(lat, lng, order.pickup_lat, order.pickup_lng);
       view.distanceFromCaptainKind = view.distanceFromCaptainKm === null ? null : 'straight_line_estimate';
       view.distanceFromCaptainLabel = view.distanceFromCaptainKm === null ? null : 'مسافة مستقيمة تقريبية من موقعك، ليست وقت وصول';
       return view;
     }));
-    if (!user.vehicle_type || !user.vehicle_plate || !ctx.validGender(user.gender)) {
-      orders = orders.filter((order) => order.type !== 'ride');
-    }
-    const filtered = [];
-    for (const order of orders) {
-      const customer = await ctx.db.one('SELECT gender FROM users WHERE id=?', order.customer.id);
-      if (!ctx.captainMatchesPreference({ type: order.type, ride_vehicle_type: order.vehicleType, preferredCaptainGender: order.preferredCaptainGender, passengerGender: order.passengerGender }, customer, user)) continue;
-      if (order.type !== 'ride') { filtered.push(order); continue; }
-      if (ctx.isProhibitedMotorcycleRide({ type: order.type, ride_vehicle_type: order.vehicleType, passengerGender: order.passengerGender }, customer, user)) continue;
-      const captainVehicle = ctx.normalizeCaptainVehicle(user.vehicle_type);
-      if (!captainVehicle || captainVehicle === order.vehicleType) filtered.push(order);
-    }
-    orders = filtered;
-    if (trustRestriction?.restriction === 'limited_value') {
-      orders = orders.filter((order) => Number(order.purchaseEstimate || 0) <= TRUST_LIMITED_PURCHASE_EGP);
-    }
-    if (lat && lng) {
-      orders = orders.sort((a, b) => (a.distanceFromCaptainKm ?? 9999) - (b.distanceFromCaptainKm ?? 9999));
-    }
-    return json(request, 200, { orders, points: await ctx.pointState(user.id), trustRestriction });
+    // Distance ordering is within the page; cursor stays (created_at,id).
+    if (lat && lng) orders = orders.sort((a, b) => (a.distanceFromCaptainKm ?? 9999) - (b.distanceFromCaptainKm ?? 9999));
+    return json(request, 200, { orders, points: await ctx.pointState(user.id), trustRestriction, pagination,
+      nextCursor: pagination.nextCursor, hasMore: pagination.hasMore });
   }
 
   const orderMatch = pathname.match(/^\/api\/orders\/([^/]+)(?:\/([^/]+))?$/);
@@ -4019,9 +4442,9 @@ export async function handleRequest(request, env = {}) {
   }
 
   if (method === 'GET' && pathname === '/api/rankings/captains') {
-    const rows = await ctx.db.all("SELECT * FROM users WHERE status='active' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))");
+    const rows = await ctx.db.all("SELECT * FROM users WHERE status='active' AND (role='captain' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"captain\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1)))");
     const captains = (await Promise.all(rows.map((row) => ctx.publicUser(row, { roleOverride: 'captain' }))))
-      .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, fareCreditBalance, baseRole, activeRole, multiRoleEnabled, grantedRoles, ...captain }) => captain).filter((captain) => captain.rankingEligible)
+      .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, fareCreditBalance, baseRole, activeRole, multiRoleEnabled, grantedRoles, grantedRoleExpiries, ...captain }) => captain).filter((captain) => captain.rankingEligible)
       .sort((a, b) => b.rankingScore - a.rankingScore)
       .slice(0, 100);
     return json(request, 200, { captains, minimumCompletedOrders: RANKING_MIN_COMPLETED, minimumEffectiveCompletedOrders: RANKING_MIN_COMPLETED }, { 'Cache-Control': 'private, max-age=30, stale-while-revalidate=120' });
@@ -4029,7 +4452,7 @@ export async function handleRequest(request, env = {}) {
   if (method === 'GET' && pathname === '/api/rankings/customers') {
     const rows = await ctx.db.all("SELECT * FROM users WHERE role='customer' AND status='active'");
     const customers = (await Promise.all(rows.map((row) => ctx.publicUser(row, { roleOverride: 'customer' }))))
-      .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, fareCreditBalance, baseRole, activeRole, multiRoleEnabled, grantedRoles, ...customer }) => customer).filter((customer) => customer.stats.customerCompletedOrders >= TRUST_NEW_COMPLETED && customer.trust.score !== null)
+      .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, fareCreditBalance, baseRole, activeRole, multiRoleEnabled, grantedRoles, grantedRoleExpiries, ...customer }) => customer).filter((customer) => customer.stats.customerCompletedOrders >= TRUST_NEW_COMPLETED && customer.trust.score !== null)
       .sort((a, b) => b.rankingScore - a.rankingScore)
       .slice(0, 100);
     return json(request, 200, { customers, minimumCompletedOrders: TRUST_NEW_COMPLETED });
@@ -4040,6 +4463,10 @@ export async function handleRequest(request, env = {}) {
     const q = String(url.searchParams.get('q') || '').trim();
     if (q.length < 2 || q.length > 120) throw httpError(422, 'اكتب اسم المكان');
     const bias = validatePin({ biasLat: url.searchParams.get('lat'), biasLng: url.searchParams.get('lng'), biasPinConfirmed: true }, 'bias', 'موقع البحث', []);
+    const cacheKey = `search:${q.toLocaleLowerCase('ar-EG')}:${bias.lat === null ? 'eg' : `${bias.lat.toFixed(2)},${bias.lng.toFixed(2)}`}`;
+    const cachedSearch = await ctx.nominatimCacheGet(cacheKey);
+    if (cachedSearch) return json(request, 200, { ...cachedSearch, cached: true });
+    if (!(await ctx.claimNominatimGate())) return json(request, 200, { places: [], fallback: 'manual', fallbackReason: 'rate_limited', attribution: '© OpenStreetMap contributors' });
     const params = new URLSearchParams({ format: 'jsonv2', limit: '6', 'accept-language': 'ar', countrycodes: 'eg', q });
     if (bias.lat !== null) params.set('viewbox', `${bias.lng - 0.35},${bias.lat + 0.35},${bias.lng + 0.35},${bias.lat - 0.35}`);
     const response = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
@@ -4060,7 +4487,9 @@ export async function handleRequest(request, env = {}) {
       distanceKm: bias.lat === null ? null : haversineKm(bias.lat, bias.lng, place.lat, place.lng),
       distanceKind: bias.lat === null ? null : 'straight_line_estimate',
     }));
-    return json(request, 200, { places, attribution: '© OpenStreetMap contributors', fallback: places.length ? null : 'manual' });
+    const payload = { places, attribution: '© OpenStreetMap contributors', fallback: places.length ? null : 'manual' };
+    await ctx.nominatimCacheSet(cacheKey, payload);
+    return json(request, 200, payload);
   }
 
   if (method === 'GET' && pathname === '/api/places/reverse') {
@@ -4069,13 +4498,11 @@ export async function handleRequest(request, env = {}) {
     const lat = Number(url.searchParams.get('lat')); const lng = Number(url.searchParams.get('lng'));
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) throw httpError(422, 'إحداثيات الموقع غير صحيحة');
     const cacheKey = `reverse:${lat.toFixed(4)},${lng.toFixed(4)}`;
-    const cached = await ctx.db.one('SELECT value FROM system_settings WHERE key=?', cacheKey);
-    if (cached) return json(request, 200, { ...JSON.parse(cached.value), cached: true, attribution: '© OpenStreetMap contributors' });
-    const last = await ctx.db.one("SELECT value FROM system_settings WHERE key='nominatim:last_call'");
-    if (last && Date.now() - Number(JSON.parse(last.value)) < 1100) {
+    const cached = await ctx.nominatimCacheGet(cacheKey);
+    if (cached) return json(request, 200, { ...cached, cached: true, attribution: '© OpenStreetMap contributors' });
+    if (!(await ctx.claimNominatimGate())) {
       return json(request, 200, { address: null, fallback: 'manual', fallbackReason: 'rate_limited', attribution: '© OpenStreetMap contributors' });
     }
-    await ctx.db.run("INSERT INTO system_settings VALUES('nominatim:last_call',?,NULL,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at", JSON.stringify(Date.now()), nowIso());
     const params = new URLSearchParams({ format: 'jsonv2', lat: String(lat), lon: String(lng), 'accept-language': 'ar', zoom: '18' });
     const response = await fetch(`https://nominatim.openstreetmap.org/reverse?${params}`, {
       headers: { 'User-Agent': 'CaptainIngobia/0.1 (https://ingobia.pages.dev)' },
@@ -4084,22 +4511,34 @@ export async function handleRequest(request, env = {}) {
     if (!response || !response.ok) return json(request, 200, { address: null, fallback: 'manual', fallbackReason: 'reverse_unavailable', attribution: '© OpenStreetMap contributors' });
     const data = await response.json().catch(() => ({}));
     const payload = { address: data.display_name || null, lat, lng, provider: 'OpenStreetMap' };
-    if (payload.address) await ctx.db.run('INSERT INTO system_settings VALUES(?,?,NULL,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at', cacheKey, JSON.stringify(payload), nowIso());
+    if (payload.address) await ctx.nominatimCacheSet(cacheKey, payload);
     return json(request, 200, { ...payload, attribution: '© OpenStreetMap contributors', fallback: payload.address ? null : 'manual' });
   }
   if (method === 'POST' && pathname === '/api/auth/refresh') {
     await rateLimit(ctx, request, 'refresh');
-    const presented = String(body.refreshToken || refreshCookieValue(request) || '');
+    if (String(request.headers.get('sec-fetch-site') || '') === 'cross-site') {
+      throw httpError(403, 'مصدر الطلب غير مسموح', 'origin_not_allowed');
+    }
+    // Browsers refresh from the HttpOnly cookie only (Node parity).
+    const presented = String((nativeTokenClient(request) ? body.refreshToken : null) || refreshCookieValue(request) || '');
     if (!presented) throw httpError(401, 'انتهت الجلسة، سجّل الدخول مرة أخرى', 'session_expired');
     const hash = await sha256Hex(presented);
     const session = await ctx.db.one('SELECT * FROM sessions WHERE refresh_hash=?', hash);
     if (!session) {
       const reused = await ctx.db.one('SELECT * FROM sessions WHERE prev_refresh_hash=?', hash);
-      if (reused) { await ctx.db.run('DELETE FROM sessions WHERE user_id=?', reused.user_id); await ctx.audit(reused.user_id, 'user', reused.user_id, 'refresh_reuse_detected', {}); }
+      if (reused) {
+        if (Date.now() - Date.parse(reused.last_seen_at || reused.created_at) <= REFRESH_REUSE_GRACE_MS) {
+          throw httpError(409, 'جاري تحديث الجلسة، حاول مرة أخرى', 'session_rotation_conflict');
+        }
+        // Theft signal: revoke only this device session, never all sessions.
+        await ctx.db.run('DELETE FROM sessions WHERE token_hash=?', reused.token_hash);
+        await ctx.audit(reused.user_id, 'user', reused.user_id, 'refresh_reuse_detected', { session: reused.token_hash.slice(0, 16) });
+      }
       throw httpError(401, 'انتهت الجلسة، سجّل الدخول مرة أخرى', 'session_revoked');
     }
     if (Date.parse(session.refresh_expires_at || session.created_at) <= Date.now()
-      || Date.parse(session.created_at) + SESSION_ABSOLUTE_MS <= Date.now()) {
+      || Date.parse(session.created_at) + SESSION_ABSOLUTE_MS <= Date.now()
+      || Date.now() - Date.parse(session.last_seen_at || session.created_at) > SESSION_IDLE_MS) {
       await ctx.db.run('DELETE FROM sessions WHERE token_hash=?', session.token_hash);
       throw httpError(401, 'انتهت الجلسة، سجّل الدخول مرة أخرى', 'session_expired');
     }
@@ -4112,10 +4551,12 @@ export async function handleRequest(request, env = {}) {
       await ctx.db.run('DELETE FROM sessions WHERE token_hash=?', session.token_hash);
       throw httpError(403, 'الحساب موقوف أو مغلق', 'account_banned');
     }
+    account = await ctx.pruneExpiredRoleGrants(account);
     const authed = withEffectiveRole(account, session.active_role);
-    const issued = await ctx.issueSession(authed, session);
-    return json(request, 200, { user: await ctx.publicUser(authed), token: issued.token, refreshToken: issued.refreshToken,
-      points: authed.role === 'captain' ? await ctx.pointState(authed.id) : null },
+    const issued = await ctx.rotateSession(authed, session);
+    return json(request, 200,
+      authPayload(request, await ctx.publicUser(authed), issued.token, issued.refreshToken,
+        authed.role === 'captain' ? await ctx.pointState(authed.id) : null),
       { 'Set-Cookie': [sessionCookie(request, issued.token), refreshCookie(request, issued.refreshToken)] });
   }
   if (pathname === '/api/me/sessions' && method === 'GET') {
@@ -4152,7 +4593,7 @@ export async function handleRequest(request, env = {}) {
     const target = await ctx.db.one('SELECT * FROM users WHERE email=? OR phone=?', identifier.toLowerCase(), identifier.replace(/[\s-]/g, ''));
     if (target && ['suspended','closed'].includes(target.status)) {
       const threadId = newId('sup'); const stamp = nowIso();
-      const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support') OR (multi_role_enabled=1 AND granted_roles LIKE '%\"support\"%')) LIMIT 50");
+      const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support') OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"support\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.support') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.support') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1))) LIMIT 50");
       const statements = [
         [`INSERT INTO support_threads(id,user_id,subject,category,status,sla_due_at,last_message_at,staff_unread,created_at,updated_at)
           VALUES(?,?,'اعتراض على إيقاف الحساب','appeal','open',?,?,?,?,?)`, [threadId, target.id,
@@ -4168,13 +4609,29 @@ export async function handleRequest(request, env = {}) {
   if (pathname === '/api/support/threads' && method === 'GET') {
     ctx.requireRole(SWITCHABLE_ROLES);
     const staff = PRIVILEGED_ROLES.includes(user.role) && await ctx.hasCap('support.view');
-    const rows = staff && user.role === 'support'
-      ? await ctx.db.all(`SELECT * FROM support_threads WHERE assigned_to IS NULL OR assigned_to=? OR user_id=?
-          ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, updated_at DESC LIMIT 200`, user.id, user.id)
-      : staff
-      ? await ctx.db.all("SELECT * FROM support_threads ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, updated_at DESC LIMIT 200")
-      : await ctx.db.all('SELECT * FROM support_threads WHERE user_id=? ORDER BY updated_at DESC LIMIT 100', user.id);
-    return json(request, 200, { threads: await Promise.all(rows.map((t) => ctx.supportThreadView(t, user))),
+    const { limit, cursor } = pageParams(url, { arity: 3 });
+    // One JOINed query per inbox page (owner/assignee names ride along);
+    // keyset order (status priority, updated_at, id), Node parity.
+    const prioritySql = `CASE t.status WHEN 'open' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END`;
+    const where = []; const params = [];
+    if (staff && user.role === 'support') { where.push('(t.assigned_to IS NULL OR t.assigned_to=? OR t.user_id=?)'); params.push(user.id, user.id); }
+    else if (!staff) { where.push('t.user_id=?'); params.push(user.id); }
+    if (cursor) {
+      where.push(`((${prioritySql})>? OR ((${prioritySql})=? AND (t.updated_at<? OR (t.updated_at=? AND t.id<?))))`);
+      params.push(cursor[0], cursor[0], cursor[1], cursor[1], cursor[2]);
+    }
+    const rows = await ctx.db.all(`SELECT t.*, ${prioritySql} AS _priority,
+        owner.id AS owner_id, owner.name AS owner_name, owner.role AS owner_role,
+        owner.status AS owner_status, owner.verification_status AS owner_verification_status,
+        assignee.id AS assignee_id, assignee.name AS assignee_name, assignee.role AS assignee_role
+      FROM support_threads t
+      LEFT JOIN users owner ON owner.id=t.user_id
+      LEFT JOIN users assignee ON assignee.id=t.assigned_to
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY _priority ASC, t.updated_at DESC, t.id DESC LIMIT ?`, ...params, limit + 1);
+    const { page, pagination } = pageSlice(rows, limit, (t) => [t._priority, t.updated_at, t.id]);
+    return json(request, 200, { threads: await Promise.all(page.map((t) => ctx.supportThreadView(t, user))),
+      pagination, nextCursor: pagination.nextCursor, hasMore: pagination.hasMore,
       cannedReplies: staff ? ['أهلًا بيك، بنراجع طلبك دلوقتي.', 'محتاجين توضيح أكتر عشان نقدر نساعدك.', 'تم حل المشكلة، لو احتجت حاجة تانية احنا موجودين.'] : [] });
   }
   if (pathname === '/api/support/threads' && method === 'POST') {
@@ -4203,7 +4660,7 @@ export async function handleRequest(request, env = {}) {
     if (proactive) {
       statements.push(...await ctx.notifyStatements(ownerId, 'رسالة من خدمة العملاء', SUPPORT_NOTIFY_BODY));
     } else {
-      const staffRows = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support','developer') OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"support\"%' OR granted_roles LIKE '%\"admin\"%' OR granted_roles LIKE '%\"developer\"%'))) LIMIT 50");
+      const staffRows = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support','developer') OR (multi_role_enabled=1 AND ((granted_roles LIKE '%\"support\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.support') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.support') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"admin\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"developer\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1)))) LIMIT 50");
       for (const staffRow of staffRows) {
         if (staffRow.id !== user.id) statements.push(...await ctx.notifyStatements(staffRow.id, 'محادثة دعم جديدة', SUPPORT_NOTIFY_BODY));
       }
@@ -4221,11 +4678,32 @@ export async function handleRequest(request, env = {}) {
     if (!supportCanAccess(user, thread, staff)) throw httpError(403, 'المحادثة دي مش متاحة لحسابك', 'support_thread_forbidden');
     const asStaff = staff && thread.user_id !== user.id;
     if (!action && method === 'GET') {
-      const rows = await ctx.db.all('SELECT * FROM support_messages WHERE thread_id=? ORDER BY created_at ASC LIMIT 500', threadId);
-      const messages = rows.filter((m) => asStaff || !m.is_internal)
-        .map((m) => ({ id: m.id, mine: m.sender_id === user.id, senderRole: m.sender_role, body: m.body, internal: Boolean(m.is_internal), createdAt: m.created_at }));
+      // Light polling (Node parity): ?after=<cursor> = only newer messages;
+      // default = latest page oldest-first; ?before=<cursor> pages back.
+      const msgLimit = pageParams(url, { limitParam: 'messagesLimit', defaultLimit: 100 }).limit;
+      const after = decodeCursor(url.searchParams.get('after'), 2);
+      const before = decodeCursor(url.searchParams.get('before'), 2);
+      const visibleSql = asStaff ? '' : ' AND is_internal=0';
+      let rows; let hasOlder = false;
+      if (after) {
+        rows = await ctx.db.all(`SELECT * FROM support_messages WHERE thread_id=?${visibleSql}
+          AND (created_at>? OR (created_at=? AND id>?)) ORDER BY created_at ASC, id ASC LIMIT ?`,
+          threadId, after[0], after[0], after[1], msgLimit + 1);
+        if (rows.length > msgLimit) rows = rows.slice(0, msgLimit);
+      } else {
+        const beforeSql = before ? ' AND (created_at<? OR (created_at=? AND id<?))' : '';
+        const beforeParams = before ? [before[0], before[0], before[1]] : [];
+        rows = await ctx.db.all(`SELECT * FROM support_messages WHERE thread_id=?${visibleSql}${beforeSql}
+          ORDER BY created_at DESC, id DESC LIMIT ?`, threadId, ...beforeParams, msgLimit + 1);
+        hasOlder = rows.length > msgLimit;
+        rows = rows.slice(0, msgLimit).reverse();
+      }
+      const messages = rows.map((m) => ({ id: m.id, mine: m.sender_id === user.id, senderRole: m.sender_role, body: m.body, internal: Boolean(m.is_internal), createdAt: m.created_at }));
       const order = thread.order_id ? await ctx.db.one('SELECT * FROM orders WHERE id=?', thread.order_id) : null;
       return json(request, 200, { thread: await ctx.supportThreadView(thread, user), messages,
+        messagesPagination: { limit: msgLimit, hasOlder,
+          olderCursor: hasOlder && rows.length ? encodeCursor([rows[0].created_at, rows[0].id]) : null,
+          latestCursor: rows.length ? encodeCursor([rows[rows.length - 1].created_at, rows[rows.length - 1].id]) : (url.searchParams.get('after') || null) },
         order: order ? (asStaff ? ctx.supportOrderView(order) : await ctx.orderView(order, user)) : null,
         cannedReplies: asStaff ? ['أهلًا بيك، بنراجع طلبك دلوقتي.', 'محتاجين توضيح أكتر عشان نقدر نساعدك.', 'تم حل المشكلة، لو احتجت حاجة تانية احنا موجودين.'] : [] });
     }
@@ -4318,7 +4796,13 @@ export async function handleRequest(request, env = {}) {
       await ctx.requireCap('dashboard.view');
       const caps = await ctx.capabilitiesFor(user);
       const canUsers = caps.includes('users.view') || caps.includes('users.view_limited');
-      const userRows = canUsers ? await ctx.db.all('SELECT * FROM users ORDER BY created_at DESC LIMIT 300') : [];
+      const powerUsersParams = pageParams(url, { limitParam: 'usersLimit', cursorParam: 'usersCursor' });
+      const powerUsersPage = pageSlice(canUsers ? await ctx.db.all(`SELECT * FROM users
+        ${powerUsersParams.cursor ? 'WHERE (created_at<? OR (created_at=? AND id<?))' : ''}
+        ORDER BY created_at DESC, id DESC LIMIT ?`,
+        ...(powerUsersParams.cursor ? [powerUsersParams.cursor[0], powerUsersParams.cursor[0], powerUsersParams.cursor[1]] : []),
+        powerUsersParams.limit + 1) : [], powerUsersParams.limit, (u) => [u.created_at, u.id]);
+      const userRows = powerUsersPage.page;
       const [open, pending, unassigned] = await Promise.all([
         ctx.db.one("SELECT COUNT(*) c FROM support_threads WHERE status='open'"),
         ctx.db.one("SELECT COUNT(*) c FROM support_threads WHERE status='pending'"),
@@ -4332,13 +4816,14 @@ export async function handleRequest(request, env = {}) {
         users: caps.includes('users.view')
           ? await Promise.all(userRows.map((u) => ctx.publicUser(u)))
           : userRows.map((u) => ctx.supportUserView(u)),
+        pagination: { users: canUsers ? powerUsersPage.pagination : null },
         accounting: caps.includes('accounting.view')
           ? await ctx.accountingSummary(url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('userId')) : null,
         ledger: caps.includes('accounting.view') ? await ctx.db.all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 200') : [],
         feeExemptions: caps.includes('fees.view') || caps.includes('fees.exempt')
           ? await ctx.db.all('SELECT * FROM fee_exemptions ORDER BY created_at DESC LIMIT 200') : [],
         support: { open: open.c, pending: pending.c, unassigned: unassigned.c },
-        settings: caps.includes('settings.view') ? await ctx.db.all('SELECT * FROM system_settings ORDER BY key') : [],
+        settings: caps.includes('settings.view') ? await ctx.db.all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key") : [],
         audit: caps.includes('audit.view') ? await ctx.db.all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100') : [],
       });
     }
@@ -4349,18 +4834,31 @@ export async function handleRequest(request, env = {}) {
       const reason = ctx.cleanReason(body);
       if (!['role','user'].includes(subjectType) || !CAPABILITY_KEYS.includes(capability) || !['grant','revoke'].includes(action)) throw httpError(422, 'بيانات الصلاحية غير صحيحة');
       if (subjectType === 'role' && !PRIVILEGED_ROLES.includes(subjectId)) throw httpError(422, 'الدور غير صحيح');
-      if (subjectType === 'user' && !(await ctx.db.one('SELECT id FROM users WHERE id=?', subjectId))) throw httpError(404, 'المستخدم غير موجود');
-      if (capability === 'coupons.manage' && subjectType === 'role' && subjectId === 'support') throw httpError(403, 'إنشاء الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
+      const subjectUser = subjectType === 'user' ? await ctx.db.one('SELECT * FROM users WHERE id=?', subjectId) : null;
+      if (subjectType === 'user' && !subjectUser) throw httpError(404, 'المستخدم غير موجود');
+      if (action === 'grant' && capability.startsWith('coupons.') && ((subjectType === 'role' && subjectId === 'support')
+        || (subjectUser && [baseRole(subjectUser), ...grantedRoles(subjectUser)].includes('support')
+          && ![baseRole(subjectUser), ...grantedRoles(subjectUser)].some((role) => ['admin','developer'].includes(role))))) {
+        throw httpError(403, 'الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
+      }
       if (user.role !== 'developer' && !(await ctx.hasCap(capability))) throw httpError(403, 'لا يمكنك منح صلاحية لا تملكها');
-      if (subjectType === 'user' && subjectId === user.id && user.role !== 'developer') throw httpError(403, 'لا يمكنك منح نفسك صلاحيات');
-      const expiresAt = body.expiresAt || null;
-      if (expiresAt && !(Date.parse(expiresAt) > Date.now())) throw httpError(422, 'تاريخ انتهاء الصلاحية غير صحيح');
+      if (action === 'grant' && user.role !== 'developer') {
+        const ownRoles = new Set([user.role, baseRole(user), ...grantedRoles(user)]);
+        if (capability === 'capabilities.manage' || (subjectType === 'user' && subjectId === user.id)
+          || (subjectType === 'role' && ownRoles.has(subjectId))) {
+          throw httpError(403, 'لا يمكنك منح نفسك أو دورك صلاحيات، ومنح إدارة الصلاحيات للمطور فقط', 'capability_self_grant_forbidden');
+        }
+      }
+      const expiresAt = action === 'grant' ? (body.expiresAt || null) : null;
+      if (action === 'grant' && !expiresAt) throw httpError(422, 'تاريخ انتهاء المنح الاستثنائي إلزامي', 'capability_expiry_required');
+      if (expiresAt && !(Date.parse(expiresAt) > Date.now())) throw httpError(422, 'تاريخ انتهاء الصلاحية غير صحيح', 'capability_expiry_invalid');
+      if (expiresAt && Date.parse(expiresAt) > Date.now() + CAPABILITY_GRANT_MAX_MS) throw httpError(422, 'المنح الاستثنائي بحد أقصى 90 يومًا', 'capability_expiry_too_long');
       if (action === 'grant') await ctx.db.run(`INSERT INTO capability_grants(id,subject_type,subject_id,capability,granted_by,reason,expires_at,revoked_at,created_at,updated_at)
         VALUES(?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT(subject_type,subject_id,capability)
-        DO UPDATE SET granted_by=excluded.granted_by, reason=excluded.reason, expires_at=excluded.expires_at, revoked_at=NULL, updated_at=excluded.updated_at`,
+        DO UPDATE SET granted_by=excluded.granted_by, reason=excluded.reason, expires_at=excluded.expires_at, revoked_at=NULL, created_at=excluded.created_at, updated_at=excluded.updated_at`,
         newId('cap'), subjectType, subjectId, capability, user.id, reason, expiresAt, nowIso(), nowIso());
       else await ctx.db.run('UPDATE capability_grants SET revoked_at=?, reason=?, updated_at=? WHERE subject_type=? AND subject_id=? AND capability=?', nowIso(), reason, nowIso(), subjectType, subjectId, capability);
-      await ctx.audit(user.id, 'capability', `${subjectType}:${subjectId}`, action, { capability, reason, expiresAt });
+      await ctx.audit(user.id, 'capability', `${subjectType}:${subjectId}`, action, { capability, reason, expiresAt, grantedByRole: user.role, subjectType, subjectId });
       if (subjectType === 'user') await ctx.notify(subjectId, 'تحديث صلاحيات حسابك', action === 'grant' ? 'اتضافت ليك صلاحية جديدة.' : 'اتسحبت منك صلاحية.');
       return json(request, 200, { ok: true, grants: await ctx.db.all('SELECT * FROM capability_grants ORDER BY updated_at DESC LIMIT 500') });
     }
@@ -4380,12 +4878,27 @@ export async function handleRequest(request, env = {}) {
         if (!roles.length) throw httpError(422, 'اختر وضع الحساب');
         if (roles.includes('developer') && user.role !== 'developer') throw httpError(403, 'منح وضع المطور للمطور فقط');
         if (roles.includes('admin') && !['admin','developer'].includes(user.role)) throw httpError(403, 'منح وضع المدير للمدير والمطور فقط');
+        // Mode scope (Node parity): no self-escalation through the power
+        // action; only a developer reshapes an admin/developer account.
+        const targetRoles = grantedRoles(target);
+        if (target.id === user.id && roles.some((r) => PRIVILEGED_ROLES.includes(r) && !targetRoles.includes(r) && baseRole(target) !== r)) {
+          throw httpError(403, 'لا يمكنك منح نفسك وضعًا إداريًا', 'mode_self_escalation_forbidden');
+        }
+        if (target.id !== user.id && user.role !== 'developer'
+          && (targetRoles.includes('developer') || targetRoles.includes('admin') || ['developer','admin'].includes(baseRole(target)))) {
+          throw httpError(403, 'تعديل وضع حساب إداري للمطور فقط', 'mode_admin_target_forbidden');
+        }
         const activeRole = roles.includes(body.activeRole) ? body.activeRole : roles[0];
-        const base = ['customer','captain','admin'].includes(roles[0]) ? roles[0] : baseRole(target);
-        statements.push(['UPDATE users SET role=?, multi_role_enabled=?, granted_roles=?, active_role=?, verification_status=CASE WHEN ? THEN (CASE WHEN verification_status=\'not_required\' THEN \'pending\' ELSE verification_status END) ELSE verification_status END WHERE id=?',
-          [base, roles.length > 1 || PRIVILEGED_ROLES.includes(activeRole) ? 1 : 0, JSON.stringify(roles), activeRole, roles.includes('captain') ? 1 : 0, target.id]]);
+        const expiryPlan = roleGrantExpiryPlan(body, target, roles, baseRole(target));
+        const temporaryRoles = expiryPlan ? Object.keys(JSON.parse(expiryPlan)) : [];
+        // A temporary role must never become the permanent base role.
+        const base = ['customer','captain','admin'].includes(roles[0]) && !temporaryRoles.includes(roles[0]) ? roles[0] : baseRole(target);
+        statements.push(['UPDATE users SET role=?, multi_role_enabled=?, granted_roles=?, granted_role_expiries=?, active_role=?, verification_status=CASE WHEN ? THEN (CASE WHEN verification_status=\'not_required\' THEN \'pending\' ELSE verification_status END) ELSE verification_status END WHERE id=?',
+          [base, roles.length > 1 || PRIVILEGED_ROLES.includes(activeRole) || temporaryRoles.length ? 1 : 0, JSON.stringify(roles), expiryPlan, activeRole, roles.includes('captain') ? 1 : 0, target.id]]);
         if (roles.includes('captain')) statements.push(['INSERT OR IGNORE INTO point_wallets VALUES(?,0)', [target.id]]);
-        statements.push(['UPDATE sessions SET active_role=? WHERE user_id=?', [activeRole, target.id]]);
+        // Privilege reshape revokes device sessions; live tokens never
+        // silently gain or keep a changed mode.
+        statements.push(['DELETE FROM sessions WHERE user_id=?', [target.id]]);
       } else if (action === 'ban') {
         const permanent = Boolean(body.permanent); const hours = Number(body.durationHours || 0);
         if (!permanent && !(hours > 0 && hours <= 24 * 365)) throw httpError(422, 'حدد مدة الحظر بالساعات أو اختر دائم');
@@ -4403,12 +4916,13 @@ export async function handleRequest(request, env = {}) {
         statements.push(['UPDATE users SET force_profile_completion=? WHERE id=?', [body.enabled === false ? 0 : 1, target.id]]);
       }
       await ctx.db.batch(statements);
-      await ctx.audit(user.id, 'user', target.id, `power_${action}`, { reason, roles: body.roles || null, activeRole: body.activeRole || null, durationHours: body.durationHours || null, permanent: Boolean(body.permanent) });
+      await ctx.audit(user.id, 'user', target.id, `power_${action}`, { reason, roles: body.roles || null, activeRole: body.activeRole || null, roleExpiresAt: action === 'mode' ? roleGrantExpiries(await ctx.db.one('SELECT granted_role_expiries FROM users WHERE id=?', target.id)) : null, durationHours: body.durationHours || null, permanent: Boolean(body.permanent) });
       if (target.id !== user.id) await ctx.notify(target.id, 'تحديث على حسابك', { mode: 'اتغير وضع حسابك.', ban: 'اتوقف حسابك مؤقتًا. تواصل مع خدمة العملاء للمراجعة.', close: 'اتقفل حسابك. تواصل مع خدمة العملاء للمراجعة.', reactivate: 'رجع حسابك نشطًا.', revoke_sessions: 'اتقفلت جلسات حسابك على الأجهزة.', force_profile: 'محتاج تكمل بيانات حسابك.' }[action]);
       return json(request, 200, { ok: true, user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', target.id)) });
     }
     if (method === 'POST' && pathname === '/api/admin/power/fee-exemptions') {
       await ctx.requireCap('fees.exempt');
+      if (user.role === 'support') throw httpError(403, 'إعفاءات الرسوم للمدير والمطور فقط؛ خدمة العملاء تخفض رسوم طلب محدد حتى 50% بملاحظة للمدير', 'support_fee_discount_limit');
       const target = await ctx.db.one('SELECT * FROM users WHERE id=?', String(body.userId || ''));
       if (!target) throw httpError(404, 'المستخدم غير موجود');
       const kind = String(body.kind || 'orders'); const reason = ctx.cleanReason(body);
@@ -4451,28 +4965,48 @@ export async function handleRequest(request, env = {}) {
       const mode = String(body.mode || 'waive'); const reason = ctx.cleanReason(body);
       if (!['waive','reduce','refund','percent','fixed'].includes(mode)) throw httpError(422, 'نوع تعديل الرسوم غير صحيح');
       const currentFee = Number(order.platform_fee ?? feeForFare(order.final_fare || order.proposed_fare, await ctx.feeTiers()) ?? 0);
+      const plan = await ctx.feeCapPlan(order, currentFee);
+      const percent = Math.min(100, Math.max(0, Number(body.percent || body.amount || 0)));
       let reduction = currentFee;
-      if (mode === 'percent') reduction = money(currentFee * Math.min(100, Math.max(0, Number(body.percent || body.amount || 0))) / 100);
-      if (['reduce','fixed'].includes(mode)) reduction = Math.min(currentFee, Math.max(0, Number(body.amount || 0)));
+      if (mode === 'percent') reduction = money((user.role === 'support' ? plan.originalFee : currentFee) * percent / 100);
+      if (['reduce','fixed'].includes(mode)) reduction = money(Math.min(currentFee, Math.max(0, Number(body.amount || 0))));
       if (!(reduction > 0)) throw httpError(422, 'قيمة تعديل الرسوم غير صحيحة');
       const managerNote = String(body.managerNote || '').trim().slice(0, 500);
       if (user.role === 'support') {
-        if (reduction > currentFee * 0.5 + 0.001) throw httpError(403, 'خصم خدمة العملاء بحد أقصى 50% من رسوم المنصة، والأكتر يحتاج مدير أو مطور', 'support_fee_discount_limit');
+        if (mode === 'percent' && percent > 50) throw httpError(403, 'خصم خدمة العملاء بحد أقصى 50% من رسوم المنصة الأصلية، والأكتر يحتاج مدير أو مطور', 'support_fee_discount_limit');
         if (managerNote.length < 3) throw httpError(422, 'ملاحظة للمدير إلزامية مع خصم خدمة العملاء', 'manager_note_required');
       }
       const key = String(request.headers.get('Idempotency-Key') || body.idempotencyKey || '').trim();
       if (!key) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
       const reference = `fee_adjustment:${key}`;
       if (await ctx.db.one('SELECT id FROM ledger WHERE reference=?', reference)) return json(request, 200, { ok: true, duplicatePrevented: true, order: await ctx.orderView(await ctx.getOrder(order.id), user) });
-      await ctx.db.batch([
-        ['UPDATE orders SET platform_fee=MAX(0,COALESCE(platform_fee,?)-?), updated_at=? WHERE id=?', [currentFee, reduction, nowIso(), order.id]],
-        ['INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', [newId('led'), order.captain_id, order.id,
-          mode === 'refund' ? 'fee_refund' : mode === 'waive' ? 'fee_waiver' : 'fee_reduction', reduction, reference,
-          JSON.stringify({ mode, currentFee, reduction, reason, managerNote: managerNote || null, by: user.id, byRole: user.role }), nowIso()]],
+      ctx.assertFeeReductionWithinCap(user, plan, currentFee, reduction);
+      const floor = user.role === 'support' ? plan.supportFloor : 0;
+      const reliefCap = user.role === 'support' ? plan.supportMaxRelief : plan.originalFee;
+      const stamp = nowIso();
+      const expectedFee = money(currentFee - reduction);
+      const results = await ctx.db.batch([
+        [`UPDATE orders SET platform_fee=COALESCE(platform_fee,?)-?, updated_at=? WHERE id=?
+          AND COALESCE(platform_fee,?)>=? AND COALESCE(platform_fee,?)-?>=?-0.001
+          AND NOT EXISTS (SELECT 1 FROM ledger WHERE reference=?)`,
+          [currentFee, reduction, stamp, order.id, currentFee, reduction, currentFee, reduction, floor, reference]],
+        [`INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+          SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM orders WHERE id=? AND updated_at=? AND ABS(COALESCE(platform_fee,0)-?)<0.001)
+          AND NOT EXISTS (SELECT 1 FROM ledger WHERE reference=?)
+          AND (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE order_id=? AND type IN (${FEE_RELIEF_LEDGER_TYPES.map(() => '?').join(',')})) + ? <= ? + 0.001`,
+          [newId('led'), order.captain_id, order.id,
+            mode === 'refund' ? 'fee_refund' : mode === 'waive' ? 'fee_waiver' : 'fee_reduction', reduction, reference,
+            JSON.stringify({ mode, currentFee, originalFee: plan.originalFee, priorRelief: plan.priorRelief, cumulativeRelief: money(plan.priorRelief + reduction), reduction, reason, managerNote: managerNote || null, by: user.id, byRole: user.role }), stamp,
+            order.id, stamp, expectedFee, reference, order.id, ...FEE_RELIEF_LEDGER_TYPES, reduction, reliefCap]],
       ]);
-      await ctx.audit(user.id, 'order', order.id, 'fee_adjustment', { mode, reduction, reason, managerNote: managerNote || null });
+      if (!changesOf(results?.[0]) || !changesOf(results?.[1])) {
+        if (await ctx.db.one('SELECT id FROM ledger WHERE reference=?', reference)) return json(request, 200, { ok: true, duplicatePrevented: true, order: await ctx.orderView(await ctx.getOrder(order.id), user) });
+        if (user.role === 'support') throw httpError(403, 'خصم خدمة العملاء تراكميًا بحد أقصى 50% من رسوم المنصة الأصلية، والأكتر يحتاج مدير أو مطور', 'support_fee_discount_limit');
+        throw httpError(409, 'رسوم الطلب اتغيرت، راجعها وحاول تاني', 'fee_adjustment_conflict');
+      }
+      await ctx.audit(user.id, 'order', order.id, 'fee_adjustment', { mode, reduction, originalFee: plan.originalFee, priorRelief: plan.priorRelief, cumulativeRelief: money(plan.priorRelief + reduction), reason, managerNote: managerNote || null });
       if (user.role === 'support') {
-        const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"admin\"%' OR granted_roles LIKE '%\"developer\"%' ))) LIMIT 50");
+        const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND ((granted_roles LIKE '%\"admin\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"developer\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) ))) LIMIT 50");
         for (const mgr of mgrs) if (mgr.id !== user.id) await ctx.notify(mgr.id, 'خصم رسوم من خدمة العملاء', `خصم ${reduction} جنيه على طلب. ملاحظة: ${managerNote}`, order.id);
       }
       if (order.captain_id) await ctx.notify(order.captain_id, 'تعديل رسوم طلب', `اتعدلت رسوم طلب بمقدار ${reduction} جنيه.`);
@@ -4486,6 +5020,8 @@ export async function handleRequest(request, env = {}) {
       if (!['cancel','reassign','escalate','refund_fee'].includes(action)) throw httpError(422, 'إجراء الطلب غير صحيح');
       if (action === 'escalate') await ctx.requireCap('support.escalate');
       const statements = [];
+      let duplicatePrevented = false;
+      let feeRefundGuard = null;
       if (action === 'cancel') {
         if (['completed','cancelled'].includes(order.status)) throw httpError(409, 'لا يمكن إلغاء طلب مكتمل أو ملغي');
         statements.push(["UPDATE orders SET status='cancelled', cancelled_by=?, updated_at=? WHERE id=?", [user.id, nowIso(), order.id]]);
@@ -4498,82 +5034,173 @@ export async function handleRequest(request, env = {}) {
         statements.push(["UPDATE orders SET captain_id=?, status='captain_selected', updated_at=? WHERE id=?", [captain.id, nowIso(), order.id]]);
         await ctx.notify(captain.id, 'اتعينت على طلب من خدمة العملاء', reason, order.id);
       } else if (action === 'escalate') {
-        const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"admin\"%' OR granted_roles LIKE '%\"developer\"%' ))) LIMIT 50");
+        const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND ((granted_roles LIKE '%\"admin\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"developer\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) ))) LIMIT 50");
         for (const mgr of mgrs) if (mgr.id !== user.id) await ctx.notify(mgr.id, 'تصعيد طلب للمدير', reason, order.id);
       } else if (action === 'refund_fee') {
         const fee = Number(order.platform_fee || 0);
-        if (user.role === 'support' && Number(body.percent ?? 50) > 50) throw httpError(403, 'خصم خدمة العملاء بحد أقصى 50%', 'support_fee_discount_limit');
-        const managerNote = String(body.managerNote || '').trim();
+        const plan = await ctx.feeCapPlan(order, fee);
+        const rawPercent = Number(body.percent ?? (user.role === 'support' ? 50 : 100));
+        if (user.role === 'support' && rawPercent > 50) throw httpError(403, 'خصم خدمة العملاء بحد أقصى 50% من رسوم المنصة الأصلية', 'support_fee_discount_limit');
+        const managerNote = String(body.managerNote || '').trim().slice(0, 500);
         if (user.role === 'support' && managerNote.length < 3) throw httpError(422, 'ملاحظة للمدير إلزامية', 'manager_note_required');
-        const pct = Math.min(user.role === 'support' ? 50 : 100, Math.max(0, Number(body.percent ?? (user.role === 'support' ? 50 : 100))));
-        const reduction = money(fee * pct / 100);
+        const pct = Math.min(user.role === 'support' ? 50 : 100, Math.max(0, rawPercent));
+        const reduction = money((user.role === 'support' ? plan.originalFee : fee) * pct / 100);
         if (!(reduction > 0)) throw httpError(422, 'لا توجد رسوم لاستردادها');
         const key = String(body.idempotencyKey || '').trim();
         if (!key) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
-        if (!(await ctx.db.one('SELECT id FROM ledger WHERE reference=?', `fee_adjustment:${key}`))) {
-          statements.push(['UPDATE orders SET platform_fee=MAX(0,platform_fee-?), updated_at=? WHERE id=?', [reduction, nowIso(), order.id]]);
-          statements.push(['INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', [newId('led'), order.captain_id, order.id, 'fee_refund', reduction, `fee_adjustment:${key}`, JSON.stringify({ reason, managerNote, by: user.id, byRole: user.role }), nowIso()]]);
-          if (user.role === 'support') {
-            const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND role='admin' LIMIT 50");
-            for (const mgr of mgrs) await ctx.notify(mgr.id, 'استرداد رسوم من خدمة العملاء', managerNote, order.id);
-          }
+        const reference = `fee_adjustment:${key}`;
+        if (!(await ctx.db.one('SELECT id FROM ledger WHERE reference=?', reference))) ctx.assertFeeReductionWithinCap(user, plan, fee, reduction);
+        if (await ctx.db.one('SELECT id FROM ledger WHERE reference=?', reference)) {
+          duplicatePrevented = true;
+        } else {
+          const floor = user.role === 'support' ? plan.supportFloor : 0;
+          const reliefCap = user.role === 'support' ? plan.supportMaxRelief : plan.originalFee;
+          const stamp = nowIso();
+          const expectedFee = money(fee - reduction);
+          feeRefundGuard = { reference, stamp, expectedFee, managerNote, reduction };
+          statements.push([`UPDATE orders SET platform_fee=platform_fee-?, updated_at=? WHERE id=?
+            AND platform_fee>=? AND platform_fee-?>=?-0.001
+            AND NOT EXISTS (SELECT 1 FROM ledger WHERE reference=?)`,
+            [reduction, stamp, order.id, reduction, reduction, floor, reference]]);
+          statements.push([`INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+            SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM orders WHERE id=? AND updated_at=? AND ABS(COALESCE(platform_fee,0)-?)<0.001)
+            AND NOT EXISTS (SELECT 1 FROM ledger WHERE reference=?)
+            AND (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE order_id=? AND type IN (${FEE_RELIEF_LEDGER_TYPES.map(() => '?').join(',')})) + ? <= ? + 0.001`,
+            [newId('led'), order.captain_id, order.id, 'fee_refund', reduction, reference,
+              JSON.stringify({ reason, managerNote, originalFee: plan.originalFee, priorRelief: plan.priorRelief, cumulativeRelief: money(plan.priorRelief + reduction), by: user.id, byRole: user.role }), stamp,
+              order.id, stamp, expectedFee, reference, order.id, ...FEE_RELIEF_LEDGER_TYPES, reduction, reliefCap]]);
         }
       }
-      if (statements.length) await ctx.db.batch(statements);
-      await ctx.audit(user.id, 'order', order.id, `power_${action}`, { reason, captainId: body.captainId || null });
-      if (order.customer_id !== user.id) await ctx.notify(order.customer_id, 'تحديث على طلبك من خدمة العملاء', reason, order.id);
-      if (order.captain_id && order.captain_id !== user.id) await ctx.notify(order.captain_id, 'تحديث على طلبك من خدمة العملاء', reason, order.id);
-      return json(request, 200, { ok: true, order: await ctx.orderView(await ctx.getOrder(order.id), user) });
+      const results = statements.length ? await ctx.db.batch(statements) : [];
+      if (feeRefundGuard && (!changesOf(results?.[0]) || !changesOf(results?.[1]))) {
+        if (await ctx.db.one('SELECT id FROM ledger WHERE reference=?', feeRefundGuard.reference)) duplicatePrevented = true;
+        else if (user.role === 'support') throw httpError(403, 'خصم خدمة العملاء تراكميًا بحد أقصى 50% من رسوم المنصة الأصلية', 'support_fee_discount_limit');
+        else throw httpError(409, 'رسوم الطلب اتغيرت، راجعها وحاول تاني', 'fee_adjustment_conflict');
+      }
+      if (!duplicatePrevented) {
+        if (feeRefundGuard && user.role === 'support') {
+          const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND role='admin' LIMIT 50");
+          for (const mgr of mgrs) await ctx.notify(mgr.id, 'استرداد رسوم من خدمة العملاء', feeRefundGuard.managerNote, order.id);
+        }
+        await ctx.audit(user.id, 'order', order.id, `power_${action}`, { reason, captainId: body.captainId || null });
+        if (order.customer_id !== user.id) await ctx.notify(order.customer_id, 'تحديث على طلبك من خدمة العملاء', reason, order.id);
+        if (order.captain_id && order.captain_id !== user.id) await ctx.notify(order.captain_id, 'تحديث على طلبك من خدمة العملاء', reason, order.id);
+      }
+      return json(request, 200, { ok: true, duplicatePrevented, order: await ctx.orderView(await ctx.getOrder(order.id), user) });
+    }
+    if (method === 'GET' && pathname === '/api/admin/power/accounting/legacy-report') {
+      await ctx.requireCap('accounting.view');
+      return json(request, 200, { report: await ctx.accountingLegacyReport() });
     }
     if (method === 'GET' && pathname === '/api/admin/power/accounting') {
       await ctx.requireCap('accounting.view');
-      const userId = url.searchParams.get('userId'); const type = url.searchParams.get('type');
-      const rows = await ctx.db.all(`SELECT * FROM ledger WHERE (? IS NULL OR user_id=?) AND (? IS NULL OR type=?)
-        AND (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?) ORDER BY created_at DESC LIMIT 500`,
-        userId, userId, type, type, url.searchParams.get('from'), url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('to'));
-      const statementBalance = userId ? (await ctx.db.one(`SELECT COALESCE(SUM(amount),0) balance FROM ledger
+      const { filters, rows, pagination } = await ctx.accountingLedgerPage(url);
+      const statementBalance = filters.userId ? (await ctx.db.one(`SELECT COALESCE(SUM(amount),0) balance FROM ledger
         WHERE user_id=? AND ${ctx.ledgerBalanceSql()}
           AND (? IS NULL OR type=?) AND (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?)`,
-        userId, type, type, url.searchParams.get('from'), url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('to'))).balance : 0;
-      return json(request, 200, { summary: await ctx.accountingSummary(url.searchParams.get('from'), url.searchParams.get('to'), userId), ledger: rows,
-        statement: userId ? { user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', userId)), balance: statementBalance } : null });
+        filters.userId, filters.type, filters.type, filters.from, filters.from, filters.to, filters.to)).balance : 0;
+      return json(request, 200, { summary: await ctx.accountingSummary(filters.from, filters.to, filters.userId), ledger: rows,
+        pagination, metadata: { generatedAt: nowIso(), filters, rowCount: rows.length,
+          isComplete: pagination.isComplete, nextCursor: pagination.nextCursor },
+        statement: filters.userId ? { user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', filters.userId)), balance: statementBalance } : null });
     }
     if (method === 'GET' && pathname === '/api/admin/power/accounting/export.csv') {
       await ctx.requireCap('accounting.export');
       await rateLimit(ctx, request, 'admin-export', `${user.id}:accounting`);
-      const rows = await ctx.db.all('SELECT id,user_id,order_id,type,amount,reference,created_at FROM ledger ORDER BY created_at DESC LIMIT 5000');
-      await ctx.audit(user.id, 'ledger', 'export', 'accounting_exported', { rows: rows.length });
-      return new Response(`\ufeff${ctx.toCsv(rows, ['id','user_id','order_id','type','amount','reference','created_at'])}`, { status: 200, headers: {
-        ...corsHeaders(request, env), 'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': 'attachment; filename="ingobia-accounting.csv"', 'Cache-Control': 'no-store' } });
+      const { filters, rows, pagination } = await ctx.accountingLedgerPage(url, { defaultLimit: 1000, maxLimit: 5000 });
+      const generatedAt = nowIso();
+      await ctx.audit(user.id, 'ledger', 'export', 'accounting_exported', { rows: rows.length, filters,
+        cursor: pagination.cursor, nextCursor: pagination.nextCursor, isComplete: pagination.isComplete });
+      const headers = { ...corsHeaders(request, env), 'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="ingobia-accounting.csv"', 'Cache-Control': 'no-store',
+        'X-Accounting-Export-Generated-At': generatedAt, 'X-Accounting-Export-Row-Count': String(rows.length),
+        'X-Accounting-Export-Is-Complete': String(pagination.isComplete),
+        'Access-Control-Expose-Headers': 'X-Accounting-Export-Generated-At,X-Accounting-Export-Row-Count,X-Accounting-Export-Is-Complete,X-Accounting-Export-Next-Cursor' };
+      if (pagination.nextCursor) headers['X-Accounting-Export-Next-Cursor'] = pagination.nextCursor;
+      return new Response(`\ufeff${ctx.toCsv(rows, ['id','user_id','order_id','type','amount','reference','created_at'])}`, { status: 200, headers });
     }
     if (method === 'POST' && pathname === '/api/admin/power/accounting/adjustments') {
       await ctx.requireCap('accounting.adjust');
-      const reason = ctx.cleanReason(body); const amount = money(body.amount);
-      const type = String(body.type || 'adjustment_credit');
-      if (!['adjustment_credit','adjustment_debit','fee_waiver','fee_reduction','fee_refund','fee_adjustment','reversal'].includes(type)) throw httpError(422, 'نوع التسوية غير صحيح');
-      if (amount === null || amount === 0) throw httpError(422, 'مبلغ التسوية غير صحيح');
+      const reason = ctx.cleanReason(body);
       const key = String(request.headers.get('Idempotency-Key') || body.idempotencyKey || '').trim();
-      if (!key) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
+      if (!key || key.length > 200) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
+      const rawAmount = body.amount === '' || body.amount === null || body.amount === undefined ? null : money(body.amount);
+      const plan = await ctx.validateAccountingSettlement(user, body, rawAmount);
       const reference = `accounting_adjustment:${key}`;
       const existing = await ctx.db.one('SELECT * FROM ledger WHERE reference=?', reference);
-      if (existing) return json(request, 200, { ok: true, duplicatePrevented: true, entry: existing });
-      const entryId = newId('led');
-      await ctx.db.run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', entryId, body.userId || null, body.orderId || null, type,
-        type === 'adjustment_debit' ? -Math.abs(amount) : amount, reference,
-        JSON.stringify({ reason, by: user.id, reversesReference: body.reversesReference || null }), nowIso());
-      await ctx.audit(user.id, 'ledger', entryId, 'accounting_adjustment', { type, amount, reason, userId: body.userId || null, orderId: body.orderId || null });
-      if (body.userId) await ctx.notify(body.userId, 'تسوية على حسابك', 'اتسجلت تسوية محاسبية على حسابك، راجع كشف حسابك أو كلم خدمة العملاء.');
-      return json(request, 201, { ok: true, entry: await ctx.db.one('SELECT * FROM ledger WHERE id=?', entryId), summary: await ctx.accountingSummary() });
+      if (existing) {
+        if (!ctx.accountingIdempotencyMatches(existing, plan, key, reason))
+          throw httpError(409, 'مفتاح منع التكرار مستخدم لتسوية مختلفة', 'idempotency_conflict');
+        return json(request, 200, { ok: true, duplicatePrevented: true, entry: existing, summary: await ctx.accountingSummary() });
+      }
+      if (plan.priorReversal) {
+        if (plan.priorIdempotencyKey === key && ctx.accountingIdempotencyMatches(plan.priorReversal, plan, key, reason))
+          return json(request, 200, { ok: true, duplicatePrevented: true, entry: plan.priorReversal, summary: await ctx.accountingSummary() });
+        throw httpError(409, 'القيد الأصلي تم عكسه بالفعل', 'reversal_already_exists');
+      }
+      const entryId = newId('led'); const stamp = nowIso();
+      const metadata = JSON.stringify({ reason, by: user.id, byRole: user.role, idempotencyKey: key,
+        reversesReference: plan.reversesReference || null, reversesEntryId: plan.original?.id || null });
+      // One D1 batch: guarded ledger insert + audit + notification/outbox.
+      // The insert re-checks reference absence, user/order existence and
+      // relationship, and (for reversal) original identity/value/target and
+      // no prior reversal, so a concurrent settlement cannot slip between
+      // validation and write. Audit/notify only fire if this entry landed.
+      const guards = ['NOT EXISTS (SELECT 1 FROM ledger WHERE reference=?)'];
+      const guardParams = [reference];
+      if (plan.userId) { guards.push("EXISTS (SELECT 1 FROM users WHERE id=? AND status<>'deleted')"); guardParams.push(plan.userId); }
+      if (plan.orderId) {
+        guards.push(plan.userId
+          ? 'EXISTS (SELECT 1 FROM orders WHERE id=? AND (customer_id=? OR captain_id=?))'
+          : 'EXISTS (SELECT 1 FROM orders WHERE id=?)');
+        guardParams.push(plan.orderId, ...(plan.userId ? [plan.userId, plan.userId] : []));
+      }
+      if (plan.type === 'reversal') {
+        guards.push(`EXISTS (SELECT 1 FROM ledger original WHERE original.id=? AND original.reference=?
+          AND original.type NOT IN ('reversal','platform_fee','fee_exemption_applied')
+          AND ABS(original.amount + ?) <= 0.005
+          AND COALESCE(original.user_id,'')=COALESCE(?,'') AND COALESCE(original.order_id,'')=COALESCE(?,'')
+          AND NOT EXISTS (SELECT 1 FROM ledger prior WHERE prior.type='reversal'
+            AND json_extract(prior.metadata,'$.reversesReference')=original.reference))`);
+        guardParams.push(plan.original.id, plan.reversesReference, plan.amount, plan.userId, plan.orderId);
+      }
+      const statements = [[`INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+          SELECT ?,?,?,?,?,?,?,? WHERE ${guards.join(' AND ')}`,
+        [entryId, plan.userId, plan.orderId, plan.type, plan.amount, reference, metadata, stamp, ...guardParams]]];
+      const auditStmt = ctx.auditStatement(user.id, 'ledger', entryId, 'accounting_adjustment',
+        { type: plan.type, amount: plan.amount, reason, userId: plan.userId, orderId: plan.orderId,
+          reversesReference: plan.reversesReference || null });
+      statements.push([`${auditStmt[0].replace('VALUES(?,?,?,?,?,?,?)', 'SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM ledger WHERE id=?)')}`,
+        [...auditStmt[1], entryId]]);
+      if (plan.userId) statements.push(...await ctx.notifyStatements(plan.userId, 'تسوية على حسابك',
+        'اتسجلت تسوية محاسبية على حسابك، راجع كشف حسابك أو كلم خدمة العملاء.', plan.orderId,
+        { sql: 'EXISTS (SELECT 1 FROM ledger WHERE id=?)', params: [entryId] }));
+      const results = await ctx.db.batch(statements);
+      if (!changesOf(results[0])) {
+        const raced = await ctx.db.one('SELECT * FROM ledger WHERE reference=?', reference);
+        if (raced && ctx.accountingIdempotencyMatches(raced, plan, key, reason))
+          return json(request, 200, { ok: true, duplicatePrevented: true, entry: raced, summary: await ctx.accountingSummary() });
+        if (raced) throw httpError(409, 'مفتاح منع التكرار مستخدم لتسوية مختلفة', 'idempotency_conflict');
+        if (plan.type === 'reversal') {
+          const priorRows = await ctx.db.all("SELECT * FROM ledger WHERE type='reversal'");
+          const prior = priorRows.find((row) => ctx.parseLedgerMetadata(row).reversesReference === plan.reversesReference);
+          if (prior) throw httpError(409, 'القيد الأصلي تم عكسه بالفعل', 'reversal_already_exists');
+        }
+        // Target state changed during the batch; surface the precise reason.
+        await ctx.validateAccountingSettlement(user, body, rawAmount);
+        throw httpError(409, 'تعذر تسجيل التسوية بسبب تغيير متزامن، راجع البيانات وحاول مرة أخرى', 'accounting_settlement_conflict');
+      }
+      return json(request, 201, { ok: true, duplicatePrevented: false,
+        entry: await ctx.db.one('SELECT * FROM ledger WHERE id=?', entryId), summary: await ctx.accountingSummary() });
     }
     if (method === 'POST' && pathname === '/api/admin/power/settings') {
       await ctx.requireCap('settings.manage');
       const key = String(body.key || '').trim().slice(0, 80);
-      if (!/^[a-z0-9_.-]+$/i.test(key)) throw httpError(422, 'اسم الإعداد غير صحيح');
+      if (!/^[a-z0-9_.-]+$/i.test(key) || key.startsWith('reverse:') || key.startsWith('search:') || key.startsWith('nominatim:')) throw httpError(422, 'اسم الإعداد غير صحيح');
       await ctx.db.run(`INSERT INTO system_settings VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
         key, JSON.stringify(body.value ?? null), user.id, nowIso());
       await ctx.audit(user.id, 'system_setting', key, 'updated', { reason: ctx.cleanReason(body, false) });
-      return json(request, 200, { ok: true, settings: await ctx.db.all('SELECT * FROM system_settings ORDER BY key') });
+      return json(request, 200, { ok: true, settings: await ctx.db.all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key") });
     }
     throw httpError(404, 'المسار غير موجود');
   }
@@ -4594,10 +5221,10 @@ export async function handleRequest(request, env = {}) {
       : /\/(suspend|activate|lift-order-suspension|lift-trust-probation)$/.test(pathname) ? 'users.ban'
       : pathname.includes('/phone-verification/') ? 'verification.review'
       : 'dashboard.view';
-    await ctx.requireCap(capNeeded);
-    if (pathname.startsWith('/api/admin/coupons') && method !== 'GET' && !['admin','developer'].includes(user.role)) {
-      throw httpError(403, 'إنشاء وتعديل الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
+    if (pathname.startsWith('/api/admin/coupons') && !['admin','developer'].includes(user.role)) {
+      throw httpError(403, 'الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
     }
+    await ctx.requireCap(capNeeded);
     const multiRoleGrant = pathname.match(/^\/api\/admin\/users\/([^/]+)\/multi-role$/);
     if (method === 'POST' && multiRoleGrant) {
       if (!['admin','developer'].includes(user.role)) throw httpError(403, 'منح الأدوار للإدارة والمطور فقط');
@@ -4608,21 +5235,23 @@ export async function handleRequest(request, env = {}) {
       const roles = [...new Set([baseRole(target), ...requested.filter((role) => SWITCHABLE_ROLES.includes(role))])];
       const removedRoles = grantedRoles(target).filter((role) => !enabled || !roles.includes(role));
       if (enabled && roles.length < 2) throw httpError(422, 'اختر دورًا إضافيًا واحدًا على الأقل');
+      const expiryPlan = enabled ? roleGrantExpiryPlan(body, target, roles, baseRole(target)) : null;
+      const nextActiveRole = roles.includes(target.active_role) ? target.active_role : baseRole(target);
       const statements = [];
       if (enabled) {
-        statements.push(['UPDATE users SET multi_role_enabled=1, granted_roles=?, active_role=COALESCE(active_role,?) WHERE id=?',
-          [JSON.stringify(roles), baseRole(target), target.id]]);
+        statements.push(['UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=?, active_role=? WHERE id=?',
+          [JSON.stringify(roles), expiryPlan, nextActiveRole, target.id]]);
         if (roles.includes('captain')) {
           statements.push(['INSERT OR IGNORE INTO point_wallets VALUES(?,0)', [target.id]]);
           statements.push(["UPDATE users SET verification_status='pending' WHERE id=? AND verification_status='not_required'", [target.id]]);
         }
       } else {
-        statements.push(['UPDATE users SET multi_role_enabled=0, granted_roles=NULL, active_role=NULL WHERE id=?', [target.id]]);
+        statements.push(['UPDATE users SET multi_role_enabled=0, granted_roles=NULL, granted_role_expiries=NULL, active_role=NULL WHERE id=?', [target.id]]);
       }
       if (removedRoles.length) statements.push(['DELETE FROM sessions WHERE user_id=?', [target.id]]);
       statements.push(['INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)',
         [newId('aud'), user.id, 'user', target.id, enabled ? 'multi_role_granted' : 'multi_role_revoked',
-          JSON.stringify({ roles: enabled ? roles : [] }), nowIso()]]);
+          JSON.stringify({ roles: enabled ? roles : [], roleExpiresAt: expiryPlan ? JSON.parse(expiryPlan) : null }), nowIso()]]);
       await ctx.db.batch(statements);
       return json(request, 200, {
         user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', target.id)),
@@ -4633,7 +5262,7 @@ export async function handleRequest(request, env = {}) {
       await rateLimit(ctx, request, 'admin-export', `${user.id}:${adminExport[1]}`);
       const datasets = {
         orders: ['SELECT id,customer_id,captain_id,type,status,purchase_estimate,proposed_fare,final_fare,platform_fee,created_at,completed_at FROM orders ORDER BY created_at DESC LIMIT 5000', ['id','customer_id','captain_id','type','status','purchase_estimate','proposed_fare','final_fare','platform_fee','created_at','completed_at']],
-        users: ['SELECT id,role,active_role,multi_role_enabled,granted_roles,name,phone,email,status,verification_status,vehicle_type,vehicle_plate,fee_exempt_orders,created_at FROM users ORDER BY created_at DESC LIMIT 5000', ['id','role','active_role','multi_role_enabled','granted_roles','name','phone','email','status','verification_status','vehicle_type','vehicle_plate','fee_exempt_orders','created_at']],
+        users: ['SELECT id,role,active_role,multi_role_enabled,granted_roles,granted_role_expiries,name,phone,email,status,verification_status,vehicle_type,vehicle_plate,fee_exempt_orders,created_at FROM users ORDER BY created_at DESC LIMIT 5000', ['id','role','active_role','multi_role_enabled','granted_roles','granted_role_expiries','name','phone','email','status','verification_status','vehicle_type','vehicle_plate','fee_exempt_orders','created_at']],
         ledger: ['SELECT id,user_id,order_id,type,amount,reference,created_at FROM ledger ORDER BY created_at DESC LIMIT 5000', ['id','user_id','order_id','type','amount','reference','created_at']],
         complaints: ['SELECT id,order_id,reporter_id,against_id,category,details,status,resolution_note,resolution_outcome,created_at,updated_at,resolved_at FROM complaints ORDER BY created_at DESC LIMIT 5000', ['id','order_id','reporter_id','against_id','category','details','status','resolution_note','resolution_outcome','created_at','updated_at','resolved_at']],
       };
@@ -4682,25 +5311,31 @@ export async function handleRequest(request, env = {}) {
       throw httpError(405, 'طريقة غير مدعومة');
     }
     if (method === 'GET' && pathname === '/api/admin/dashboard') {
+      const ordersPage = pageParams(url, { limitParam: 'ordersLimit', cursorParam: 'ordersCursor' });
+      const usersPage = pageParams(url, { limitParam: 'usersLimit', cursorParam: 'usersCursor' });
       const [
         customers, captains, pendingCaptains, ordersCount, completedOrders,
         openComplaints, platformFees, pendingPointPurchases, disputedOrders, verificationChangesRequested, verificationRejected, openFraudFlags,
         userRows, orderRows, complaints, fraudFlags, safetyViolations, pointPurchases, audit, ledger,
       ] = await Promise.all([
         ctx.db.one("SELECT COUNT(*) c FROM users WHERE role='customer'"),
-        ctx.db.one("SELECT COUNT(*) c FROM users WHERE role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%')"),
-        ctx.db.one("SELECT COUNT(*) c FROM users WHERE verification_status='pending' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))"),
+        ctx.db.one("SELECT COUNT(*) c FROM users WHERE role='captain' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"captain\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1))"),
+        ctx.db.one("SELECT COUNT(*) c FROM users WHERE verification_status='pending' AND (role='captain' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"captain\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1)))"),
         ctx.db.one('SELECT COUNT(*) c FROM orders'),
         ctx.db.one("SELECT COUNT(*) c FROM orders WHERE status='completed'"),
         ctx.db.one("SELECT COUNT(*) c FROM complaints WHERE status IN ('open','reviewing')"),
         ctx.db.one("SELECT COALESCE(SUM(-amount),0) s FROM ledger WHERE type='platform_fee'"),
         ctx.db.one("SELECT COUNT(*) c FROM point_purchases WHERE status IN ('pending','disputed')"),
         ctx.db.one("SELECT COUNT(*) c FROM orders WHERE status='disputed'"),
-        ctx.db.one("SELECT COUNT(*) c FROM users WHERE verification_status='changes_requested' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))"),
-        ctx.db.one("SELECT COUNT(*) c FROM users WHERE verification_status='rejected' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))"),
+        ctx.db.one("SELECT COUNT(*) c FROM users WHERE verification_status='changes_requested' AND (role='captain' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"captain\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1)))"),
+        ctx.db.one("SELECT COUNT(*) c FROM users WHERE verification_status='rejected' AND (role='captain' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"captain\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1)))"),
         ctx.db.one("SELECT COUNT(*) c FROM fraud_flags WHERE status='open'"),
-        ctx.db.all('SELECT * FROM users ORDER BY created_at DESC LIMIT 200'),
-        ctx.db.all('SELECT * FROM orders ORDER BY created_at DESC LIMIT 200'),
+        ctx.db.all(`SELECT * FROM users ${usersPage.cursor ? 'WHERE (created_at<? OR (created_at=? AND id<?))' : ''}
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+          ...(usersPage.cursor ? [usersPage.cursor[0], usersPage.cursor[0], usersPage.cursor[1]] : []), usersPage.limit + 1),
+        ctx.db.all(`SELECT * FROM orders ${ordersPage.cursor ? 'WHERE (created_at<? OR (created_at=? AND id<?))' : ''}
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+          ...(ordersPage.cursor ? [ordersPage.cursor[0], ordersPage.cursor[0], ordersPage.cursor[1]] : []), ordersPage.limit + 1),
         ctx.db.all("SELECT * FROM complaints ORDER BY CASE WHEN status IN ('open','reviewing') THEN 0 ELSE 1 END, COALESCE(sla_due_at,created_at) ASC LIMIT 100"),
         ctx.db.all('SELECT * FROM fraud_flags ORDER BY created_at DESC LIMIT 100'),
         ctx.db.all('SELECT * FROM safety_violations ORDER BY created_at DESC LIMIT 100'),
@@ -4737,8 +5372,10 @@ export async function handleRequest(request, env = {}) {
           openTrustIncidents: openTrustIncidents.c,
           probationUsers: probationUsers.c,
         },
-        users: await Promise.all(userRows.map((row) => ctx.publicUser(row))),
-        orders: await Promise.all(orderRows.map((row) => ctx.orderView(row, user))),
+        users: await Promise.all(pageSlice(userRows, usersPage.limit, (u) => [u.created_at, u.id]).page.map((row) => ctx.publicUser(row))),
+        orders: await Promise.all(pageSlice(orderRows, ordersPage.limit, (o) => [o.created_at, o.id]).page.map((row) => ctx.orderView(row, user))),
+        pagination: { users: pageSlice(userRows, usersPage.limit, (u) => [u.created_at, u.id]).pagination,
+          orders: pageSlice(orderRows, ordersPage.limit, (o) => [o.created_at, o.id]).pagination },
         complaints: complaints.map(c=>ctx.complaintView(c)), captainDocuments: captainDocumentRows.map(d=>ctx.captainDocumentView(d)),
         trustIncidents: trustIncidentRows.map((row) => ctx.trustIncidentView(row)),
         fraudFlags,
@@ -4752,6 +5389,7 @@ export async function handleRequest(request, env = {}) {
         audit,
         ledger,
       };
+      if (user.role === 'support') delete dashboardPayload.coupons;
       if (user.role === 'support' && !(await ctx.hasCap('accounting.view'))) {
         delete dashboardPayload.stats.platformFees;
         delete dashboardPayload.stats.pendingPointPurchases;
@@ -4762,11 +5400,13 @@ export async function handleRequest(request, env = {}) {
         dashboardPayload.complaints = visibleComplaints.map((c) => ctx.supportComplaintView(c));
         dashboardPayload.orders = orderIds.length ? (await ctx.db.all(`SELECT * FROM orders WHERE id IN (${orderIds.map(() => '?').join(',')})`, ...orderIds)).map((o) => ctx.supportOrderView(o)) : [];
         dashboardPayload.users = partyIds.length ? (await ctx.db.all(`SELECT * FROM users WHERE id IN (${partyIds.map(() => '?').join(',')})`, ...partyIds)).map((u) => ctx.supportUserView(u)) : [];
+        dashboardPayload.pagination = {};
       }
       if (user.role === 'developer' && !(await ctx.hasCap('users.view'))) {
         delete dashboardPayload.stats.platformFees;
         delete dashboardPayload.stats.pendingPointPurchases;
         for (const key of ['users','orders','complaints','captainDocuments','pointPurchases','feeTiers','ledger','fraudFlags','trustIncidents','safetyViolations']) delete dashboardPayload[key];
+        dashboardPayload.pagination = {};
         dashboardPayload.audit = (dashboardPayload.audit || []).map((a) => ({ created_at: a.created_at, entity: a.entity, action: a.action }));
         dashboardPayload.providerEvents = (dashboardPayload.providerEvents || []).map((e) => ({ provider: e.provider, event_type: e.event_type, status: e.status, received_at: e.received_at, processed_at: e.processed_at }));
         dashboardPayload.phoneVerificationChallenges = (dashboardPayload.phoneVerificationChallenges || []).map((e) => ({ provider: e.provider, status: e.status, attempts: e.attempts, created_at: e.created_at }));

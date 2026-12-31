@@ -1,0 +1,235 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+const { createApp, isNativeTokenClient } = require('../src/server');
+
+const root = path.join(__dirname, '..');
+const sha256 = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
+const daysAgo = (d) => new Date(Date.now() - d * 86400000).toISOString();
+const NATIVE = { 'X-Ingobia-Client': 'android' };
+const cookieFrom = (headers, name) => (headers.get('set-cookie') || '').split(',')
+  .map((c) => c.trim()).find((c) => c.startsWith(`${name}=`))?.split(';')[0];
+
+async function nodeSetup(t) {
+  const server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => server.close(r)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const req = async (pathname, { method = 'GET', token, body, headers = {} } = {}) => {
+    const response = await fetch(`${base}${pathname}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: response.status, data: await response.json(), headers: response.headers };
+  };
+  const admin = (await req('/api/auth/login', { method: 'POST', body: { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' } })).data;
+  const register = async (phone, headers = {}) => {
+    const r = await req('/api/auth/register', { method: 'POST', headers, body: { role: 'customer', name: 'مستخدم', phone, password: 'password123', gender: 'male' } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r;
+  };
+  return { server, base, req, admin, register };
+}
+
+test('native classification cannot be forged by page script', async () => {
+  assert.equal(isNativeTokenClient('https://localhost', undefined), true, 'Capacitor Android');
+  assert.equal(isNativeTokenClient('capacitor://localhost', undefined), true);
+  assert.equal(isNativeTokenClient(null, 'android'), true, 'non-browser client');
+  assert.equal(isNativeTokenClient('https://ingobia.pages.dev', 'android'), false, 'browser Origin wins over header');
+  assert.equal(isNativeTokenClient('https://evil.example', 'android'), false);
+  assert.equal(isNativeTokenClient(null, undefined), false);
+  const worker = await import('../worker/src/index.js');
+  assert.equal(worker.isNativeTokenClient('https://ingobia.pages.dev', 'android'), false);
+  assert.equal(worker.isNativeTokenClient(null, 'android'), true);
+});
+
+test('Node browser: refresh cookie-only, body token ignored, CSRF/CORS guards', async (t) => {
+  const { base, req, register } = await nodeSetup(t);
+  const browser = await register('01066660001', { Origin: 'https://ingobia.pages.dev' });
+  assert.equal(browser.data.refreshToken, undefined, 'no refresh in browser JSON');
+  const refreshCookie = cookieFrom(browser.headers, 'ingobia_refresh');
+  assert.ok(refreshCookie, 'refresh cookie set');
+  assert.match(browser.headers.get('set-cookie'), /ingobia_refresh=[^;]+; HttpOnly/);
+  assert.equal(browser.headers.get('access-control-allow-credentials'), 'true');
+  assert.equal(browser.headers.get('access-control-allow-origin'), 'https://ingobia.pages.dev');
+
+  // A stolen native refresh token presented from a browser is ignored.
+  const native = await register('01066660002', NATIVE);
+  assert.ok(native.data.refreshToken, 'native JSON carries refresh for Keystore');
+  const stolen = await req('/api/auth/refresh', { method: 'POST', headers: { Origin: 'https://ingobia.pages.dev', ...NATIVE }, body: { refreshToken: native.data.refreshToken } });
+  assert.equal(stolen.status, 401, 'browser body refresh ignored');
+  const nativeStill = await req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: native.data.refreshToken } });
+  assert.equal(nativeStill.status, 200, 'ignored attempt did not rotate/revoke the native session');
+
+  // Cookie refresh works; cross-site fetch metadata and evil Origin do not.
+  const ok = await req('/api/auth/refresh', { method: 'POST', body: {}, headers: { Cookie: refreshCookie, Origin: 'https://ingobia.pages.dev' } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal(ok.data.refreshToken, undefined);
+  const rotatedCookie = cookieFrom(ok.headers, 'ingobia_refresh');
+  assert.ok(rotatedCookie && rotatedCookie !== refreshCookie, 'cookie rotated');
+  const crossSite = await req('/api/auth/refresh', { method: 'POST', body: {}, headers: { Cookie: rotatedCookie, 'Sec-Fetch-Site': 'cross-site' } });
+  assert.equal(crossSite.status, 403);
+  const evilOrigin = await req('/api/auth/refresh', { method: 'POST', body: {}, headers: { Cookie: rotatedCookie, Origin: 'https://evil.example' } });
+  assert.equal(evilOrigin.status, 403);
+  const preflight = await fetch(`${base}/api/auth/refresh`, { method: 'OPTIONS', headers: { Origin: 'https://localhost', 'Access-Control-Request-Headers': 'x-ingobia-client' } });
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers.get('access-control-allow-headers') || '', /X-Ingobia-Client/);
+  assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+});
+
+test('Node expiry: access, 30-day idle and 180-day absolute enforced on refresh too', async (t) => {
+  const { server, req, register } = await nodeSetup(t);
+  const idle = await register('01066660003', NATIVE);
+  server.db.prepare('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?')
+    .run(daysAgo(31), daysAgo(1), sha256(idle.data.token));
+  assert.equal((await req('/api/me', { token: idle.data.token })).status, 401, 'idle access rejected');
+  const idleRefresh = await req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: idle.data.refreshToken } });
+  assert.equal(idleRefresh.status, 401); assert.equal(idleRefresh.data.code, 'session_expired');
+
+  const absolute = await register('01066660004', NATIVE);
+  server.db.prepare('UPDATE sessions SET created_at=?, last_seen_at=?, expires_at=?, refresh_expires_at=? WHERE token_hash=?')
+    .run(daysAgo(181), daysAgo(0), new Date(Date.now() + 86400000).toISOString(), new Date(Date.now() + 86400000).toISOString(), sha256(absolute.data.token));
+  assert.equal((await req('/api/me', { token: absolute.data.token })).status, 401, 'absolute cap');
+  assert.equal((await req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: absolute.data.refreshToken } })).status, 401);
+});
+
+test('Node CAS rotation: concurrent refresh and role-switch have exactly one winner', async (t) => {
+  const { server, req, admin, register } = await nodeSetup(t);
+  const user = await register('01066660005', NATIVE);
+  const [a, b] = await Promise.all([
+    req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: user.data.refreshToken } }),
+    req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: user.data.refreshToken } }),
+  ]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409], 'one CAS winner, one retryable loser');
+  const winner = a.status === 200 ? a : b;
+  assert.equal((await req('/api/me', { token: winner.data.token })).status, 200, 'winner session alive');
+  assert.equal(server.db.prepare('SELECT COUNT(*) c FROM sessions WHERE user_id=?').get(user.data.user.id).c, 1, 'no forked session');
+
+  await req(`/api/admin/users/${user.data.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { roles: ['customer', 'captain'] } });
+  const [s1, s2] = await Promise.all([
+    req('/api/me/active-role', { method: 'POST', token: winner.data.token, headers: NATIVE, body: { role: 'captain' } }),
+    req('/api/me/active-role', { method: 'POST', token: winner.data.token, headers: NATIVE, body: { role: 'captain' } }),
+  ]);
+  // Loser presents the rotated-out access token: 401 drives the client's
+  // refresh-and-retry (never a sign-out); exactly one switch lands.
+  assert.deepEqual([s1.status, s2.status].sort(), [200, 401], 'role-switch CAS single winner');
+  const switchWinner = s1.status === 200 ? s1 : s2;
+  assert.equal((await req('/api/me', { token: switchWinner.data.token })).data.user.role, 'captain');
+});
+
+test('Node reuse after grace revokes only the device session', async (t) => {
+  const { server, req, register } = await nodeSetup(t);
+  const deviceA = await register('01066660006', NATIVE);
+  const loginB = await req('/api/auth/login', { method: 'POST', headers: NATIVE, body: { identifier: '01066660006', password: 'password123' } });
+  assert.equal(loginB.status, 200);
+  const rotatedA = await req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: deviceA.data.refreshToken } });
+  assert.equal(rotatedA.status, 200);
+  server.db.prepare('UPDATE sessions SET last_seen_at=? WHERE token_hash=?')
+    .run(new Date(Date.now() - 5 * 60000).toISOString(), sha256(rotatedA.data.token));
+  const reuse = await req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: deviceA.data.refreshToken } });
+  assert.equal(reuse.status, 401);
+  assert.equal((await req('/api/me', { token: rotatedA.data.token })).status, 401, 'device A revoked');
+  const deviceB = await req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: loginB.data.refreshToken } });
+  assert.equal(deviceB.status, 200, 'device B untouched');
+});
+
+test('Node admin mode scope: no self-escalation, developer-only admin target, sessions revoked', async (t) => {
+  const { req, admin, register } = await nodeSetup(t);
+  const customer = await register('01066660007');
+  const changed = await req(`/api/admin/power/users/${customer.data.user.id}/action`, { method: 'POST', token: admin.token,
+    body: { action: 'mode', roles: ['customer', 'captain'], activeRole: 'captain', reason: 'تحويل لكابتن' } });
+  assert.equal(changed.status, 200, JSON.stringify(changed.data));
+  assert.equal((await req('/api/me', { token: customer.data.token })).status, 401, 'mode reshape revokes live sessions');
+
+  // Admin cannot add a privileged mode to their own account via power mode.
+  const self = await req(`/api/admin/power/users/${admin.user.id}/action`, { method: 'POST', token: admin.token,
+    body: { action: 'mode', roles: ['admin', 'support'], activeRole: 'support', reason: 'محاولة ذاتية' } });
+  assert.equal(self.status, 403); assert.equal(self.data.code, 'mode_self_escalation_forbidden');
+
+  // Admin cannot reshape an account that already holds developer mode.
+  const staff = await register('01066660008');
+  await req(`/api/admin/users/${staff.data.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { roles: ['customer', 'developer'] } });
+  const demote = await req(`/api/admin/power/users/${staff.data.user.id}/action`, { method: 'POST', token: admin.token,
+    body: { action: 'mode', roles: ['customer'], activeRole: 'customer', reason: 'محاولة تخفيض' } });
+  assert.equal(demote.status, 403); assert.equal(demote.data.code, 'mode_admin_target_forbidden');
+});
+
+function createFakeD1() {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(fs.readFileSync(path.join(root, 'worker/schema.sql'), 'utf8'));
+  function prepare(sql) {
+    let params = [];
+    const statement = {
+      bind(...values) { params = values.map((v) => (v === undefined ? null : v)); return statement; },
+      async first() { return sqlite.prepare(sql).get(...params) || null; },
+      async all() { return { results: sqlite.prepare(sql).all(...params) }; },
+      async run() { const r = sqlite.prepare(sql).run(...params); return { meta: { changes: Number(r.changes) } }; },
+    };
+    return statement;
+  }
+  return { sqlite, prepare, async batch(items) { const out = []; sqlite.exec('BEGIN'); try { for (const i of items) out.push(await i.run()); sqlite.exec('COMMIT'); } catch (e) { sqlite.exec('ROLLBACK'); throw e; } return out; } };
+}
+
+test('Worker parity: cookie-only browser, native Bearer, CAS, reuse device-only, idle', async () => {
+  const worker = await import('../worker/src/index.js');
+  const db = createFakeD1();
+  const env = { DB: db, ADMIN_EMAIL: 'admin@session.test', ADMIN_PASSWORD: 'admin-password-123' };
+  const req = async (pathname, { method = 'GET', token, body, headers = {} } = {}) => {
+    const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    }), env);
+    return { status: response.status, data: await response.json(), headers: response.headers };
+  };
+  const browser = await req('/api/auth/register', { method: 'POST', headers: { Origin: 'https://ingobia.pages.dev' },
+    body: { role: 'customer', name: 'متصفح', phone: '01066660009', password: 'password123', gender: 'female' } });
+  assert.equal(browser.status, 201, JSON.stringify(browser.data));
+  assert.equal(browser.data.refreshToken, undefined, 'no refresh in browser JSON');
+  const refreshCookie = cookieFrom(browser.headers, '__Host-ingobia_refresh');
+  assert.ok(refreshCookie);
+  assert.match(browser.headers.get('set-cookie'), /__Host-ingobia_refresh=[^;]+; HttpOnly; Path=\/; Max-Age=\d+; SameSite=Lax; Secure/);
+  const cookieRefresh = await req('/api/auth/refresh', { method: 'POST', body: {}, headers: { Cookie: refreshCookie, Origin: 'https://ingobia.pages.dev' } });
+  assert.equal(cookieRefresh.status, 200, JSON.stringify(cookieRefresh.data));
+  assert.equal(cookieRefresh.data.refreshToken, undefined);
+
+  const native = await req('/api/auth/login', { method: 'POST', headers: NATIVE, body: { identifier: '01066660009', password: 'password123' } });
+  assert.ok(native.data.refreshToken, 'native JSON carries refresh');
+  const [a, b] = await Promise.all([
+    req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: native.data.refreshToken } }),
+    req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: native.data.refreshToken } }),
+  ]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409], 'Worker CAS single winner');
+  const winner = a.status === 200 ? a : b;
+  // Replay after grace revokes this device only; browser session survives.
+  db.sqlite.prepare('UPDATE sessions SET last_seen_at=? WHERE token_hash=?')
+    .run(new Date(Date.now() - 5 * 60000).toISOString(), sha256(winner.data.token));
+  assert.equal((await req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: native.data.refreshToken } })).status, 401);
+  assert.equal((await req('/api/me', { token: winner.data.token })).status, 401, 'device revoked');
+  assert.equal((await req('/api/me', { token: cookieRefresh.data.token })).status, 200, 'other device untouched');
+
+  // Idle expiry enforced on authenticate + refresh.
+  db.sqlite.prepare('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?')
+    .run(daysAgo(31), daysAgo(1), sha256(cookieRefresh.data.token));
+  assert.equal((await req('/api/me', { token: cookieRefresh.data.token })).status, 401);
+  const rotatedCookie = cookieFrom(cookieRefresh.headers, '__Host-ingobia_refresh');
+  assert.equal((await req('/api/auth/refresh', { method: 'POST', body: {}, headers: { Cookie: rotatedCookie } })).status, 401);
+});
+
+test('frontend + Android: no web localStorage refresh, Keystore plugin wired', () => {
+  const app = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+  assert.doesNotMatch(app, /safeStorageSet\(REFRESH_TOKEN_KEY/, 'refresh never written to localStorage');
+  assert.match(app, /registerPlugin\?\.\('SecureSession'\)/);
+  assert.match(app, /body: isNativeClient\(\) \? \{ refreshToken: state\.refreshToken \|\| '' \} : \{\}/, 'web refresh is cookie-only');
+  assert.match(app, /error\?\.status === 409 && attempt === 0/, 'rotation conflict retries instead of signing out');
+  const plugin = fs.readFileSync(path.join(root, 'android/app/src/main/java/com/captainingobia/app/SecureSessionPlugin.java'), 'utf8');
+  assert.match(plugin, /AndroidKeyStore/);
+  assert.match(plugin, /AES\/GCM\/NoPadding/);
+  const main = fs.readFileSync(path.join(root, 'android/app/src/main/java/com/captainingobia/app/MainActivity.java'), 'utf8');
+  assert.match(main, /registerPlugin\(SecureSessionPlugin\.class\)/);
+});

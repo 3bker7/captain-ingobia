@@ -28,21 +28,33 @@ async function nodeSetup(t) {
   return { server, req, admin, register };
 }
 
-test('Node persistent session: refresh rotation, reuse kills family, sessions list/revoke, logout', async (t) => {
-  const { req, register } = await nodeSetup(t);
-  const user = await register('01077770001');
+test('Node persistent session: native refresh rotation, reuse scope, sessions list/revoke, logout', async (t) => {
+  const { server, req } = await nodeSetup(t);
+  const native = { 'X-Ingobia-Client': 'android' };
+  const reg = await req('/api/auth/register', { method: 'POST', headers: native,
+    body: { role: 'customer', name: 'مستخدم', phone: '01077770001', password: 'password123', gender: 'male' } });
+  assert.equal(reg.status, 201, JSON.stringify(reg.data));
+  const user = reg.data;
   assert.ok(user.refreshToken, 'refresh issued');
-  const refreshed = await req('/api/auth/refresh', { method: 'POST', body: { refreshToken: user.refreshToken } });
+  const refreshed = await req('/api/auth/refresh', { method: 'POST', headers: native, body: { refreshToken: user.refreshToken } });
   assert.equal(refreshed.status, 200, JSON.stringify(refreshed.data));
   assert.notEqual(refreshed.data.refreshToken, user.refreshToken);
   assert.equal((await req('/api/me', { token: refreshed.data.token })).status, 200);
   const sessions = await req('/api/me/sessions', { token: refreshed.data.token });
   assert.equal(sessions.data.sessions.length, 1);
   assert.equal(sessions.data.sessions[0].current, true);
-  // Reusing the rotated-out refresh token is theft signal: family revoked.
-  const reuse = await req('/api/auth/refresh', { method: 'POST', body: { refreshToken: user.refreshToken } });
+  // Immediate replay is a concurrent-refresh race: retryable 409, the
+  // device session survives and the winner credential keeps working.
+  const race = await req('/api/auth/refresh', { method: 'POST', headers: native, body: { refreshToken: user.refreshToken } });
+  assert.equal(race.status, 409); assert.equal(race.data.code, 'session_rotation_conflict');
+  assert.equal((await req('/api/me', { token: refreshed.data.token })).status, 200, 'race loser does not sign out');
+  // Replay after the grace window is a theft signal: only this device
+  // session is revoked.
+  server.db.prepare('UPDATE sessions SET last_seen_at=? WHERE user_id=?')
+    .run(new Date(Date.now() - 5 * 60000).toISOString(), user.user.id);
+  const reuse = await req('/api/auth/refresh', { method: 'POST', headers: native, body: { refreshToken: user.refreshToken } });
   assert.equal(reuse.status, 401);
-  assert.equal((await req('/api/auth/refresh', { method: 'POST', body: { refreshToken: refreshed.data.refreshToken } })).status, 401);
+  assert.equal((await req('/api/auth/refresh', { method: 'POST', headers: native, body: { refreshToken: refreshed.data.refreshToken } })).status, 401);
 });
 
 test('Node capabilities, support chat, user mode/ban, fee exemption, accounting', async (t) => {
@@ -80,7 +92,7 @@ test('Node capabilities, support chat, user mode/ban, fee exemption, accounting'
   const devSwitch = await req('/api/me/active-role', { method: 'POST', token: admin.token, body: { role: 'developer' } });
   const dev = devSwitch.data;
   r = await req('/api/admin/power/capabilities', { method: 'POST', token: dev.token,
-    body: { subjectType: 'role', subjectId: 'support', capability: 'accounting.view', action: 'grant', reason: 'متابعة مالية' } });
+    body: { subjectType: 'role', subjectId: 'support', capability: 'accounting.view', action: 'grant', reason: 'متابعة مالية', expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal((await req('/api/admin/power/accounting', { token: staffLogin.token })).status, 200, 'immediate effect');
   r = await req('/api/admin/power/capabilities', { method: 'POST', token: dev.token,
@@ -129,15 +141,15 @@ function createFakeD1() {
 test('Worker parity: refresh, support chat, capabilities, fee exemption, accounting', async () => {
   const worker = await import('../worker/src/index.js');
   const env = { DB: createFakeD1(), ADMIN_EMAIL: 'admin@power.test', ADMIN_PASSWORD: 'admin-password-123' };
-  const req = async (pathname, { method = 'GET', token, body } = {}) => {
+  const req = async (pathname, { method = 'GET', token, body, headers = {} } = {}) => {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, { method,
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
       body: body ? JSON.stringify(body) : undefined }), env);
     return { status: response.status, data: await response.json(), headers: response.headers };
   };
-  const admin = (await req('/api/auth/login', { method: 'POST', body: { identifier: 'admin@power.test', password: 'admin-password-123' } })).data;
-  assert.ok(admin.refreshToken);
-  const refreshed = await req('/api/auth/refresh', { method: 'POST', body: { refreshToken: admin.refreshToken } });
+  const admin = (await req('/api/auth/login', { method: 'POST', headers: { 'X-Ingobia-Client': 'android' }, body: { identifier: 'admin@power.test', password: 'admin-password-123' } })).data;
+  assert.ok(admin.refreshToken, 'native Bearer path receives refresh in JSON');
+  const refreshed = await req('/api/auth/refresh', { method: 'POST', headers: { 'X-Ingobia-Client': 'android' }, body: { refreshToken: admin.refreshToken } });
   assert.equal(refreshed.status, 200, JSON.stringify(refreshed.data));
   const customer = (await req('/api/auth/register', { method: 'POST', body: { role: 'customer', name: 'عميل', phone: '01077770009', password: 'password123', gender: 'female' } })).data;
   const thread = await req('/api/support/threads', { method: 'POST', token: customer.token, body: { subject: 'سؤال', body: 'محتاج رد' } });
@@ -168,7 +180,8 @@ test('Node support power: proactive contact, ban, fee discount 50% cap + manager
   const thread = await req('/api/support/threads', { method: 'POST', token: support.token,
     body: { userId: customer.user.id, subject: 'متابعة طلبك', body: 'أهلًا، بنتابع معاك' } });
   assert.equal(thread.status, 201, JSON.stringify(thread.data));
-  assert.equal(thread.data.thread.userId, customer.user.id);
+  assert.equal(thread.data.thread.userId, null, 'ordinary support does not receive the owner id');
+  assert.ok(thread.data.thread.user?.name, 'owner display name still available to support');
   const customerThreads = await req('/api/support/threads', { token: customer.token });
   assert.equal(customerThreads.data.threads[0].unread, 1);
   // Order with fee for discount boundary

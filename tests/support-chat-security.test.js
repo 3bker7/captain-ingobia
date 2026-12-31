@@ -214,3 +214,93 @@ test('support UI message limit matches server limit', () => {
     assert.ok(!/supportText[\s\S]{0,200}slice\(0, 2000\)/.test(code), file);
   }
 });
+
+test('Node race/PII/delete: ordinary support hides userId+verification, concurrent transfer vs message/notify invariant, deleted sender anonymized', async (t) => {
+  const { server, req, admin, register, makeSupport } = await nodeSetup(t);
+  const customer = await register();
+  const supportA = await makeSupport(await register());
+  const supportBReg = await register(); const supportB = { ...(await makeSupport(supportBReg)), phone: supportBReg.phone };
+  const created = await req('/api/support/threads', { method: 'POST', token: customer.token, body: { subject: 'سباق إسناد', body: 'مساعدة' } });
+  const tid = created.data.thread.id;
+  assert.equal((await req(`/api/support/threads/${tid}/claim`, { method: 'POST', token: supportA.token, body: {} })).status, 200);
+  // PII: ordinary support gets no owner id / verification; admin oversight retains.
+  const supportView = await req(`/api/support/threads/${tid}`, { token: supportA.token });
+  assert.equal(supportView.data.thread.userId, null);
+  assert.ok(!('id' in supportView.data.thread.user) && !('verificationStatus' in supportView.data.thread.user));
+  assert.ok(!JSON.stringify(supportView.data.thread).includes(customer.user.id));
+  const inbox = await req('/api/support/threads', { token: supportA.token });
+  assert.ok(!JSON.stringify(inbox.data.threads.find((x) => x.id === tid)).includes(customer.user.id));
+  const adminView = await req(`/api/support/threads/${tid}`, { token: admin.token });
+  assert.equal(adminView.data.thread.userId, customer.user.id);
+  assert.ok('verificationStatus' in adminView.data.thread.user);
+  // Race: admin transfers to B while A replies. Either reply lands before
+  // transfer (201 + exactly one owner notification) or it is rejected with
+  // no message row and no notification.
+  const beforeMsgs = server.db.prepare('SELECT COUNT(*) c FROM support_messages WHERE thread_id=?').get(tid).c;
+  const beforeNotif = server.db.prepare("SELECT COUNT(*) c FROM notifications WHERE user_id=? AND title='رد من خدمة العملاء'").get(customer.user.id).c;
+  const [reply, transfer] = await Promise.all([
+    req(`/api/support/threads/${tid}/messages`, { method: 'POST', token: supportA.token, body: { body: 'رد أثناء التحويل' } }),
+    req(`/api/support/threads/${tid}/transfer`, { method: 'POST', token: admin.token, body: { assigneeId: supportB.user.id } }),
+  ]);
+  assert.equal(transfer.status, 200, JSON.stringify(transfer.data));
+  const afterMsgs = server.db.prepare('SELECT COUNT(*) c FROM support_messages WHERE thread_id=?').get(tid).c;
+  const afterNotif = server.db.prepare("SELECT COUNT(*) c FROM notifications WHERE user_id=? AND title='رد من خدمة العملاء'").get(customer.user.id).c;
+  if (reply.status === 201) { assert.equal(afterMsgs, beforeMsgs + 1); assert.equal(afterNotif, beforeNotif + 1); }
+  else { assert.ok([403, 409].includes(reply.status), JSON.stringify(reply.data)); assert.equal(afterMsgs, beforeMsgs); assert.equal(afterNotif, beforeNotif); }
+  // After transfer, A is fully barred from message/transfer/status, no notify.
+  const notifCount = server.db.prepare('SELECT COUNT(*) c FROM notifications').get().c;
+  for (const [suffix, body] of [['/messages', { body: 'متأخر' }], ['/transfer', { assigneeId: supportA.user.id }], ['/status', { status: 'closed' }]]) {
+    assert.equal((await req(`/api/support/threads/${tid}${suffix}`, { method: 'POST', token: supportA.token, body })).status, 403, suffix);
+  }
+  assert.equal(server.db.prepare('SELECT COUNT(*) c FROM notifications').get().c, notifCount, 'no notify on rejected race actions');
+  assert.equal(server.db.prepare('SELECT assigned_to FROM support_threads WHERE id=?').get(tid).assigned_to, supportB.user.id);
+  // Deletion: B replies, switches back to customer, deletes; retained
+  // messages in customer's thread are anonymized sender + role.
+  assert.equal((await req(`/api/support/threads/${tid}/messages`, { method: 'POST', token: supportB.token, body: { body: 'رد قبل حذف حسابي' } })).status, 201);
+  assert.equal((await req(`/api/admin/power/users/${supportB.user.id}/action`, { method: 'POST', token: admin.token,
+    body: { action: 'mode', roles: ['customer'], activeRole: 'customer', reason: 'إنهاء دور الدعم' } })).status, 200);
+  const bCustomer = (await req('/api/auth/login', { method: 'POST', body: { identifier: supportB.phone || '', password: 'password123' } })).data;
+  const bToken = bCustomer.token || supportB.token;
+  assert.equal((await req('/api/me/delete-account', { method: 'POST', token: bToken, body: { confirmation: 'حذف حسابي' } })).status, 200);
+  const rows = server.db.prepare('SELECT sender_id,sender_role,body FROM support_messages WHERE thread_id=?').all(tid);
+  assert.ok(rows.some((r) => r.sender_id === 'deleted-account' && r.sender_role === 'deleted' && r.body === '[رسالة من حساب محذوف]'));
+  assert.ok(!rows.some((r) => r.sender_id === supportB.user.id));
+});
+
+test('Worker PII/delete parity: ordinary support hides userId+verification, deleted sender anonymized', async () => {
+  const worker = await import('../worker/src/index.js');
+  const db = createFakeD1();
+  const env = { DB: db, ADMIN_EMAIL: 'admin@chat2.test', ADMIN_PASSWORD: 'admin-password-123' };
+  const req = async (pathname, { method = 'GET', token, body } = {}) => {
+    const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, { method,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: body ? JSON.stringify(body) : undefined }), env);
+    return { status: response.status, data: await response.json() };
+  };
+  const admin = (await req('/api/auth/login', { method: 'POST', body: { identifier: 'admin@chat2.test', password: 'admin-password-123' } })).data;
+  let seq = 0;
+  const register = async () => { seq += 1; const phone = `010777700${String(seq).padStart(2, '0')}`;
+    const r = await req('/api/auth/register', { method: 'POST', body: { role: 'customer', name: 'مستخدم', phone, password: 'password123', gender: 'male' } });
+    assert.equal(r.status, 201, JSON.stringify(r.data)); return { ...r.data, phone }; };
+  const makeSupport = async (user) => {
+    assert.equal((await req(`/api/admin/power/users/${user.user.id}/action`, { method: 'POST', token: admin.token,
+      body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم' } })).status, 200);
+    return { ...(await req('/api/auth/login', { method: 'POST', body: { identifier: user.phone, password: 'password123' } })).data, phone: user.phone };
+  };
+  const customer = await register(); const supportA = await makeSupport(await register());
+  const created = await req('/api/support/threads', { method: 'POST', token: customer.token, body: { subject: 'خصوصية عامل', body: 'مساعدة' } });
+  const tid = created.data.thread.id;
+  assert.equal((await req(`/api/support/threads/${tid}/claim`, { method: 'POST', token: supportA.token, body: {} })).status, 200);
+  const view = await req(`/api/support/threads/${tid}`, { token: supportA.token });
+  assert.equal(view.data.thread.userId, null);
+  assert.ok(!('id' in view.data.thread.user) && !('verificationStatus' in view.data.thread.user));
+  assert.ok(!JSON.stringify(view.data.thread).includes(customer.user.id));
+  assert.equal((await req(`/api/support/threads/${tid}/messages`, { method: 'POST', token: supportA.token, body: { body: 'رد العامل' } })).status, 201);
+  assert.equal((await req(`/api/admin/power/users/${supportA.user.id}/action`, { method: 'POST', token: admin.token,
+    body: { action: 'mode', roles: ['customer'], activeRole: 'customer', reason: 'إنهاء دور الدعم' } })).status, 200);
+  const asCustomer = (await req('/api/auth/login', { method: 'POST', body: { identifier: supportA.phone, password: 'password123' } })).data;
+  assert.equal((await req('/api/me/delete-account', { method: 'POST', token: asCustomer.token, body: { confirmation: 'حذف حسابي' } })).status, 200);
+  const rows = db.sqlite.prepare('SELECT sender_id,sender_role,body FROM support_messages WHERE thread_id=?').all(tid);
+  assert.ok(rows.some((r) => r.sender_id === 'deleted-account' && r.sender_role === 'deleted'));
+  assert.ok(!rows.some((r) => r.sender_id === supportA.user.id));
+});

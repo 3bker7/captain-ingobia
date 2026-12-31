@@ -81,10 +81,18 @@ test('Node: origin guard, per-session role, rotation, idle/absolute expiry, revo
   const meSecond = await req('/api/me', { token: second.data.token });
   assert.equal(meSecond.data.user.role, 'customer', 'other session keeps its own role');
 
-  // Persistent memory: access idle expiry alone does not kill the device
-  // session; refresh rotation restores it (Ahmed 2026-12-31).
+  // Access expiry is enforced by authenticate, but the device session
+  // survives: the HttpOnly refresh cookie silently rotates it, so the
+  // account stays signed in (Ahmed 2026-12-31 persistence).
   server.db.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=?').run(daysAgo(1), sha256(second.data.token));
-  assert.equal((await req('/api/me', { token: second.data.token })).status, 200);
+  assert.equal((await req('/api/me', { token: second.data.token })).status, 401, 'expired access rejected');
+  const secondRefreshCookie = (second.headers.get('set-cookie') || '').split(',').map((c) => c.trim())
+    .find((c) => c.startsWith('ingobia_refresh='))?.split(';')[0];
+  assert.ok(secondRefreshCookie, 'refresh cookie issued');
+  const revived = await req('/api/auth/refresh', { method: 'POST', body: {}, headers: { Cookie: secondRefreshCookie } });
+  assert.equal(revived.status, 200, JSON.stringify(revived.data));
+  assert.equal(revived.data.refreshToken, undefined, 'browser JSON never carries refresh');
+  assert.equal((await req('/api/me', { token: revived.data.token })).status, 200);
   // Absolute cap: created 181 days ago dies even with a future idle deadline.
   const third = await req('/api/auth/login', { method: 'POST', body: { identifier: '01088880001', password: 'password123' } });
   server.db.prepare('UPDATE sessions SET created_at=?, expires_at=? WHERE token_hash=?')
@@ -96,7 +104,7 @@ test('Node: origin guard, per-session role, rotation, idle/absolute expiry, revo
     .run(daysAgo(2), new Date(Date.now() + 3600000).toISOString(), sha256(fourth.data.token));
   assert.equal((await req('/api/me', { token: fourth.data.token })).status, 200);
   const slid = server.db.prepare('SELECT expires_at FROM sessions WHERE token_hash=?').get(sha256(fourth.data.token));
-  assert.ok(Date.parse(slid.expires_at) > Date.now() + 6 * 86400000, 'idle window slid to ~7d');
+  assert.ok(Date.parse(slid.expires_at) > Date.now() + 29 * 86400000, 'idle window slid to ~30d');
 
   // Role revocation kills all sessions of the target.
   await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { enabled: false } });
@@ -162,9 +170,16 @@ test('Worker parity: __Host- cookie on HTTPS, origin guard, rotation, per-sessio
   assert.equal((await req('/api/me', { token: switched.data.token })).data.user.role, 'support');
   assert.equal((await req('/api/me', { token: second.data.token })).data.user.role, 'customer');
 
-  // Persistent memory: idle expiry alone does not kill the device session.
+  // Access expiry enforced; refresh cookie rotates and restores the account.
   db.sqlite.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=?').run(daysAgo(1), sha256(second.data.token));
-  assert.equal((await req('/api/me', { token: second.data.token })).status, 200);
+  assert.equal((await req('/api/me', { token: second.data.token })).status, 401, 'expired access rejected');
+  const refreshCookie = (second.headers.get('set-cookie') || '').split(',').map((c) => c.trim())
+    .find((c) => c.startsWith('__Host-ingobia_refresh='))?.split(';')[0];
+  assert.ok(refreshCookie, 'refresh cookie issued');
+  const revived = await req('/api/auth/refresh', { method: 'POST', body: {}, headers: { Cookie: refreshCookie } });
+  assert.equal(revived.status, 200, JSON.stringify(revived.data));
+  assert.equal(revived.data.refreshToken, undefined, 'browser JSON never carries refresh');
+  assert.equal((await req('/api/me', { token: revived.data.token })).status, 200);
 
   // Suspension revokes the remaining session.
   await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { enabled: false } });

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS users (
   trust_probation_until TEXT, trust_restriction TEXT NOT NULL DEFAULT 'none', trust_restriction_reason TEXT,
   multi_role_enabled INTEGER NOT NULL DEFAULT 0 CHECK(multi_role_enabled IN (0,1)),
   granted_roles TEXT,
+  granted_role_expiries TEXT,
   active_role TEXT CHECK(active_role IS NULL OR active_role IN ('customer','captain','admin','support','developer')),
   ban_until TEXT, ban_reason TEXT, closed_at TEXT, force_profile_completion INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
@@ -58,6 +59,8 @@ CREATE TABLE IF NOT EXISTS orders (
   pickup_lat REAL, pickup_lng REAL, dropoff_lat REAL, dropoff_lng REAL,
   pickup_pin_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(pickup_pin_confirmed IN (0,1)),
   dropoff_pin_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(dropoff_pin_confirmed IN (0,1)),
+  pickup_accuracy REAL CHECK(pickup_accuracy IS NULL OR (pickup_accuracy>0 AND pickup_accuracy<=100000)),
+  dropoff_accuracy REAL CHECK(dropoff_accuracy IS NULL OR (dropoff_accuracy>0 AND dropoff_accuracy<=100000)),
   details TEXT NOT NULL, quantity TEXT, notes TEXT,
   purchase_estimate REAL NOT NULL, proposed_fare REAL NOT NULL, final_fare REAL,
   passenger_count INTEGER, vehicle_preference TEXT, ride_vehicle_type TEXT, stops TEXT,
@@ -314,3 +317,9 @@ CREATE INDEX IF NOT EXISTS idx_support_threads_user ON support_threads(user_id,u
 CREATE INDEX IF NOT EXISTS idx_support_threads_status ON support_threads(status,assigned_to,updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_support_messages_thread ON support_messages(thread_id,created_at);
 CREATE INDEX IF NOT EXISTS idx_fee_exemptions_user ON fee_exemptions(user_id,status,expires_at);
+-- Keyset pagination (0021)
+CREATE INDEX IF NOT EXISTS idx_orders_created_id ON orders(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_users_created_id ON users(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_offers_captain_order ON offers(captain_id, order_id);
+CREATE INDEX IF NOT EXISTS idx_support_threads_page ON support_threads(status, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_support_messages_thread_page ON support_messages(thread_id, created_at, id);

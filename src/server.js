@@ -14,6 +14,34 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const nowIso = () => new Date().toISOString();
 const id = (prefix) => `${prefix}_${crypto.randomUUID()}`;
 const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
+// Keyset (cursor) pagination: the cursor is the last row's sort key + id,
+// so pages stay stable and index-backed while new rows arrive — no OFFSET
+// scan and no skipped/duplicated rows between pages.
+function encodeCursor(values) {
+  return Buffer.from(JSON.stringify(values), 'utf8').toString('base64url');
+}
+function decodeCursor(raw, arity) {
+  if (!raw) return null;
+  try {
+    const values = JSON.parse(Buffer.from(String(raw), 'base64url').toString('utf8'));
+    if (!Array.isArray(values) || values.length !== arity
+      || values.some((v) => !['string', 'number'].includes(typeof v) || String(v).length > 128)) throw new Error('bad cursor');
+    return values;
+  } catch { throw httpError(422, 'مؤشر الصفحة غير صحيح', 'invalid_cursor'); }
+}
+function pageParams(url, { limitParam = 'limit', cursorParam = 'cursor', defaultLimit = 50, maxLimit = 100, arity = 2 } = {}) {
+  const rawLimit = Number(url.searchParams.get(limitParam));
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0
+    ? Math.min(maxLimit, Math.max(1, Math.floor(rawLimit))) : defaultLimit;
+  return { limit, cursor: decodeCursor(url.searchParams.get(cursorParam), arity) };
+}
+// Rows are fetched limit+1; the extra row only proves another page exists.
+function pageSlice(rows, limit, keyOf) {
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  return { page, pagination: { limit, hasMore,
+    nextCursor: hasMore && page.length ? encodeCursor(keyOf(page[page.length - 1])) : null } };
+}
 const APP_VERSION = process.env.APP_VERSION || require('../package.json').version || '0.1.0';
 const BUILD_SHA = process.env.BUILD_SHA || process.env.GIT_SHA || process.env.CF_PAGES_COMMIT_SHA || null;
 const androidAppConfig = () => ({
@@ -94,6 +122,25 @@ function mutationOriginAllowed(method, pathname, origin) {
   if (/^\/api\/webhooks\//.test(pathname)) return true;
   return Boolean(allowedCorsOrigin(origin));
 }
+// Refresh-token transport split: browsers only ever receive the refresh
+// credential as an HttpOnly cookie (never JSON/localStorage, so XSS cannot
+// read it). The Android app (Capacitor WebView origin, or a non-browser
+// client declaring itself with no Origin to forge) uses the Bearer path and
+// stores the refresh token in the Android Keystore. A browser fetch always
+// carries its real Origin, so page script cannot impersonate the app by
+// adding the header.
+const NATIVE_CLIENT_ORIGINS = new Set(['https://localhost', 'capacitor://localhost']);
+function isNativeTokenClient(origin, clientHeader) {
+  return NATIVE_CLIENT_ORIGINS.has(origin) || (!origin && clientHeader === 'android');
+}
+function nativeTokenClient(req) {
+  return isNativeTokenClient(req?.headers?.origin, req?.headers?.['x-ingobia-client']);
+}
+// A rotated-out refresh token replayed inside this window is treated as a
+// concurrent-refresh race (two tabs/devices), not theft: the loser gets a
+// retryable 409 and the device session survives. After the window it is a
+// theft signal and only that device session is revoked.
+const REFRESH_REUSE_GRACE_MS = 60 * 1000;
 const SESSION_IDLE_MS = 1000 * 60 * 60 * 24 * 30;
 const SESSION_ABSOLUTE_MS = 1000 * 60 * 60 * 24 * 180;
 const REFRESH_ABSOLUTE_MS = SESSION_ABSOLUTE_MS;
@@ -118,6 +165,8 @@ const ROLE_CAPABILITY_DEFAULTS = {
   support: ['dashboard.view','users.view_limited','users.ban','orders.view_limited','orders.manage','complaints.view','complaints.manage','support.view','support.reply','support.assign','support.notes','support.manage','support.contact','support.escalate','fees.adjust','notifications.send','rank.view'],
   developer: CAPABILITY_KEYS,
 };
+const CAPABILITY_GRANT_MAX_MS = 90 * 24 * 60 * 60 * 1000;
+const FEE_RELIEF_LEDGER_TYPES = ['fee_waiver','fee_reduction','fee_refund','fee_adjustment','fee_exemption_applied'];
 
 const SESSION_COOKIE = '__Host-ingobia_session';
 const LEGACY_SESSION_COOKIE = 'ingobia_session';
@@ -138,12 +187,87 @@ function referralCode() {
 }
 const SWITCHABLE_ROLES = ['customer', 'captain', 'admin', 'support', 'developer'];
 const PRIVILEGED_ROLES = ['admin', 'support', 'developer'];
-function grantedRoles(user) {
+const ROLE_GRANT_MAX_MS = 90 * 24 * 60 * 60 * 1000;
+function rawGrantedRoles(user) {
   if (!user || !(user.multi_role_enabled === 1 || user.multi_role_enabled === true)) return [];
   let parsed = [];
-  try { parsed = JSON.parse(user.granted_roles || '[]'); } catch { parsed = []; }
+  try { parsed = Array.isArray(user.granted_roles) ? user.granted_roles : JSON.parse(user.granted_roles || '[]'); } catch { parsed = []; }
   if (!Array.isArray(parsed)) return [];
   return [...new Set(parsed.filter((role) => SWITCHABLE_ROLES.includes(role)))];
+}
+function roleGrantExpiries(user) {
+  let parsed = {};
+  try {
+    parsed = user?.granted_role_expiries && typeof user.granted_role_expiries === 'object'
+      ? user.granted_role_expiries : JSON.parse(user?.granted_role_expiries || '{}');
+  } catch { parsed = {}; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const out = {};
+  for (const [role, value] of Object.entries(parsed)) {
+    if (SWITCHABLE_ROLES.includes(role) && typeof value === 'string' && value) out[role] = value;
+  }
+  return out;
+}
+// Temporary role grants: an expiry entry applies to every granted role except
+// the account base role (users.role), which is the permanent identity. An
+// expired (or malformed) expiry fails closed: the role stops being granted
+// immediately, so effectiveRole demotes live sessions to the fallback role
+// instead of letting a stale session active_role keep privileged access.
+function grantedRoles(user, now = Date.now()) {
+  const expiries = roleGrantExpiries(user);
+  return rawGrantedRoles(user).filter((role) => {
+    if (role === baseRole(user) || !expiries[role]) return true;
+    return Date.parse(expiries[role]) > now;
+  });
+}
+function activeRoleGrantExpiries(user, roles = grantedRoles(user)) {
+  const expiries = roleGrantExpiries(user);
+  const out = {};
+  for (const role of roles) {
+    if (role !== baseRole(user) && expiries[role] && Date.parse(expiries[role]) > Date.now()) {
+      out[role] = new Date(expiries[role]).toISOString();
+    }
+  }
+  return out;
+}
+function expiredGrantedRoles(user, now = Date.now()) {
+  const granted = new Set(grantedRoles(user, now));
+  return rawGrantedRoles(user).filter((role) => role !== baseRole(user) && !granted.has(role));
+}
+// Build the expiry map for a mode/multi-role reshape. Omitting expiresAt
+// preserves an existing unexpired temporary grant (a reshape must never
+// silently extend it to permanent); expiresAt applies to every non-base
+// role, roleExpiresAt overrides per role, and an explicit null makes that
+// role permanent again. Temporary grants are capped at 90 days, like
+// exceptional capability grants.
+function roleGrantExpiryPlan(body, target, roles, base) {
+  const now = Date.now();
+  const existing = roleGrantExpiries(target);
+  const plan = {};
+  for (const role of roles) {
+    if (role !== base && existing[role] && Date.parse(existing[role]) > now) {
+      plan[role] = new Date(existing[role]).toISOString();
+    }
+  }
+  const apply = (role, value) => {
+    if (value === null) { delete plan[role]; return; }
+    const ms = Date.parse(value);
+    if (!(ms > now)) throw httpError(422, 'تاريخ انتهاء منح الدور غير صحيح', 'role_grant_expiry_invalid');
+    if (ms > now + ROLE_GRANT_MAX_MS) throw httpError(422, 'منح الدور المؤقت بحد أقصى 90 يومًا', 'role_grant_expiry_too_long');
+    plan[role] = new Date(ms).toISOString();
+  };
+  if (body && Object.prototype.hasOwnProperty.call(body, 'expiresAt') && body.expiresAt !== undefined) {
+    for (const role of roles) if (role !== base) apply(role, body.expiresAt);
+  }
+  if (body && body.roleExpiresAt !== undefined) {
+    if (!body.roleExpiresAt || typeof body.roleExpiresAt !== 'object' || Array.isArray(body.roleExpiresAt)) {
+      throw httpError(422, 'بيانات انتهاء منح الأدوار غير صحيحة', 'role_grant_expiry_invalid');
+    }
+    for (const [role, value] of Object.entries(body.roleExpiresAt)) {
+      if (roles.includes(role) && role !== base) apply(role, value);
+    }
+  }
+  return Object.keys(plan).length ? JSON.stringify(plan) : null;
 }
 function baseRole(user) { return user?.base_role || user?.role || 'customer'; }
 function effectiveRole(user, sessionRole) {
@@ -178,7 +302,7 @@ function initDb(dbPath, options = {}) {
       vehicle_type TEXT, vehicle_plate TEXT, gender TEXT, order_suspended_until TEXT, suspension_reason TEXT, verification_document_reference TEXT, verification_note TEXT, verification_reviewed_at TEXT, verification_reviewed_by TEXT, referral_code TEXT UNIQUE, referred_by TEXT,
       fee_exempt_orders INTEGER NOT NULL DEFAULT 0, fare_credit_balance REAL NOT NULL DEFAULT 0,
       phone_verified_at TEXT, phone_verification_status TEXT NOT NULL DEFAULT 'unverified', deleted_at TEXT, trust_probation_until TEXT, trust_restriction TEXT NOT NULL DEFAULT 'none', trust_restriction_reason TEXT,
-      multi_role_enabled INTEGER NOT NULL DEFAULT 0, granted_roles TEXT, active_role TEXT,
+      multi_role_enabled INTEGER NOT NULL DEFAULT 0, granted_roles TEXT, granted_role_expiries TEXT, active_role TEXT,
       created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS auth_identities (
@@ -196,7 +320,7 @@ function initDb(dbPath, options = {}) {
       id TEXT PRIMARY KEY, customer_id TEXT NOT NULL REFERENCES users(id), captain_id TEXT REFERENCES users(id),
       type TEXT NOT NULL, place_name TEXT NOT NULL, pickup_address TEXT NOT NULL, dropoff_address TEXT NOT NULL,
       pickup_lat REAL, pickup_lng REAL, dropoff_lat REAL, dropoff_lng REAL,
-      pickup_pin_confirmed INTEGER NOT NULL DEFAULT 0, dropoff_pin_confirmed INTEGER NOT NULL DEFAULT 0,
+      pickup_pin_confirmed INTEGER NOT NULL DEFAULT 0, dropoff_pin_confirmed INTEGER NOT NULL DEFAULT 0, pickup_accuracy REAL, dropoff_accuracy REAL,
       details TEXT NOT NULL, quantity TEXT, notes TEXT,
       purchase_estimate REAL NOT NULL, proposed_fare REAL NOT NULL, final_fare REAL,
       actual_purchase_amount REAL, invoice_data TEXT, substitute_text TEXT,
@@ -370,13 +494,13 @@ function initDb(dbPath, options = {}) {
 
   const orderColumns = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   for (const [name, definition] of [
-    ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['ride_vehicle_type', 'TEXT'], ['preferred_captain_gender', "TEXT DEFAULT 'any'"], ['passenger_gender','TEXT'], ['passenger_relationship','TEXT'], ['passenger_name','TEXT'], ['passenger_phone','TEXT'], ['recipient_name','TEXT'], ['recipient_phone','TEXT'], ['stops', 'TEXT'], ['pre_dispute_status','TEXT'], ['pickup_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"], ['dropoff_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"], ['fare_credit_applied',"REAL NOT NULL DEFAULT 0"],
+    ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['ride_vehicle_type', 'TEXT'], ['preferred_captain_gender', "TEXT DEFAULT 'any'"], ['passenger_gender','TEXT'], ['passenger_relationship','TEXT'], ['passenger_name','TEXT'], ['passenger_phone','TEXT'], ['recipient_name','TEXT'], ['recipient_phone','TEXT'], ['stops', 'TEXT'], ['pre_dispute_status','TEXT'], ['pickup_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"], ['dropoff_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"], ['pickup_accuracy','REAL'], ['dropoff_accuracy','REAL'], ['fare_credit_applied',"REAL NOT NULL DEFAULT 0"],
   ]) {
     if (!orderColumns.includes(name)) db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
   }
   const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   for (const [name, definition] of [
-    ['gender', 'TEXT'], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'], ['phone_verified_at','TEXT'], ['phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"], ['verification_document_reference','TEXT'], ['verification_note','TEXT'], ['verification_reviewed_at','TEXT'], ['verification_reviewed_by','TEXT'], ['deleted_at','TEXT'], ['trust_probation_until','TEXT'], ['trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['trust_restriction_reason','TEXT'], ['multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['granted_roles','TEXT'], ['active_role','TEXT'], ['fare_credit_balance',"REAL NOT NULL DEFAULT 0"],
+    ['gender', 'TEXT'], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'], ['phone_verified_at','TEXT'], ['phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"], ['verification_document_reference','TEXT'], ['verification_note','TEXT'], ['verification_reviewed_at','TEXT'], ['verification_reviewed_by','TEXT'], ['deleted_at','TEXT'], ['trust_probation_until','TEXT'], ['trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['trust_restriction_reason','TEXT'], ['multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['granted_roles','TEXT'], ['granted_role_expiries','TEXT'], ['active_role','TEXT'], ['fare_credit_balance',"REAL NOT NULL DEFAULT 0"],
   ]) {
     if (!userColumns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
   }
@@ -435,6 +559,11 @@ function initDb(dbPath, options = {}) {
     CREATE INDEX IF NOT EXISTS idx_support_threads_status ON support_threads(status,assigned_to,updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_support_messages_thread ON support_messages(thread_id,created_at);
     CREATE INDEX IF NOT EXISTS idx_fee_exemptions_user ON fee_exemptions(user_id,status,expires_at);
+    CREATE INDEX IF NOT EXISTS idx_orders_created_id ON orders(created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_users_created_id ON users(created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_offers_captain_order ON offers(captain_id, order_id);
+    CREATE INDEX IF NOT EXISTS idx_support_threads_page ON support_threads(status, updated_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_support_messages_thread_page ON support_messages(thread_id, created_at, id);
   `);
   const tierCount = db.prepare('SELECT COUNT(*) AS c FROM fee_tiers WHERE active=1').get().c;
   if (!tierCount) {
@@ -921,13 +1050,13 @@ function createApp(options = {}) {
       add({
         kind: 'pickup', name: order.type === 'ride' ? order.pickup_address : order.place_name,
         address: order.pickup_address, lat: order.pickup_lat, lng: order.pickup_lng,
-        pinConfirmed: Boolean(order.pickup_pin_confirmed), orderId: order.id,
+        pinConfirmed: Boolean(order.pickup_pin_confirmed), accuracy: order.pickup_accuracy ?? null, orderId: order.id,
         orderType: order.type, lastUsedAt: order.created_at,
       });
       add({
         kind: 'dropoff', name: order.dropoff_address, address: order.dropoff_address,
         lat: order.dropoff_lat, lng: order.dropoff_lng,
-        pinConfirmed: Boolean(order.dropoff_pin_confirmed), orderId: order.id,
+        pinConfirmed: Boolean(order.dropoff_pin_confirmed), accuracy: order.dropoff_accuracy ?? null, orderId: order.id,
         orderType: order.type, lastUsedAt: order.created_at,
       });
     }
@@ -987,6 +1116,31 @@ function createApp(options = {}) {
   }
   // Chat context is always least-privilege for staff, even admin/developer
   // with orders.view: no party ids/names/phones/addresses/details.
+  // Free OpenStreetMap/Nominatim only: one atomic DB gate shared by search
+  // and reverse for the whole app (<=1 upstream request/second), cache
+  // first, identifying UA + attribution, no bulk/autocomplete/tracking.
+  const NOMINATIM_GATE_MS = 1100;
+  const NOMINATIM_CACHE_MS = 30 * 24 * 60 * 60 * 1000;
+  function nominatimCacheGet(key) {
+    const row = one('SELECT value,updated_at FROM system_settings WHERE key=?', key);
+    if (!row || Date.now() - Date.parse(row.updated_at || 0) > NOMINATIM_CACHE_MS) return null;
+    try { return JSON.parse(row.value); } catch { return null; }
+  }
+  function nominatimCacheSet(key, payload) {
+    run('INSERT INTO system_settings VALUES(?,?,NULL,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at',
+      key, JSON.stringify(payload), nowIso());
+  }
+  function claimNominatimGate() {
+    const now = Date.now();
+    // Seed from the legacy reverse-only key once, then a single conditional
+    // upsert is the atomic claim: concurrent search/reverse cannot both win.
+    run("INSERT OR IGNORE INTO system_settings(key,value,updated_by,updated_at) SELECT 'nominatim:gate',value,NULL,updated_at FROM system_settings WHERE key='nominatim:last_call'");
+    const claimed = one(`INSERT INTO system_settings(key,value,updated_by,updated_at) VALUES('nominatim:gate',?,NULL,?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+      WHERE CAST(system_settings.value AS INTEGER) <= ? RETURNING value`,
+      JSON.stringify(now), nowIso(), now - NOMINATIM_GATE_MS);
+    return Boolean(claimed);
+  }
   function supportOrderView(o) { return o ? { id: o.id, type: o.type, status: o.status, proposedFare: o.proposed_fare, finalFare: o.final_fare, platformFee: o.platform_fee, createdAt: o.created_at, updatedAt: o.updated_at } : null; }
   // Support sees only unassigned or own-assigned threads; admin/developer
   // oversight sees all. The thread owner always keeps access to their own.
@@ -1134,7 +1288,7 @@ function createApp(options = {}) {
     const trust = trustForUser({ ...user, role: statsRole }, stats, options.includeTrustReason === true);
     return {
       id: user.id, role: options.roleOverride || activeRole, baseRole: accountBaseRole, activeRole,
-      multiRoleEnabled: granted.length > 0, grantedRoles: granted, name: user.name,
+      multiRoleEnabled: granted.length > 0, grantedRoles: granted, grantedRoleExpiries: activeRoleGrantExpiries(user, granted), name: user.name,
       phone: String(user.phone || '').startsWith('google:') ? '' : user.phone,
       needsPhone: String(user.phone || '').startsWith('google:'),
       phoneVerified: Boolean(user.phone_verified_at),
@@ -1214,20 +1368,26 @@ function createApp(options = {}) {
     const offers = all('SELECT * FROM offers WHERE order_id=? ORDER BY created_at', order.id).map(offerView);
     const distanceKm = domain.haversineKm(order.pickup_lat, order.pickup_lng, order.dropoff_lat, order.dropoff_lng);
     const canSeePassengerDetails = viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin');
+    const activeCaptainStages = ['captain_selected','en_route_pickup','arrived_pickup','awaiting_price_approval','purchased_or_received','en_route_customer','delivered'];
+    const exactLocation = Boolean(viewer && (viewer.id === order.customer_id
+      || hasCap(viewer, 'orders.view')
+      || (viewer.id === order.captain_id && activeCaptainStages.includes(order.status))));
+    const pickupArea = domain.approximateArea(order.pickup_address, 'منطقة الاستلام تقريبًا');
+    const dropoffArea = domain.approximateArea(order.dropoff_address, 'منطقة التوصيل تقريبًا');
     const passengerGender = passengerGenderOf(order, customer);
     return {
       id: order.id, type: order.type, status: order.status,
       customer: customer ? { id: customer.id, name: customer.name, phone: viewer && (viewer.id === customer.id || viewer.id === order.captain_id || viewer.role === 'admin') ? (String(customer.phone||'').startsWith('google:') ? '' : customer.phone) : undefined, stats: userStats(customer.id, 'customer'), trust: trustForUser(customer, userStats(customer.id, 'customer')), activityRank: domain.activityRank(userStats(customer.id, 'customer'), 'customer') } : null,
       captain: captain ? { id: captain.id, name: captain.name, phone: viewer && (viewer.id === captain.id || viewer.id === order.customer_id || viewer.role === 'admin') ? (String(captain.phone||'').startsWith('google:') ? '' : captain.phone) : undefined, vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, verificationStatus: captain.verification_status, stats: userStats(captain.id, 'captain'), trust: trustForUser(captain, userStats(captain.id, 'captain')), activityRank: domain.activityRank(userStats(captain.id, 'captain'), 'captain') } : null,
-      placeName: order.place_name, pickupAddress: order.pickup_address, dropoffAddress: order.dropoff_address,
+      placeName: exactLocation ? order.place_name : pickupArea,
+      pickupAddress: exactLocation ? order.pickup_address : pickupArea,
+      dropoffAddress: exactLocation ? order.dropoff_address : dropoffArea,
+      pickupArea, dropoffArea, locationExact: exactLocation,
       ...(() => {
-        const activeCaptainStages = ['captain_selected','en_route_pickup','arrived_pickup','awaiting_price_approval','purchased_or_received','en_route_customer','delivered'];
-        const exact = Boolean(viewer && (viewer.id === order.customer_id || viewer.role === 'admin'
-          || (viewer.id === order.captain_id && activeCaptainStages.includes(order.status))));
         const mask = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 100) / 100);
-        return exact
-          ? { pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng, coordinatesExact: true }
-          : { pickupLat: mask(order.pickup_lat), pickupLng: mask(order.pickup_lng), dropoffLat: mask(order.dropoff_lat), dropoffLng: mask(order.dropoff_lng), coordinatesExact: false };
+        return exactLocation
+          ? { pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng, pickupAccuracy: order.pickup_accuracy ?? null, dropoffAccuracy: order.dropoff_accuracy ?? null, coordinatesExact: true }
+          : { pickupLat: mask(order.pickup_lat), pickupLng: mask(order.pickup_lng), dropoffLat: mask(order.dropoff_lat), dropoffLng: mask(order.dropoff_lng), pickupAccuracy: null, dropoffAccuracy: null, coordinatesExact: false };
       })(),
       pickupPinConfirmed: Boolean(order.pickup_pin_confirmed), dropoffPinConfirmed: Boolean(order.dropoff_pin_confirmed),
       distanceKm, distanceKind: distanceKm === null ? null : 'straight_line_estimate',
@@ -1238,7 +1398,7 @@ function createApp(options = {}) {
       passengerName: canSeePassengerDetails ? order.passenger_name : null,
       passengerPhone: canSeePassengerDetails ? order.passenger_phone : null,
       recipientName: canSeePassengerDetails ? order.recipient_name : null,
-      recipientPhone: canSeePassengerDetails ? order.recipient_phone : null, stops: order.stops,
+      recipientPhone: canSeePassengerDetails ? order.recipient_phone : null, stops: exactLocation ? order.stops : null,
       purchaseEstimate: order.purchase_estimate, proposedFare: order.proposed_fare, finalFare: order.final_fare,
       actualPurchaseAmount: order.actual_purchase_amount, invoiceData: order.invoice_data,
       substituteText: order.substitute_text, priceApprovalStatus: order.price_approval_status,
@@ -1259,17 +1419,37 @@ function createApp(options = {}) {
     if (!user || !PRIVILEGED_ROLES.includes(user.role)) return [];
     const caps = new Set(ROLE_CAPABILITY_DEFAULTS[user.role] || []);
     const grants = all(`SELECT * FROM capability_grants WHERE revoked_at IS NULL
-      AND (expires_at IS NULL OR expires_at>?)
+      AND expires_at IS NOT NULL AND expires_at>? AND julianday(expires_at)-julianday(created_at)<=90.000001
       AND ((subject_type='role' AND subject_id=?) OR (subject_type='user' AND subject_id=?))`, nowIso(), user.role, user.id);
     for (const g of grants) if (CAPABILITY_KEYS.includes(g.capability)) caps.add(g.capability);
-    // Ahmed rule: support never creates/edits coupons, even via a grant.
-    if (user.role === 'support') caps.delete('coupons.manage');
+    // Ahmed rule: support never sees or creates/edits coupons, even via a grant.
+    if (user.role === 'support') { caps.delete('coupons.view'); caps.delete('coupons.manage'); }
     return [...caps];
   }
   function hasCap(user, cap) { return Boolean(user && capabilitiesFor(user).includes(cap)); }
   function requireCap(user, cap) {
     requireRole(user, PRIVILEGED_ROLES);
     if (!hasCap(user, cap)) { const e = httpError(403, 'هذا الإجراء خارج صلاحياتك الممنوحة'); e.code = 'capability_required'; e.capability = cap; throw e; }
+  }
+  function feeReliefTotal(orderId) {
+    return Number(one(`SELECT COALESCE(SUM(amount),0) total FROM ledger WHERE order_id=?
+      AND type IN (${FEE_RELIEF_LEDGER_TYPES.map(() => '?').join(',')})`, orderId, ...FEE_RELIEF_LEDGER_TYPES)?.total || 0);
+  }
+  function feeCapPlan(order, currentFee) {
+    const priorRelief = feeReliefTotal(order.id);
+    const originalFee = domain.money(order.standard_platform_fee ?? (currentFee + priorRelief));
+    const supportFloor = Math.ceil(originalFee * 50) / 100;
+    return { priorRelief, originalFee, supportFloor, supportMaxRelief: domain.money(originalFee - supportFloor) };
+  }
+  function assertFeeReductionWithinCap(user, plan, currentFee, reduction) {
+    if (user.role === 'support') {
+      if (reduction > plan.supportMaxRelief + 0.001 || plan.priorRelief + reduction > plan.supportMaxRelief + 0.001
+        || currentFee - reduction < plan.supportFloor - 0.001) {
+        throw httpError(403, 'خصم خدمة العملاء تراكميًا بحد أقصى 50% من رسوم المنصة الأصلية، والأكتر يحتاج مدير أو مطور', 'support_fee_discount_limit');
+      }
+    } else if (plan.priorRelief + reduction > plan.originalFee + 0.001) {
+      throw httpError(409, 'تعديل الرسوم يتعارض مع تخفيضات مسجلة سابقة على الطلب', 'fee_adjustment_conflict');
+    }
   }
   function isSuperAccount(target) { return Boolean(target && (baseRole(target) === 'developer' || grantedRoles(target).includes('developer'))); }
   function cleanReason(body, required = true) {
@@ -1281,10 +1461,20 @@ function createApp(options = {}) {
     if (!t) return null;
     const isOwner = viewer && viewer.id === t.user_id;
     const staffViewer = viewer && PRIVILEGED_ROLES.includes(viewer.role) && !isOwner;
-    const owner = staffViewer ? one('SELECT id,name,role,status,verification_status FROM users WHERE id=?', t.user_id) : null;
-    const assignee = staffViewer && t.assigned_to ? one('SELECT id,name,role FROM users WHERE id=?', t.assigned_to) : null;
-    return { id: t.id, userId: staffViewer || isOwner ? t.user_id : null,
-      user: owner ? { id: owner.id, name: owner.name, role: owner.role, status: owner.status, verificationStatus: owner.verification_status } : null,
+    // List queries JOIN owner/assignee (owner_* / assignee_* columns) so an
+    // inbox page costs one query, not two per thread; single-thread callers
+    // without the JOIN fall back to the point lookups.
+    const owner = !staffViewer ? null
+      : t.owner_id !== undefined ? (t.owner_id ? { id: t.owner_id, name: t.owner_name, role: t.owner_role, status: t.owner_status, verification_status: t.owner_verification_status } : null)
+      : one('SELECT id,name,role,status,verification_status FROM users WHERE id=?', t.user_id);
+    const assignee = !staffViewer || !t.assigned_to ? null
+      : t.assignee_id !== undefined ? (t.assignee_id ? { id: t.assignee_id, name: t.assignee_name, role: t.assignee_role } : null)
+      : one('SELECT id,name,role FROM users WHERE id=?', t.assigned_to);
+    const ordinarySupport = staffViewer && viewer.role === 'support';
+    return { id: t.id, userId: isOwner || (staffViewer && !ordinarySupport) ? t.user_id : null,
+      user: owner ? (ordinarySupport
+        ? { name: owner.name, role: owner.role, status: owner.status }
+        : { id: owner.id, name: owner.name, role: owner.role, status: owner.status, verificationStatus: owner.verification_status }) : null,
       orderId: t.order_id, subject: t.subject, category: t.category, status: t.status,
       assignedTo: staffViewer ? t.assigned_to : null,
       assignee: assignee ? { id: assignee.id, name: assignee.name, role: assignee.role } : null,
@@ -1324,6 +1514,148 @@ function createApp(options = {}) {
       pointRefunds: get(['negotiation_points_refund']), couponCosts: get(byType.map((r) => r.type).filter((t) => t.startsWith('coupon_'))),
       exemptionsGranted: one("SELECT COUNT(*) c FROM fee_exemptions WHERE status='active'").c,
       totalLedger: byType.filter((r) => !INFORMATIONAL_LEDGER_TYPES.includes(r.type)).reduce((a, r) => a + Number(r.total || 0), 0) };
+  }
+
+  const ACCOUNTING_SETTLEMENT_TYPES = ['adjustment_credit','adjustment_debit','fee_waiver','fee_reduction','fee_refund','fee_adjustment','reversal'];
+  const parseLedgerMetadata = (row) => { try { return JSON.parse(row?.metadata || '{}') || {}; } catch { return {}; } };
+  function accountingFilters(url) {
+    const filters = { userId: url.searchParams.get('userId') || null, type: url.searchParams.get('type') || null,
+      from: url.searchParams.get('from') || null, to: url.searchParams.get('to') || null };
+    for (const key of ['from','to']) if (filters[key] && Number.isNaN(Date.parse(filters[key])))
+      throw httpError(422, 'تاريخ التصفية غير صحيح', 'invalid_accounting_date');
+    if (filters.from && filters.to && Date.parse(filters.from) > Date.parse(filters.to))
+      throw httpError(422, 'نطاق تاريخ المحاسبة غير صحيح', 'invalid_accounting_date_range');
+    if (filters.userId && !one('SELECT id FROM users WHERE id=?', filters.userId))
+      throw httpError(404, 'الحساب غير موجود', 'accounting_user_not_found');
+    return filters;
+  }
+  function accountingLedgerPage(url, { defaultLimit = 500, maxLimit = 500 } = {}) {
+    const filters = accountingFilters(url);
+    const { limit, cursor } = pageParams(url, { defaultLimit, maxLimit });
+    const where = ['1=1']; const params = [];
+    if (filters.userId) { where.push('user_id=?'); params.push(filters.userId); }
+    if (filters.type) { where.push('type=?'); params.push(filters.type); }
+    if (filters.from) { where.push('created_at>=?'); params.push(filters.from); }
+    if (filters.to) { where.push('created_at<=?'); params.push(filters.to); }
+    if (cursor) { where.push('(created_at<? OR (created_at=? AND id<?))'); params.push(cursor[0], cursor[0], cursor[1]); }
+    const fetched = all(`SELECT * FROM ledger WHERE ${where.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ?`, ...params, limit + 1);
+    const { page, pagination } = pageSlice(fetched, limit, (row) => [row.created_at, row.id]);
+    return { filters, rows: page, pagination: { ...pagination, rowCount: page.length,
+      isComplete: !pagination.hasMore, cursor: url.searchParams.get('cursor') || null } };
+  }
+  function accountingLegacyReport() {
+    const stamp = nowIso();
+    const possibleDoubleExemptions = all(`SELECT u.id user_id, u.fee_exempt_orders counter_orders,
+        COALESCE(SUM(f.orders_remaining),0) active_grant_orders, COUNT(f.id) active_grants
+      FROM users u JOIN fee_exemptions f ON f.user_id=u.id AND f.kind='orders' AND f.status='active'
+        AND f.orders_remaining>0 AND (f.starts_at IS NULL OR f.starts_at<=?) AND (f.expires_at IS NULL OR f.expires_at>?)
+      WHERE u.fee_exempt_orders>0 GROUP BY u.id,u.fee_exempt_orders ORDER BY u.id LIMIT 501`, stamp, stamp);
+    const orphanUser = all(`SELECT l.id,l.user_id,l.order_id,l.type,l.amount,l.reference,l.created_at FROM ledger l
+      LEFT JOIN users u ON u.id=l.user_id WHERE l.user_id IS NOT NULL AND u.id IS NULL ORDER BY l.created_at DESC,l.id DESC LIMIT 501`);
+    const orphanOrder = all(`SELECT l.id,l.user_id,l.order_id,l.type,l.amount,l.reference,l.created_at FROM ledger l
+      LEFT JOIN orders o ON o.id=l.order_id WHERE l.order_id IS NOT NULL AND o.id IS NULL ORDER BY l.created_at DESC,l.id DESC LIMIT 501`);
+    const unrelated = all(`SELECT l.id,l.user_id,l.order_id,l.type,l.amount,l.reference,l.created_at FROM ledger l
+      JOIN orders o ON o.id=l.order_id WHERE l.user_id IS NOT NULL AND l.user_id<>o.customer_id
+        AND (o.captain_id IS NULL OR l.user_id<>o.captain_id) ORDER BY l.created_at DESC,l.id DESC LIMIT 501`);
+    const reversals = all("SELECT * FROM ledger WHERE type='reversal' ORDER BY created_at DESC,id DESC LIMIT 5001");
+    const reversalIssues = []; const seenOriginals = new Map();
+    for (const row of reversals) {
+      const meta = parseLedgerMetadata(row); const originalReference = meta.reversesReference || null;
+      const original = originalReference ? one('SELECT * FROM ledger WHERE reference=?', originalReference) : null;
+      const issues = [];
+      if (!originalReference) issues.push('missing_original_reference');
+      else if (!original) issues.push('original_not_found');
+      else {
+        if (seenOriginals.has(originalReference)) issues.push('duplicate_reversal');
+        seenOriginals.set(originalReference, row.id);
+        if (Math.abs(Number(row.amount) + Number(original.amount)) > 0.005) issues.push('amount_mismatch');
+        if ((row.user_id || null) !== (original.user_id || null)) issues.push('user_mismatch');
+        if ((row.order_id || null) !== (original.order_id || null)) issues.push('order_mismatch');
+        if (original.type === 'reversal') issues.push('reverses_reversal');
+        if (INFORMATIONAL_LEDGER_TYPES.includes(original.type)) issues.push('reverses_informational_entry');
+      }
+      if (issues.length) reversalIssues.push({ id: row.id, reference: row.reference, reversesReference: originalReference, issues });
+    }
+    const informational = one(`SELECT COUNT(*) entries, COALESCE(SUM(amount),0) total FROM ledger WHERE type IN ('platform_fee','fee_exemption_applied')`);
+    const sections = {
+      possibleDoubleOrdersExemptions: possibleDoubleExemptions.slice(0, 500),
+      orphanUserLedger: orphanUser.slice(0, 500), orphanOrderLedger: orphanOrder.slice(0, 500),
+      unrelatedUserOrderLedger: unrelated.slice(0, 500), reversalIssues: reversalIssues.slice(0, 500),
+    };
+    const truncated = possibleDoubleExemptions.length > 500 || orphanUser.length > 500 || orphanOrder.length > 500
+      || unrelated.length > 500 || reversalIssues.length > 500 || reversals.length > 5000;
+    return { readOnly: true, productionSettlementPerformed: false, generatedAt: stamp,
+      requiresOwnerApprovalBeforeSettlement: true,
+      note: 'تقرير فحص فقط؛ لم يتم تعديل أي رصيد أو إعفاء أو قيد.',
+      summary: { possibleDoubleOrdersExemptions: sections.possibleDoubleOrdersExemptions.length,
+        orphanUserLedger: sections.orphanUserLedger.length, orphanOrderLedger: sections.orphanOrderLedger.length,
+        unrelatedUserOrderLedger: sections.unrelatedUserOrderLedger.length, reversalIssues: sections.reversalIssues.length,
+        informationalEntries: informational.entries, informationalTotal: informational.total },
+      ...sections, metadata: { rowLimitPerSection: 500, isComplete: !truncated, truncated } };
+  }
+  function validateAccountingSettlement(actor, body, reason, rawAmount) {
+    const type = String(body.type || 'adjustment_credit');
+    if (!ACCOUNTING_SETTLEMENT_TYPES.includes(type)) throw httpError(422, 'نوع التسوية غير صحيح', 'invalid_accounting_type');
+    if (actor.role === 'support' && type.startsWith('fee_'))
+      throw httpError(403, 'تخفيض رسوم خدمة العملاء من تعديل رسوم الطلب فقط حتى 50% تراكميًا وبملاحظة للمدير', 'support_fee_discount_limit');
+    let userId = body.userId ? String(body.userId) : null;
+    let orderId = body.orderId ? String(body.orderId) : null;
+    let amount = rawAmount; let original = null; let reversesReference = null;
+    if (type === 'reversal') {
+      reversesReference = String(body.reversesReference || '').trim() || null;
+      const reversesEntryId = String(body.reversesEntryId || '').trim() || null;
+      if (!reversesReference && !reversesEntryId)
+        throw httpError(422, 'حدد مرجع القيد الأصلي للعكس', 'reversal_original_required');
+      original = reversesEntryId ? one('SELECT * FROM ledger WHERE id=?', reversesEntryId)
+        : one('SELECT * FROM ledger WHERE reference=?', reversesReference);
+      if (!original) throw httpError(404, 'القيد الأصلي غير موجود', 'reversal_original_not_found');
+      if (reversesReference && original.reference !== reversesReference)
+        throw httpError(409, 'مرجع القيد الأصلي لا يطابق القيد المحدد', 'reversal_original_mismatch');
+      reversesReference = original.reference;
+      if (original.type === 'reversal') throw httpError(409, 'لا يمكن عكس قيد عكس', 'reversal_of_reversal_forbidden');
+      if (INFORMATIONAL_LEDGER_TYPES.includes(original.type))
+        throw httpError(409, 'هذا قيد توضيحي للرسوم ولا يُعكس كتسوية رصيد', 'reversal_informational_forbidden');
+      if (actor.role === 'support' && original.type.startsWith('fee_'))
+        throw httpError(403, 'عكس قيود الرسوم للمدير والمطور فقط', 'support_fee_discount_limit');
+      if (amount !== null && amount !== undefined && Math.abs(Math.abs(amount) - Math.abs(Number(original.amount))) > 0.005)
+        throw httpError(422, 'قيمة العكس يجب أن تساوي قيمة القيد الأصلي', 'reversal_amount_mismatch');
+      if (userId && userId !== (original.user_id || null))
+        throw httpError(422, 'حساب العكس لا يطابق حساب القيد الأصلي', 'reversal_user_mismatch');
+      if (orderId && orderId !== (original.order_id || null))
+        throw httpError(422, 'طلب العكس لا يطابق طلب القيد الأصلي', 'reversal_order_mismatch');
+      userId = original.user_id || null; orderId = original.order_id || null;
+      amount = domain.money(-Number(original.amount));
+      const prior = all("SELECT * FROM ledger WHERE type='reversal'").find((row) => parseLedgerMetadata(row).reversesReference === reversesReference);
+      if (prior) {
+        const meta = parseLedgerMetadata(prior);
+        return { type, userId, orderId, amount, original, reversesReference, priorReversal: prior, priorIdempotencyKey: meta.idempotencyKey || null };
+      }
+    } else {
+      if (amount === null || amount === undefined || !(amount > 0))
+        throw httpError(422, 'مبلغ التسوية يجب أن يكون أكبر من صفر', 'invalid_accounting_amount');
+      amount = type === 'adjustment_debit' ? -Math.abs(amount) : Math.abs(amount);
+    }
+    if (userId) {
+      const target = one('SELECT id,status FROM users WHERE id=?', userId);
+      if (!target) throw httpError(404, 'الحساب غير موجود', 'accounting_user_not_found');
+      if (target.status === 'deleted') throw httpError(409, 'لا يمكن تسوية حساب محذوف', 'accounting_user_deleted');
+    }
+    if (orderId) {
+      const order = one('SELECT id,customer_id,captain_id FROM orders WHERE id=?', orderId);
+      if (!order) throw httpError(404, 'الطلب غير موجود', 'accounting_order_not_found');
+      if (userId && userId !== order.customer_id && userId !== order.captain_id)
+        throw httpError(422, 'الحساب لا يخص هذا الطلب', 'accounting_user_order_mismatch');
+    }
+    if (type.startsWith('fee_') && (!userId || !orderId))
+      throw httpError(422, 'تسوية الرسوم تحتاج حسابًا وطلبًا مرتبطين', 'accounting_fee_target_required');
+    return { type, userId, orderId, amount, original, reversesReference, priorReversal: null, reason };
+  }
+  function accountingIdempotencyMatches(existing, plan, key, reason) {
+    const meta = parseLedgerMetadata(existing);
+    return existing.type === plan.type && Math.abs(Number(existing.amount) - Number(plan.amount)) <= 0.005
+      && (existing.user_id || null) === (plan.userId || null) && (existing.order_id || null) === (plan.orderId || null)
+      && meta.reason === reason && (meta.idempotencyKey === key || existing.reference === `accounting_adjustment:${key}`)
+      && (meta.reversesReference || null) === (plan.reversesReference || null);
   }
   function getOrder(orderId) {
     const order = one('SELECT * FROM orders WHERE id=?', orderId);
@@ -1595,7 +1927,7 @@ function createApp(options = {}) {
             const sessionCols = new Set(all("SELECT name FROM pragma_table_info('sessions')").map((r) => r.name));
             const userCols = new Set(all("SELECT name FROM pragma_table_info('users')").map((r) => r.name));
             if (!['active_role','last_seen_at','refresh_hash','prev_refresh_hash','refresh_expires_at','device_label','revoked_at'].every((c) => sessionCols.has(c))
-              || !['ban_until','ban_reason','closed_at','force_profile_completion'].every((c) => userCols.has(c))) schema = 'missing';
+              || !['ban_until','ban_reason','closed_at','force_profile_completion','granted_role_expiries'].every((c) => userCols.has(c))) schema = 'missing';
           }
         } catch { schema = 'error'; }
       }
@@ -1615,7 +1947,7 @@ function createApp(options = {}) {
         appName: 'انجوبيا', version: APP_VERSION, build: BUILD_SHA, androidApp: androidAppConfig(), minCaptainFare: domain.MIN_CAPTAIN_FARE,
         freeNegotiationsPerDay: domain.FREE_NEGOTIATIONS_PER_DAY,
         extraNegotiationPrice: domain.EXTRA_NEGOTIATION_PRICE,
-        feeTiers: feeTiers(), coupons: all('SELECT * FROM coupons ORDER BY created_at DESC LIMIT 200').map(couponView), feeAbove200Configured: feeTiers().some((t) => t.minFare > 200 || t.maxFare === null || t.maxFare > 200),
+        feeTiers: feeTiers(), feeAbove200Configured: feeTiers().some((t) => t.minFare > 200 || t.maxFare === null || t.maxFare > 200),
         mapsProvider: process.env.GOOGLE_MAPS_API_KEY ? 'google-configured' : 'openstreetmap-manual-fallback',
         paymentProviderConfigured: providerAdapters.status.payment.configured,
         phoneVerificationConfigured: providerAdapters.status.phoneVerification.configured,
@@ -1839,7 +2171,7 @@ function createApp(options = {}) {
       }
       const token = bearerToken(req) || sessionCookieValue(req);
       if (token) run('DELETE FROM sessions WHERE token_hash=?', sha256(token));
-      const refresh = body.refreshToken || refreshCookieValue(req);
+      const refresh = (nativeTokenClient(req) ? body.refreshToken : null) || refreshCookieValue(req);
       if (refresh) run('DELETE FROM sessions WHERE refresh_hash=?', sha256(refresh));
       if (user) audit(user.id, 'user', user.id, 'logout', {});
       res.setHeader('Set-Cookie', clearSessionCookies(req));
@@ -1858,17 +2190,19 @@ function createApp(options = {}) {
       let issued;
       tx(() => {
         const current = one('SELECT * FROM sessions WHERE token_hash=?', sha256(sessionToken(req) || ''));
+        // Atomic CAS rotation first: if a concurrent refresh/switch already
+        // rotated this device session, fail retryable instead of forking it.
+        issued = rotateSession({ ...user, role: nextRole }, req, current);
         run('UPDATE users SET active_role=? WHERE id=?', nextRole, user.id);
         if (nextRole === 'captain') {
           run('INSERT OR IGNORE INTO point_wallets VALUES(?,0)', user.id);
           run("UPDATE users SET verification_status='pending' WHERE id=? AND verification_status='not_required'", user.id);
         }
-        issued = issueSession({ ...user, role: nextRole }, req, current);
         audit(user.id, 'user', user.id, 'role_switched', { from: previousRole, to: nextRole, baseRole: baseRole(user) });
       });
       const updated = withEffectiveRole(one('SELECT * FROM users WHERE id=?', user.id), nextRole);
       res.setHeader('Set-Cookie', [sessionCookie(req, issued.token), refreshCookie(req, issued.refreshToken)]);
-      return sendJson(res, 200, { user: publicUser(updated), token: issued.token, refreshToken: issued.refreshToken, points: updated.role === 'captain' ? pointState(updated.id) : null });
+      return sendJson(res, 200, authPayload(req, publicUser(updated), issued.token, issued.refreshToken, updated.role === 'captain' ? pointState(updated.id) : null));
     }
     if (method === 'GET' && pathname === '/api/me') {
       requireRole(user, SWITCHABLE_ROLES);
@@ -1956,7 +2290,7 @@ function createApp(options = {}) {
         run('DELETE FROM sessions WHERE user_id=?',user.id);
         run('DELETE FROM support_messages WHERE thread_id IN (SELECT id FROM support_threads WHERE user_id=?)',user.id);
         run('DELETE FROM support_threads WHERE user_id=?',user.id);
-        run(`UPDATE support_messages SET body='[رسالة من حساب محذوف]' WHERE sender_id=?`,user.id);
+        run(`UPDATE support_messages SET sender_id='deleted-account', sender_role='deleted', body='[رسالة من حساب محذوف]' WHERE sender_id=?`,user.id);
         run('UPDATE support_threads SET assigned_to=NULL, assigned_at=NULL WHERE assigned_to=?',user.id);
         run('DELETE FROM auth_identities WHERE user_id=?',user.id);
         run('DELETE FROM saved_passengers WHERE owner_id=?',user.id);
@@ -1969,7 +2303,7 @@ function createApp(options = {}) {
           vehicle_type=NULL,vehicle_plate=NULL,gender=NULL,verification_document_reference=NULL,verification_note=NULL,
           verification_reviewed_at=NULL,verification_reviewed_by=NULL,referral_code=NULL,referred_by=NULL,
           order_suspended_until=NULL,suspension_reason=NULL,trust_probation_until=NULL,trust_restriction='none',trust_restriction_reason=NULL,
-          phone_verified_at=NULL,phone_verification_status='unverified',multi_role_enabled=0,granted_roles=NULL,active_role=NULL WHERE id=?`,
+          phone_verified_at=NULL,phone_verification_status='unverified',multi_role_enabled=0,granted_roles=NULL,granted_role_expiries=NULL,active_role=NULL WHERE id=?`,
           `deleted:${user.id}`,`deleted:${crypto.randomBytes(24).toString('hex')}`,nowIso(),user.id);
         audit(user.id,'user',user.id,'account_deleted_anonymized',{retained:'order_financial_audit_records'});
       });
@@ -2246,6 +2580,7 @@ function createApp(options = {}) {
           [`${prefix}Lat`]: body[`${prefix}Lat`] === '' || body[`${prefix}Lat`] === undefined ? saved.lat : body[`${prefix}Lat`],
           [`${prefix}Lng`]: body[`${prefix}Lng`] === '' || body[`${prefix}Lng`] === undefined ? saved.lng : body[`${prefix}Lng`],
           [`${prefix}PinConfirmed`]: body[`${prefix}PinConfirmed`] ?? Boolean(saved.pin_confirmed),
+          [`${prefix}Accuracy`]: body[`${prefix}Lat`] === '' || body[`${prefix}Lat`] === undefined || body[`${prefix}Lng`] === '' || body[`${prefix}Lng`] === undefined ? '' : body[`${prefix}Accuracy`],
         };
       }
       const validation = domain.validateOrderInput(body);
@@ -2257,11 +2592,11 @@ function createApp(options = {}) {
       const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
       tx(() => {
         const isRide = body.type === 'ride';
-        run(`INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,pickup_pin_confirmed,dropoff_pin_confirmed,details,quantity,notes,purchase_estimate,proposed_fare,passenger_count,vehicle_preference,ride_vehicle_type,preferred_captain_gender,passenger_gender,passenger_relationship,passenger_name,passenger_phone,recipient_name,recipient_phone,stops,status,promised_minutes,created_at,updated_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, orderId, user.id, body.type,
+        run(`INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,pickup_pin_confirmed,dropoff_pin_confirmed,pickup_accuracy,dropoff_accuracy,details,quantity,notes,purchase_estimate,proposed_fare,passenger_count,vehicle_preference,ride_vehicle_type,preferred_captain_gender,passenger_gender,passenger_relationship,passenger_name,passenger_phone,recipient_name,recipient_phone,stops,status,promised_minutes,created_at,updated_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, orderId, user.id, body.type,
           isRide ? String(body.placeName || body.pickupAddress).trim() : String(body.placeName).trim(),
           String(body.pickupAddress).trim(), String(body.dropoffAddress).trim(), validation.pickupLat, validation.pickupLng,
-          validation.dropoffLat, validation.dropoffLng, validation.pickupPinConfirmed ? 1 : 0, validation.dropoffPinConfirmed ? 1 : 0,
+          validation.dropoffLat, validation.dropoffLng, validation.pickupPinConfirmed ? 1 : 0, validation.dropoffPinConfirmed ? 1 : 0, validation.pickupAccuracy, validation.dropoffAccuracy,
           isRide ? String(body.details || `وصلني · ${validation.passengerCount} راكب`).trim() : String(body.details).trim(),
           isRide ? null : body.quantity || null, body.notes || null,
           validation.purchaseEstimate, validation.proposedFare,
@@ -2276,12 +2611,27 @@ function createApp(options = {}) {
 
     if (method === 'GET' && pathname === '/api/orders/mine') {
       requireRole(user, SWITCHABLE_ROLES);
-      const rows = user.role === 'admin'
-        ? all('SELECT * FROM orders ORDER BY created_at DESC LIMIT 200')
-        : user.role === 'customer'
-          ? all('SELECT * FROM orders WHERE customer_id=? ORDER BY created_at DESC', user.id)
-          : all('SELECT * FROM orders WHERE captain_id=? OR id IN (SELECT order_id FROM offers WHERE captain_id=?) ORDER BY created_at DESC', user.id, user.id);
-      return sendJson(res, 200, { orders: rows.map((o) => orderView(o, user)) });
+      const { limit, cursor } = pageParams(url);
+      const where = []; const params = [];
+      if (user.role === 'customer') { where.push('customer_id=?'); params.push(user.id); }
+      else if (user.role !== 'admin') {
+        where.push('(captain_id=? OR EXISTS (SELECT 1 FROM offers WHERE offers.order_id=orders.id AND offers.captain_id=?))');
+        params.push(user.id, user.id);
+      }
+      if (cursor) { where.push('(created_at<? OR (created_at=? AND id<?))'); params.push(cursor[0], cursor[0], cursor[1]); }
+      const rows = all(`SELECT * FROM orders ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+        ORDER BY created_at DESC, id DESC LIMIT ?`, ...params, limit + 1);
+      const { page, pagination } = pageSlice(rows, limit, (o) => [o.created_at, o.id]);
+      // Captain earnings are a SQL aggregate over ALL completed orders, so
+      // paging the list never understates the totals on home/points.
+      const summary = user.role === 'captain' ? (() => {
+        const agg = one(`SELECT COUNT(*) c, COALESCE(SUM(final_fare),0) gross,
+          COALESCE(SUM(platform_fee),0) fees FROM orders WHERE captain_id=? AND status='completed'`, user.id);
+        return { completedOrders: agg.c, grossFare: agg.gross, platformFees: agg.fees,
+          netEarnings: domain.money(agg.gross - agg.fees) };
+      })() : null;
+      return sendJson(res, 200, { orders: page.map((o) => orderView(o, user)), pagination, summary,
+        nextCursor: pagination.nextCursor, hasMore: pagination.hasMore });
     }
 
     if (method === 'GET' && pathname === '/api/orders/open') {
@@ -2289,28 +2639,48 @@ function createApp(options = {}) {
       if (user.verification_status !== 'verified') throw httpError(403, 'حساب الكابتن بانتظار التحقق من الهوية');
       const suspension = orderSuspension(user);
       const trustRestriction = activeTrustRestriction(user);
-      if (suspension || trustRestriction?.restriction === 'orders_paused') return sendJson(res, 200, { orders: [], points: pointState(user.id), orderSuspension: suspension, trustRestriction });
+      if (suspension || trustRestriction?.restriction === 'orders_paused') return sendJson(res, 200, { orders: [], points: pointState(user.id), orderSuspension: suspension, trustRestriction, pagination: { limit: 0, hasMore: false, nextCursor: null } });
       const lat = url.searchParams.get('lat'); const lng = url.searchParams.get('lng');
-      let orders = all(`SELECT * FROM orders WHERE status IN ('published','offers_available','negotiating')
-        AND customer_id<>? ORDER BY created_at DESC LIMIT 100`, user.id).map((o) => {
-          const view = orderView(o, user);
-          view.distanceFromCaptainKm = domain.haversineKm(lat, lng, o.pickup_lat, o.pickup_lng);
-          view.distanceFromCaptainKind = view.distanceFromCaptainKm === null ? null : 'straight_line_estimate';
-          view.distanceFromCaptainLabel = view.distanceFromCaptainKm === null ? null : 'مسافة مستقيمة تقريبية من موقعك، ليست وقت وصول';
-          return view;
-        });
-      if (!user.vehicle_type || !user.vehicle_plate || !validGender(user.gender)) orders = orders.filter((o) => o.type !== 'ride');
-      if (trustRestriction?.restriction === 'limited_value') orders = orders.filter((o) => Number(o.purchaseEstimate || 0) <= domain.TRUST_LIMITED_PURCHASE_EGP);
-      orders = orders.filter((o) => {
-        const customer = one('SELECT gender FROM users WHERE id=?', o.customer.id);
-        if (!captainMatchesPreference({ type: o.type, ride_vehicle_type: o.vehicleType, preferredCaptainGender: o.preferredCaptainGender, passengerGender: o.passengerGender }, customer, user)) return false;
-        if (o.type !== 'ride') return true;
-        if (isProhibitedMotorcycleRide({ type: o.type, ride_vehicle_type: o.vehicleType, passengerGender: o.passengerGender }, customer, user)) return false;
+      const { limit, cursor } = pageParams(url);
+      // Gender/vehicle/trust eligibility is filtered in SQL with the
+      // customer JOINed once, so a page is full of eligible orders and no
+      // per-order gender lookup (N+1) runs. The effective preference mirrors
+      // captainMatchesPreference/isProhibitedMotorcycleRide: a motorcycle
+      // ride follows the actual passenger's gender (passenger_gender, else
+      // the account holder's), everything else follows the stated
+      // preference; 'any' matches every captain.
+      const passengerGenderSql = `CASE WHEN o.passenger_gender IN ('male','female') THEN o.passenger_gender
+        WHEN customer.gender IN ('male','female') THEN customer.gender END`;
+      const effectivePrefSql = `CASE WHEN o.type='ride' AND COALESCE(o.ride_vehicle_type,'taxi')='motorcycle'
+          AND (${passengerGenderSql}) IS NOT NULL THEN (${passengerGenderSql})
+        ELSE COALESCE(NULLIF(o.preferred_captain_gender,''),'any') END`;
+      const where = [`o.status IN ('published','offers_available','negotiating')`, 'o.customer_id<>?',
+        `((${effectivePrefSql})='any' OR (${effectivePrefSql})=?)`];
+      const params = [user.id, validGender(user.gender)];
+      if (!user.vehicle_type || !user.vehicle_plate || !validGender(user.gender)) where.push(`o.type<>'ride'`);
+      else {
         const captainVehicle = normalizeCaptainVehicle(user.vehicle_type);
-        return !captainVehicle || captainVehicle === o.vehicleType;
+        if (captainVehicle) { where.push(`(o.type<>'ride' OR COALESCE(o.ride_vehicle_type,'taxi')=?)`); params.push(captainVehicle); }
+      }
+      if (trustRestriction?.restriction === 'limited_value') {
+        where.push('COALESCE(o.purchase_estimate,0)<=?'); params.push(domain.TRUST_LIMITED_PURCHASE_EGP);
+      }
+      if (cursor) { where.push('(o.created_at<? OR (o.created_at=? AND o.id<?))'); params.push(cursor[0], cursor[0], cursor[1]); }
+      const rows = all(`SELECT o.* FROM orders o JOIN users customer ON customer.id=o.customer_id
+        WHERE ${where.join(' AND ')} ORDER BY o.created_at DESC, o.id DESC LIMIT ?`, ...params, limit + 1);
+      const { page, pagination } = pageSlice(rows, limit, (o) => [o.created_at, o.id]);
+      let orders = page.map((o) => {
+        const view = orderView(o, user);
+        view.distanceFromCaptainKm = domain.haversineKm(lat, lng, o.pickup_lat, o.pickup_lng);
+        view.distanceFromCaptainKind = view.distanceFromCaptainKm === null ? null : 'straight_line_estimate';
+        view.distanceFromCaptainLabel = view.distanceFromCaptainKm === null ? null : 'مسافة مستقيمة تقريبية من موقعك، ليست وقت وصول';
+        return view;
       });
+      // Distance ordering applies within the returned page; the cursor
+      // itself stays on (created_at,id) so paging never skips or repeats.
       if (lat && lng) orders.sort((a, b) => (a.distanceFromCaptainKm ?? 9999) - (b.distanceFromCaptainKm ?? 9999));
-      return sendJson(res, 200, { orders, points: pointState(user.id), trustRestriction });
+      return sendJson(res, 200, { orders, points: pointState(user.id), trustRestriction, pagination,
+        nextCursor: pagination.nextCursor, hasMore: pagination.hasMore });
     }
 
     const orderMatch = pathname.match(/^\/api\/orders\/([^/]+)(?:\/([^/]+))?$/);
@@ -2775,13 +3145,13 @@ function createApp(options = {}) {
     }
 
     if (method === 'GET' && pathname === '/api/rankings/captains') {
-      const captains = all("SELECT * FROM users WHERE status='active' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))")
+      const captains = all("SELECT * FROM users WHERE status='active' AND (role='captain' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"captain\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1)))")
         .map((row) => publicUser(row, { roleOverride: 'captain' }))
-        .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, fareCreditBalance, baseRole, activeRole, multiRoleEnabled, grantedRoles, ...c }) => c).filter((c) => c.rankingEligible).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
+        .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, fareCreditBalance, baseRole, activeRole, multiRoleEnabled, grantedRoles, grantedRoleExpiries, ...c }) => c).filter((c) => c.rankingEligible).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
       return sendJson(res, 200, { captains, minimumCompletedOrders: domain.RANKING_MIN_COMPLETED, minimumEffectiveCompletedOrders: domain.RANKING_MIN_COMPLETED }, { 'Cache-Control': 'private, max-age=30, stale-while-revalidate=120' });
     }
     if (method === 'GET' && pathname === '/api/rankings/customers') {
-      const customers = all("SELECT * FROM users WHERE role='customer' AND status='active'").map((row) => publicUser(row, { roleOverride: 'customer' })).map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, fareCreditBalance, baseRole, activeRole, multiRoleEnabled, grantedRoles, ...c }) => c)
+      const customers = all("SELECT * FROM users WHERE role='customer' AND status='active'").map((row) => publicUser(row, { roleOverride: 'customer' })).map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, fareCreditBalance, baseRole, activeRole, multiRoleEnabled, grantedRoles, grantedRoleExpiries, ...c }) => c)
         .filter((c) => c.stats.customerCompletedOrders >= domain.TRUST_NEW_COMPLETED && c.trust.score !== null).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
       return sendJson(res, 200, { customers });
     }
@@ -2792,6 +3162,10 @@ function createApp(options = {}) {
       if (q.length < 2 || q.length > 120) throw httpError(422, 'اكتب اسم المكان');
       const biasLat = url.searchParams.get('lat'); const biasLng = url.searchParams.get('lng');
       const bias = domain.validatePin({ biasLat, biasLng, biasPinConfirmed: true }, 'bias', 'موقع البحث', []);
+      const cacheKey = `search:${q.toLocaleLowerCase('ar-EG')}:${bias.lat === null ? 'eg' : `${bias.lat.toFixed(2)},${bias.lng.toFixed(2)}`}`;
+      const cachedSearch = nominatimCacheGet(cacheKey);
+      if (cachedSearch) return sendJson(res, 200, { ...cachedSearch, cached: true });
+      if (!claimNominatimGate()) return sendJson(res, 200, { places: [], fallback: 'manual', fallbackReason: 'rate_limited', attribution: '© OpenStreetMap contributors' });
       const params = new URLSearchParams({ format: 'jsonv2', limit: '6', 'accept-language': 'ar', countrycodes: 'eg', q });
       if (bias.lat !== null) params.set('viewbox', `${bias.lng - 0.35},${bias.lat + 0.35},${bias.lng + 0.35},${bias.lat - 0.35}`);
       // Public OpenStreetMap fallback; no paid key and no invented places. Manual entry remains available.
@@ -2813,7 +3187,9 @@ function createApp(options = {}) {
         distanceKm: bias.lat === null ? null : domain.haversineKm(bias.lat, bias.lng, place.lat, place.lng),
         distanceKind: bias.lat === null ? null : 'straight_line_estimate',
       }));
-      return sendJson(res, 200, { places, attribution: '© OpenStreetMap contributors', fallback: places.length ? null : 'manual' });
+      const payload = { places, attribution: '© OpenStreetMap contributors', fallback: places.length ? null : 'manual' };
+      nominatimCacheSet(cacheKey, payload);
+      return sendJson(res, 200, payload);
     }
 
     if (method === 'GET' && pathname === '/api/places/reverse') {
@@ -2822,15 +3198,11 @@ function createApp(options = {}) {
       const lat = Number(url.searchParams.get('lat')); const lng = Number(url.searchParams.get('lng'));
       if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) throw httpError(422, 'إحداثيات الموقع غير صحيحة');
       const cacheKey = `reverse:${lat.toFixed(4)},${lng.toFixed(4)}`;
-      const cached = one('SELECT value FROM system_settings WHERE key=?', cacheKey);
-      if (cached) return sendJson(res, 200, { ...JSON.parse(cached.value), cached: true, attribution: '© OpenStreetMap contributors' });
-      // Nominatim public policy: <=1 req/s for the whole app, identifying
-      // User-Agent, attribution, cache results, no bulk/autocomplete.
-      const last = one("SELECT value FROM system_settings WHERE key='nominatim:last_call'");
-      if (last && Date.now() - Number(JSON.parse(last.value)) < 1100) {
+      const cached = nominatimCacheGet(cacheKey);
+      if (cached) return sendJson(res, 200, { ...cached, cached: true, attribution: '© OpenStreetMap contributors' });
+      if (!claimNominatimGate()) {
         return sendJson(res, 200, { address: null, fallback: 'manual', fallbackReason: 'rate_limited', attribution: '© OpenStreetMap contributors' });
       }
-      run("INSERT INTO system_settings VALUES('nominatim:last_call',?,NULL,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at", JSON.stringify(Date.now()), nowIso());
       const params = new URLSearchParams({ format: 'jsonv2', lat: String(lat), lon: String(lng), 'accept-language': 'ar', zoom: '18' });
       const response = await fetch(`https://nominatim.openstreetmap.org/reverse?${params}`, {
         headers: { 'User-Agent': 'CaptainIngobia/0.1 (https://ingobia.pages.dev)' },
@@ -2839,22 +3211,41 @@ function createApp(options = {}) {
       if (!response || !response.ok) return sendJson(res, 200, { address: null, fallback: 'manual', fallbackReason: 'reverse_unavailable', attribution: '© OpenStreetMap contributors' });
       const data = await response.json().catch(() => ({}));
       const payload = { address: data.display_name || null, lat, lng, provider: 'OpenStreetMap' };
-      if (payload.address) run('INSERT INTO system_settings VALUES(?,?,NULL,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at', cacheKey, JSON.stringify(payload), nowIso());
+      if (payload.address) nominatimCacheSet(cacheKey, payload);
       return sendJson(res, 200, { ...payload, attribution: '© OpenStreetMap contributors', fallback: payload.address ? null : 'manual' });
     }
     if (method === 'POST' && pathname === '/api/auth/refresh') {
       rateLimit(req, 'refresh');
-      const presented = String(body.refreshToken || refreshCookieValue(req) || '');
+      // CSRF: a cross-site cookie refresh is rejected even though SameSite=Lax
+      // already withholds the cookie; the Origin guard above covers browsers
+      // that send Origin, Sec-Fetch-Site covers the rest.
+      if (String(req.headers['sec-fetch-site'] || '') === 'cross-site') {
+        throw httpError(403, 'مصدر الطلب غير مسموح', 'origin_not_allowed');
+      }
+      // Browsers refresh from the HttpOnly cookie only; a body token from a
+      // browser is ignored so page script can never present a stolen one.
+      const presented = String((nativeTokenClient(req) ? body.refreshToken : null) || refreshCookieValue(req) || '');
       if (!presented) throw httpError(401, 'انتهت الجلسة، سجّل الدخول مرة أخرى', 'session_expired');
       const hash = sha256(presented);
       const session = one('SELECT * FROM sessions WHERE refresh_hash=?', hash);
       if (!session) {
         const reused = one('SELECT * FROM sessions WHERE prev_refresh_hash=?', hash);
-        if (reused) { run('DELETE FROM sessions WHERE user_id=?', reused.user_id); audit(reused.user_id, 'user', reused.user_id, 'refresh_reuse_detected', {}); }
+        if (reused) {
+          // Concurrent-refresh race: the winner rotated moments ago and the
+          // shared cookie jar / Keystore already holds the new credential.
+          if (Date.now() - Date.parse(reused.last_seen_at || reused.created_at) <= REFRESH_REUSE_GRACE_MS) {
+            throw httpError(409, 'جاري تحديث الجلسة، حاول مرة أخرى', 'session_rotation_conflict');
+          }
+          // Theft signal: revoke only this device session, never every
+          // session the account holds on other devices.
+          run('DELETE FROM sessions WHERE token_hash=?', reused.token_hash);
+          audit(reused.user_id, 'user', reused.user_id, 'refresh_reuse_detected', { session: reused.token_hash.slice(0, 16) });
+        }
         throw httpError(401, 'انتهت الجلسة، سجّل الدخول مرة أخرى', 'session_revoked');
       }
       if (Date.parse(session.refresh_expires_at || session.created_at) <= Date.now()
-        || Date.parse(session.created_at) + SESSION_ABSOLUTE_MS <= Date.now()) {
+        || Date.parse(session.created_at) + SESSION_ABSOLUTE_MS <= Date.now()
+        || Date.now() - Date.parse(session.last_seen_at || session.created_at) > SESSION_IDLE_MS) {
         run('DELETE FROM sessions WHERE token_hash=?', session.token_hash);
         throw httpError(401, 'انتهت الجلسة، سجّل الدخول مرة أخرى', 'session_expired');
       }
@@ -2867,10 +3258,11 @@ function createApp(options = {}) {
         run('DELETE FROM sessions WHERE token_hash=?', session.token_hash);
         throw httpError(403, 'الحساب موقوف أو مغلق', 'account_banned');
       }
+      account = pruneExpiredRoleGrants(account);
       const authed = withEffectiveRole(account, session.active_role);
-      const issued = tx(() => issueSession(authed, req, session));
+      const issued = tx(() => rotateSession(authed, req, session));
       res.setHeader('Set-Cookie', [sessionCookie(req, issued.token), refreshCookie(req, issued.refreshToken)]);
-      return sendJson(res, 200, { user: publicUser(authed), token: issued.token, refreshToken: issued.refreshToken, points: authed.role === 'captain' ? pointState(authed.id) : null });
+      return sendJson(res, 200, authPayload(req, publicUser(authed), issued.token, issued.refreshToken, authed.role === 'captain' ? pointState(authed.id) : null));
     }
     if (pathname === '/api/me/sessions' && method === 'GET') {
       requireRole(user, SWITCHABLE_ROLES);
@@ -2911,7 +3303,7 @@ function createApp(options = {}) {
             new Date(Date.now() + 24 * 3600 * 1000).toISOString(), stamp, 1, stamp, stamp);
           run('INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', id('msg'), threadId, target.id, baseRole(target), text, 0, stamp);
           audit(target.id, 'support_thread', threadId, 'ban_appeal_created', { banUntil: target.ban_until || null });
-          for (const mgr of all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support') OR (multi_role_enabled=1 AND granted_roles LIKE '%\"support\"%')) LIMIT 50")) notify(mgr.id, 'محادثة دعم جديدة', SUPPORT_NOTIFY_BODY);
+          for (const mgr of all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support') OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"support\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.support') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.support') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1))) LIMIT 50")) notify(mgr.id, 'محادثة دعم جديدة', SUPPORT_NOTIFY_BODY);
         });
       }
       return sendJson(res, 200, { ok: true, message: 'لو الحساب موقوف، الاعتراض وصل لفريق الدعم للمراجعة.' });
@@ -2919,13 +3311,30 @@ function createApp(options = {}) {
     if (pathname === '/api/support/threads' && method === 'GET') {
       requireRole(user, SWITCHABLE_ROLES);
       const staff = PRIVILEGED_ROLES.includes(user.role) && hasCap(user, 'support.view');
-      const rows = staff && user.role === 'support'
-        ? all(`SELECT * FROM support_threads WHERE assigned_to IS NULL OR assigned_to=? OR user_id=?
-            ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, updated_at DESC LIMIT 200`, user.id, user.id)
-        : staff
-        ? all('SELECT * FROM support_threads ORDER BY CASE status WHEN \'open\' THEN 0 WHEN \'pending\' THEN 1 ELSE 2 END, updated_at DESC LIMIT 200')
-        : all('SELECT * FROM support_threads WHERE user_id=? ORDER BY updated_at DESC LIMIT 100', user.id);
-      return sendJson(res, 200, { threads: rows.map((t) => supportThreadView(t, user)),
+      const { limit, cursor } = pageParams(url, { arity: 3 });
+      // One JOINed query for the whole inbox page: owner/assignee names ride
+      // along instead of two lookups per thread. Keyset order is
+      // (status priority, updated_at, id) so open threads stay first.
+      const prioritySql = `CASE t.status WHEN 'open' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END`;
+      const where = []; const params = [];
+      if (staff && user.role === 'support') { where.push('(t.assigned_to IS NULL OR t.assigned_to=? OR t.user_id=?)'); params.push(user.id, user.id); }
+      else if (!staff) { where.push('t.user_id=?'); params.push(user.id); }
+      if (cursor) {
+        where.push(`((${prioritySql})>? OR ((${prioritySql})=? AND (t.updated_at<? OR (t.updated_at=? AND t.id<?))))`);
+        params.push(cursor[0], cursor[0], cursor[1], cursor[1], cursor[2]);
+      }
+      const rows = all(`SELECT t.*, ${prioritySql} AS _priority,
+          owner.id AS owner_id, owner.name AS owner_name, owner.role AS owner_role,
+          owner.status AS owner_status, owner.verification_status AS owner_verification_status,
+          assignee.id AS assignee_id, assignee.name AS assignee_name, assignee.role AS assignee_role
+        FROM support_threads t
+        LEFT JOIN users owner ON owner.id=t.user_id
+        LEFT JOIN users assignee ON assignee.id=t.assigned_to
+        ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+        ORDER BY _priority ASC, t.updated_at DESC, t.id DESC LIMIT ?`, ...params, limit + 1);
+      const { page, pagination } = pageSlice(rows, limit, (t) => [t._priority, t.updated_at, t.id]);
+      return sendJson(res, 200, { threads: page.map((t) => supportThreadView(t, user)), pagination,
+        nextCursor: pagination.nextCursor, hasMore: pagination.hasMore,
         cannedReplies: staff ? ['أهلًا بيك، بنراجع طلبك دلوقتي.', 'محتاجين توضيح أكتر عشان نقدر نساعدك.', 'تم حل المشكلة، لو احتجت حاجة تانية احنا موجودين.'] : [] });
     }
     if (pathname === '/api/support/threads' && method === 'POST') {
@@ -2951,7 +3360,7 @@ function createApp(options = {}) {
         if (proactive) notify(ownerId, 'رسالة من خدمة العملاء', SUPPORT_NOTIFY_BODY);
         run('INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', id('msg'), threadId, user.id, user.role, text, 0, stamp);
         audit(user.id, 'support_thread', threadId, 'created', { orderId });
-        if (!proactive) for (const staff of all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support','developer') OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"support\"%' OR granted_roles LIKE '%\"admin\"%' OR granted_roles LIKE '%\"developer\"%'))) LIMIT 50")) {
+        if (!proactive) for (const staff of all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support','developer') OR (multi_role_enabled=1 AND ((granted_roles LIKE '%\"support\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.support') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.support') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"admin\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"developer\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1)))) LIMIT 50")) {
           if (staff.id !== user.id) notify(staff.id, 'محادثة دعم جديدة', SUPPORT_NOTIFY_BODY);
         }
       });
@@ -2966,11 +3375,34 @@ function createApp(options = {}) {
       const staff = PRIVILEGED_ROLES.includes(user.role) && hasCap(user, 'support.view');
       if (!supportCanAccess(user, thread, staff)) throw httpError(403, 'المحادثة دي مش متاحة لحسابك', 'support_thread_forbidden');
       if (!action && method === 'GET') {
-        const messages = all('SELECT * FROM support_messages WHERE thread_id=? ORDER BY created_at ASC LIMIT 500', threadId)
-          .filter((m) => staff || !m.is_internal)
-          .map((m) => ({ id: m.id, mine: m.sender_id === user.id, senderRole: m.sender_role, body: m.body, internal: Boolean(m.is_internal), createdAt: m.created_at }));
+        // Light polling: ?after=<cursor> returns only messages newer than
+        // the client's last one. Without it, the latest page (default 100)
+        // is returned oldest-first; ?before=<cursor> pages further back.
+        const msgLimit = pageParams(url, { limitParam: 'messagesLimit', defaultLimit: 100 }).limit;
+        const after = decodeCursor(url.searchParams.get('after'), 2);
+        const before = decodeCursor(url.searchParams.get('before'), 2);
+        const visibleSql = staff ? '' : ' AND is_internal=0';
+        let rows; let hasOlder = false;
+        if (after) {
+          rows = all(`SELECT * FROM support_messages WHERE thread_id=?${visibleSql}
+            AND (created_at>? OR (created_at=? AND id>?)) ORDER BY created_at ASC, id ASC LIMIT ?`,
+            threadId, after[0], after[0], after[1], msgLimit + 1);
+          hasOlder = false;
+          if (rows.length > msgLimit) rows = rows.slice(0, msgLimit);
+        } else {
+          const beforeSql = before ? ' AND (created_at<? OR (created_at=? AND id<?))' : '';
+          const beforeParams = before ? [before[0], before[0], before[1]] : [];
+          rows = all(`SELECT * FROM support_messages WHERE thread_id=?${visibleSql}${beforeSql}
+            ORDER BY created_at DESC, id DESC LIMIT ?`, threadId, ...beforeParams, msgLimit + 1);
+          hasOlder = rows.length > msgLimit;
+          rows = rows.slice(0, msgLimit).reverse();
+        }
+        const messages = rows.map((m) => ({ id: m.id, mine: m.sender_id === user.id, senderRole: m.sender_role, body: m.body, internal: Boolean(m.is_internal), createdAt: m.created_at }));
         const order = thread.order_id ? one('SELECT * FROM orders WHERE id=?', thread.order_id) : null;
         return sendJson(res, 200, { thread: supportThreadView(thread, user), messages,
+          messagesPagination: { limit: msgLimit, hasOlder,
+            olderCursor: hasOlder && rows.length ? encodeCursor([rows[0].created_at, rows[0].id]) : null,
+            latestCursor: rows.length ? encodeCursor([rows[rows.length - 1].created_at, rows[rows.length - 1].id]) : (url.searchParams.get('after') || null) },
           order: order ? (staff && thread.user_id !== user.id ? supportOrderView(order) : orderView(order, user)) : null,
           cannedReplies: staff ? ['أهلًا بيك، بنراجع طلبك دلوقتي.', 'محتاجين توضيح أكتر عشان نقدر نساعدك.', 'تم حل المشكلة، لو احتجت حاجة تانية احنا موجودين.'] : [] });
       }
@@ -2987,17 +3419,32 @@ function createApp(options = {}) {
         if (asStaff && !internal) requireCap(user, 'support.reply');
         const stamp = nowIso();
         tx(() => {
+          // Re-check assignment/status inside the transaction: a concurrent
+          // transfer/close after the pre-check must not let this message,
+          // its audit row, or any notification land.
+          const fresh = one('SELECT * FROM support_threads WHERE id=?', threadId);
+          if (!fresh || !supportCanAccess(user, fresh, staff))
+            throw httpError(403, 'المحادثة دي مش متاحة لحسابك', 'support_thread_forbidden');
+          if (!internal && fresh.status === 'closed')
+            throw httpError(409, 'المحادثة مغلقة، افتح محادثة جديدة أو اطلب إعادة فتحها', 'support_thread_closed');
+          const barrier = asStaff && user.role === 'support' ? ' AND (assigned_to IS NULL OR assigned_to=?)' : '';
+          const barrierParams = barrier ? [user.id] : [];
+          let updated;
+          if (asStaff && !internal) {
+            updated = run(`UPDATE support_threads SET status='pending',
+              first_response_at=COALESCE(first_response_at,?), assigned_to=COALESCE(assigned_to,?),
+              user_unread=user_unread+1, last_message_at=?, updated_at=? WHERE id=?${barrier} AND status<>'closed'`, stamp, user.id, stamp, stamp, threadId, ...barrierParams);
+          } else if (!asStaff) {
+            updated = run(`UPDATE support_threads SET status='open', staff_unread=staff_unread+1, last_message_at=?, updated_at=? WHERE id=? AND user_id=? AND status<>'closed'`, stamp, stamp, threadId, user.id);
+          } else {
+            updated = run(`UPDATE support_threads SET updated_at=? WHERE id=?${barrier}`, stamp, threadId, ...barrierParams);
+          }
+          if (!updated.changes) throw httpError(409, 'المحادثة اتغيرت، حدّث الصفحة وحاول تاني', 'support_thread_changed');
           run('INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', id('msg'), threadId, user.id, user.role, text, internal ? 1 : 0, stamp);
           if (asStaff && !internal) {
-            run(`UPDATE support_threads SET status='pending',
-              first_response_at=COALESCE(first_response_at,?), assigned_to=COALESCE(assigned_to,?),
-              user_unread=user_unread+1, last_message_at=?, updated_at=? WHERE id=?`, stamp, user.id, stamp, stamp, threadId);
-            if (thread.user_id !== user.id) notify(thread.user_id, 'رد من خدمة العملاء', SUPPORT_NOTIFY_BODY);
+            if (fresh.user_id !== user.id) notify(fresh.user_id, 'رد من خدمة العملاء', SUPPORT_NOTIFY_BODY);
           } else if (!asStaff) {
-            run(`UPDATE support_threads SET status='open', staff_unread=staff_unread+1, last_message_at=?, updated_at=? WHERE id=?`, stamp, stamp, threadId);
-            if (thread.assigned_to && thread.assigned_to !== user.id) notify(thread.assigned_to, 'رسالة دعم جديدة', SUPPORT_NOTIFY_BODY);
-          } else {
-            run('UPDATE support_threads SET updated_at=? WHERE id=?', stamp, threadId);
+            if (fresh.assigned_to && fresh.assigned_to !== user.id) notify(fresh.assigned_to, 'رسالة دعم جديدة', SUPPORT_NOTIFY_BODY);
           }
           audit(user.id, 'support_thread', threadId, internal ? 'internal_note' : 'message', {});
         });
@@ -3020,14 +3467,34 @@ function createApp(options = {}) {
           requireCap(user, 'support.assign');
           const assignee = one('SELECT * FROM users WHERE id=? AND status=\'active\'', String(body.assigneeId || ''));
           if (!assignee || !(PRIVILEGED_ROLES.includes(baseRole(assignee)) || grantedRoles(assignee).some((r) => PRIVILEGED_ROLES.includes(r)))) throw httpError(422, 'اختر عضو فريق صحيح');
-          run('UPDATE support_threads SET assigned_to=?, assigned_at=?, updated_at=? WHERE id=?', assignee.id, nowIso(), nowIso(), threadId);
-          notify(assignee.id, 'اتحولت ليك محادثة دعم', SUPPORT_NOTIFY_BODY);
+          tx(() => {
+            const fresh = one('SELECT * FROM support_threads WHERE id=?', threadId);
+            if (!fresh || !supportCanAccess(user, fresh, staff))
+              throw httpError(403, 'المحادثة دي مش متاحة لحسابك', 'support_thread_forbidden');
+            const barrier = user.role === 'support' ? ' AND (assigned_to IS NULL OR assigned_to=?)' : '';
+            const updated = run(`UPDATE support_threads SET assigned_to=?, assigned_at=?, updated_at=? WHERE id=?${barrier}`,
+              assignee.id, nowIso(), nowIso(), threadId, ...(barrier ? [user.id] : []));
+            if (!updated.changes) throw httpError(409, 'المحادثة اتسندت لزميل تاني', 'support_thread_assigned');
+            notify(assignee.id, 'اتحولت ليك محادثة دعم', SUPPORT_NOTIFY_BODY);
+            audit(user.id, 'support_thread', threadId, action, { status: null, assigneeId: assignee.id });
+          });
+          return sendJson(res, 200, { ok: true, thread: supportThreadView(one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
         } else {
           requireCap(user, 'support.manage');
           const status = String(body.status || '');
           if (!['open','pending','closed'].includes(status)) throw httpError(422, 'حالة المحادثة غير صحيحة');
-          run('UPDATE support_threads SET status=?, closed_at=?, updated_at=? WHERE id=?', status, status === 'closed' ? nowIso() : null, nowIso(), threadId);
-          if (thread.user_id !== user.id) notify(thread.user_id, status === 'closed' ? 'اتقفلت محادثة الدعم' : 'اتفتحت محادثة الدعم تاني', SUPPORT_NOTIFY_BODY);
+          tx(() => {
+            const fresh = one('SELECT * FROM support_threads WHERE id=?', threadId);
+            if (!fresh || !supportCanAccess(user, fresh, staff))
+              throw httpError(403, 'المحادثة دي مش متاحة لحسابك', 'support_thread_forbidden');
+            const barrier = user.role === 'support' ? ' AND (assigned_to IS NULL OR assigned_to=?)' : '';
+            const updated = run(`UPDATE support_threads SET status=?, closed_at=?, updated_at=? WHERE id=?${barrier}`,
+              status, status === 'closed' ? nowIso() : null, nowIso(), threadId, ...(barrier ? [user.id] : []));
+            if (!updated.changes) throw httpError(409, 'المحادثة اتسندت لزميل تاني', 'support_thread_assigned');
+            if (fresh.user_id !== user.id) notify(fresh.user_id, status === 'closed' ? 'اتقفلت محادثة الدعم' : 'اتفتحت محادثة الدعم تاني', SUPPORT_NOTIFY_BODY);
+            audit(user.id, 'support_thread', threadId, action, { status, assigneeId: null });
+          });
+          return sendJson(res, 200, { ok: true, thread: supportThreadView(one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
         }
         audit(user.id, 'support_thread', threadId, action, { status: body.status || null, assigneeId: body.assigneeId || null });
         return sendJson(res, 200, { ok: true, thread: supportThreadView(one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
@@ -3040,17 +3507,24 @@ function createApp(options = {}) {
       if (method === 'GET' && pathname === '/api/admin/power/overview') {
         requireCap(user, 'dashboard.view');
         const canUsers = hasCap(user, 'users.view') || hasCap(user, 'users.view_limited');
+        const powerUsersParams = pageParams(url, { limitParam: 'usersLimit', cursorParam: 'usersCursor' });
+        const powerUsersPage = pageSlice(canUsers ? all(`SELECT * FROM users
+          ${powerUsersParams.cursor ? 'WHERE (created_at<? OR (created_at=? AND id<?))' : ''}
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+          ...(powerUsersParams.cursor ? [powerUsersParams.cursor[0], powerUsersParams.cursor[0], powerUsersParams.cursor[1]] : []),
+          powerUsersParams.limit + 1) : [], powerUsersParams.limit, (u) => [u.created_at, u.id]);
         return sendJson(res, 200, {
           capabilities: CAPABILITY_CATALOG.map(([key, label, group]) => ({ key, label, group })),
           myCapabilities: capabilitiesFor(user),
           grants: hasCap(user, 'capabilities.manage') || user.role === 'admin'
             ? all('SELECT * FROM capability_grants ORDER BY updated_at DESC LIMIT 500') : [],
-          users: canUsers ? all('SELECT * FROM users ORDER BY created_at DESC LIMIT 300').map((u) => hasCap(user, 'users.view') ? publicUser(u) : supportUserView(u)) : [],
+          users: canUsers ? powerUsersPage.page.map((u) => hasCap(user, 'users.view') ? publicUser(u) : supportUserView(u)) : [],
+          pagination: { users: canUsers ? powerUsersPage.pagination : null },
           accounting: hasCap(user, 'accounting.view') ? accountingSummary(url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('userId')) : null,
           ledger: hasCap(user, 'accounting.view') ? all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 200') : [],
           feeExemptions: hasCap(user, 'fees.view') || hasCap(user, 'fees.exempt') ? all('SELECT * FROM fee_exemptions ORDER BY created_at DESC LIMIT 200') : [],
           support: { open: one("SELECT COUNT(*) c FROM support_threads WHERE status='open'").c, pending: one("SELECT COUNT(*) c FROM support_threads WHERE status='pending'").c, unassigned: one("SELECT COUNT(*) c FROM support_threads WHERE assigned_to IS NULL AND status<>'closed'").c },
-          settings: hasCap(user, 'settings.view') ? all('SELECT * FROM system_settings ORDER BY key') : [],
+          settings: hasCap(user, 'settings.view') ? all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key") : [],
           audit: hasCap(user, 'audit.view') ? all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100') : [],
         });
       }
@@ -3061,19 +3535,32 @@ function createApp(options = {}) {
         const reason = cleanReason(body);
         if (!['role','user'].includes(subjectType) || !CAPABILITY_KEYS.includes(capability) || !['grant','revoke'].includes(action)) throw httpError(422, 'بيانات الصلاحية غير صحيحة');
         if (subjectType === 'role' && !PRIVILEGED_ROLES.includes(subjectId)) throw httpError(422, 'الدور غير صحيح');
-        if (subjectType === 'user' && !one('SELECT id FROM users WHERE id=?', subjectId)) throw httpError(404, 'المستخدم غير موجود');
-        if (capability === 'coupons.manage' && subjectType === 'role' && subjectId === 'support') throw httpError(403, 'إنشاء الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
+        const subjectUser = subjectType === 'user' ? one('SELECT * FROM users WHERE id=?', subjectId) : null;
+        if (subjectType === 'user' && !subjectUser) throw httpError(404, 'المستخدم غير موجود');
+        if (action === 'grant' && capability.startsWith('coupons.') && ((subjectType === 'role' && subjectId === 'support')
+          || (subjectUser && [baseRole(subjectUser), ...grantedRoles(subjectUser)].includes('support')
+            && ![baseRole(subjectUser), ...grantedRoles(subjectUser)].some((role) => ['admin','developer'].includes(role))))) {
+          throw httpError(403, 'الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
+        }
         if (user.role !== 'developer' && !hasCap(user, capability)) throw httpError(403, 'لا يمكنك منح صلاحية لا تملكها');
-        if (subjectType === 'user' && subjectId === user.id && user.role !== 'developer') throw httpError(403, 'لا يمكنك منح نفسك صلاحيات');
-        const expiresAt = body.expiresAt || null;
-        if (expiresAt && !(Date.parse(expiresAt) > Date.now())) throw httpError(422, 'تاريخ انتهاء الصلاحية غير صحيح');
+        if (action === 'grant' && user.role !== 'developer') {
+          const ownRoles = new Set([user.role, baseRole(user), ...grantedRoles(user)]);
+          if (capability === 'capabilities.manage' || (subjectType === 'user' && subjectId === user.id)
+            || (subjectType === 'role' && ownRoles.has(subjectId))) {
+            throw httpError(403, 'لا يمكنك منح نفسك أو دورك صلاحيات، ومنح إدارة الصلاحيات للمطور فقط', 'capability_self_grant_forbidden');
+          }
+        }
+        const expiresAt = action === 'grant' ? (body.expiresAt || null) : null;
+        if (action === 'grant' && !expiresAt) throw httpError(422, 'تاريخ انتهاء المنح الاستثنائي إلزامي', 'capability_expiry_required');
+        if (expiresAt && !(Date.parse(expiresAt) > Date.now())) throw httpError(422, 'تاريخ انتهاء الصلاحية غير صحيح', 'capability_expiry_invalid');
+        if (expiresAt && Date.parse(expiresAt) > Date.now() + CAPABILITY_GRANT_MAX_MS) throw httpError(422, 'المنح الاستثنائي بحد أقصى 90 يومًا', 'capability_expiry_too_long');
         tx(() => {
           if (action === 'grant') run(`INSERT INTO capability_grants(id,subject_type,subject_id,capability,granted_by,reason,expires_at,revoked_at,created_at,updated_at)
             VALUES(?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT(subject_type,subject_id,capability)
-            DO UPDATE SET granted_by=excluded.granted_by, reason=excluded.reason, expires_at=excluded.expires_at, revoked_at=NULL, updated_at=excluded.updated_at`,
+            DO UPDATE SET granted_by=excluded.granted_by, reason=excluded.reason, expires_at=excluded.expires_at, revoked_at=NULL, created_at=excluded.created_at, updated_at=excluded.updated_at`,
             id('cap'), subjectType, subjectId, capability, user.id, reason, expiresAt, nowIso(), nowIso());
           else run('UPDATE capability_grants SET revoked_at=?, reason=?, updated_at=? WHERE subject_type=? AND subject_id=? AND capability=?', nowIso(), reason, nowIso(), subjectType, subjectId, capability);
-          audit(user.id, 'capability', `${subjectType}:${subjectId}`, action, { capability, reason, expiresAt });
+          audit(user.id, 'capability', `${subjectType}:${subjectId}`, action, { capability, reason, expiresAt, grantedByRole: user.role, subjectType, subjectId });
           if (subjectType === 'user') notify(subjectId, 'تحديث صلاحيات حسابك', action === 'grant' ? 'اتضافت ليك صلاحية جديدة.' : 'اتسحبت منك صلاحية.');
         });
         return sendJson(res, 200, { ok: true, grants: all('SELECT * FROM capability_grants ORDER BY updated_at DESC LIMIT 500') });
@@ -3094,12 +3581,31 @@ function createApp(options = {}) {
             if (!roles.length) throw httpError(422, 'اختر وضع الحساب');
             if (roles.includes('developer') && user.role !== 'developer') throw httpError(403, 'منح وضع المطور للمطور فقط');
             if (roles.includes('admin') && !['admin','developer'].includes(user.role)) throw httpError(403, 'منح وضع المدير للمدير والمطور فقط');
+            // Mode scope: nobody escalates their own account through the
+            // power action, and only a developer may reshape an account that
+            // already holds admin/developer modes (no demoting the owner
+            // from a lesser privileged session).
+            const targetRoles = grantedRoles(target);
+            if (target.id === user.id && roles.some((r) => PRIVILEGED_ROLES.includes(r) && !targetRoles.includes(r) && baseRole(target) !== r)) {
+              throw httpError(403, 'لا يمكنك منح نفسك وضعًا إداريًا', 'mode_self_escalation_forbidden');
+            }
+            if (target.id !== user.id && user.role !== 'developer'
+              && (targetRoles.includes('developer') || targetRoles.includes('admin') || ['developer','admin'].includes(baseRole(target)))) {
+              throw httpError(403, 'تعديل وضع حساب إداري للمطور فقط', 'mode_admin_target_forbidden');
+            }
             const activeRole = roles.includes(body.activeRole) ? body.activeRole : roles[0];
-            const base = ['customer','captain','admin'].includes(roles[0]) ? roles[0] : baseRole(target);
-            run('UPDATE users SET role=?, multi_role_enabled=?, granted_roles=?, active_role=?, verification_status=CASE WHEN ? THEN (CASE WHEN verification_status=\'not_required\' THEN \'pending\' ELSE verification_status END) ELSE verification_status END WHERE id=?',
-              base, roles.length > 1 || PRIVILEGED_ROLES.includes(activeRole) ? 1 : 0, JSON.stringify(roles), activeRole, roles.includes('captain') ? 1 : 0, target.id);
+            const expiryPlan = roleGrantExpiryPlan(body, target, roles, baseRole(target));
+            const temporaryRoles = expiryPlan ? Object.keys(JSON.parse(expiryPlan)) : [];
+            // A temporary role must never be promoted to the permanent base
+            // role; expiry then falls back to the account's real base.
+            const base = ['customer','captain','admin'].includes(roles[0]) && !temporaryRoles.includes(roles[0]) ? roles[0] : baseRole(target);
+            run('UPDATE users SET role=?, multi_role_enabled=?, granted_roles=?, granted_role_expiries=?, active_role=?, verification_status=CASE WHEN ? THEN (CASE WHEN verification_status=\'not_required\' THEN \'pending\' ELSE verification_status END) ELSE verification_status END WHERE id=?',
+              base, roles.length > 1 || PRIVILEGED_ROLES.includes(activeRole) || temporaryRoles.length ? 1 : 0, JSON.stringify(roles), expiryPlan, activeRole, roles.includes('captain') ? 1 : 0, target.id);
             if (roles.includes('captain')) run('INSERT OR IGNORE INTO point_wallets VALUES(?,0)', target.id);
-            run('UPDATE sessions SET active_role=? WHERE user_id=?', activeRole, target.id);
+            // Privilege reshape revokes the target's device sessions: live
+            // tokens must never silently gain or keep a changed mode; the
+            // next sign-in issues the new scope explicitly.
+            run('DELETE FROM sessions WHERE user_id=?', target.id);
           } else if (action === 'ban') {
             const permanent = Boolean(body.permanent);
             const hours = Number(body.durationHours || 0);
@@ -3117,13 +3623,14 @@ function createApp(options = {}) {
           } else if (action === 'force_profile') {
             run('UPDATE users SET force_profile_completion=? WHERE id=?', body.enabled === false ? 0 : 1, target.id);
           }
-          audit(user.id, 'user', target.id, `power_${action}`, { reason, roles: body.roles || null, activeRole: body.activeRole || null, durationHours: body.durationHours || null, permanent: Boolean(body.permanent) });
+          audit(user.id, 'user', target.id, `power_${action}`, { reason, roles: body.roles || null, activeRole: body.activeRole || null, roleExpiresAt: action === 'mode' ? roleGrantExpiries(one('SELECT granted_role_expiries FROM users WHERE id=?', target.id)) : null, durationHours: body.durationHours || null, permanent: Boolean(body.permanent) });
           if (target.id !== user.id) notify(target.id, 'تحديث على حسابك', { mode: 'اتغير وضع حسابك.', ban: 'اتوقف حسابك مؤقتًا. تواصل مع خدمة العملاء للمراجعة.', close: 'اتقفل حسابك. تواصل مع خدمة العملاء للمراجعة.', reactivate: 'رجع حسابك نشطًا.', revoke_sessions: 'اتقفلت جلسات حسابك على الأجهزة.', force_profile: 'محتاج تكمل بيانات حسابك.' }[action]);
         });
         return sendJson(res, 200, { ok: true, user: publicUser(one('SELECT * FROM users WHERE id=?', target.id)) });
       }
       if (method === 'POST' && pathname === '/api/admin/power/fee-exemptions') {
         requireCap(user, 'fees.exempt');
+        if (user.role === 'support') throw httpError(403, 'إعفاءات الرسوم للمدير والمطور فقط؛ خدمة العملاء تخفض رسوم طلب محدد حتى 50% بملاحظة للمدير', 'support_fee_discount_limit');
         const target = one('SELECT * FROM users WHERE id=?', String(body.userId || ''));
         if (!target) throw httpError(404, 'المستخدم غير موجود');
         const kind = String(body.kind || 'orders'); const reason = cleanReason(body);
@@ -3167,29 +3674,42 @@ function createApp(options = {}) {
         const mode = String(body.mode || 'waive'); const reason = cleanReason(body);
         if (!['waive','reduce','refund','percent','fixed'].includes(mode)) throw httpError(422, 'نوع تعديل الرسوم غير صحيح');
         const currentFee = Number(order.platform_fee ?? domain.feeForFare(order.final_fare || order.proposed_fare, feeTiers()) ?? 0);
+        const plan = feeCapPlan(order, currentFee);
+        const percent = Math.min(100, Math.max(0, Number(body.percent || body.amount || 0)));
         let reduction = currentFee;
-        if (mode === 'percent') reduction = domain.money(currentFee * Math.min(100, Math.max(0, Number(body.percent || body.amount || 0))) / 100);
-        if (['reduce','fixed'].includes(mode)) reduction = Math.min(currentFee, Math.max(0, Number(body.amount || 0)));
+        if (mode === 'percent') reduction = domain.money((user.role === 'support' ? plan.originalFee : currentFee) * percent / 100);
+        if (['reduce','fixed'].includes(mode)) reduction = domain.money(Math.min(currentFee, Math.max(0, Number(body.amount || 0))));
         if (!(reduction > 0)) throw httpError(422, 'قيمة تعديل الرسوم غير صحيحة');
         const managerNote = String(body.managerNote || '').trim().slice(0, 500);
         if (user.role === 'support') {
-          if (reduction > currentFee * 0.5 + 0.001) throw httpError(403, 'خصم خدمة العملاء بحد أقصى 50% من رسوم المنصة، والأكتر يحتاج مدير أو مطور', 'support_fee_discount_limit');
+          if (mode === 'percent' && percent > 50) throw httpError(403, 'خصم خدمة العملاء بحد أقصى 50% من رسوم المنصة الأصلية، والأكتر يحتاج مدير أو مطور', 'support_fee_discount_limit');
           if (managerNote.length < 3) throw httpError(422, 'ملاحظة للمدير إلزامية مع خصم خدمة العملاء', 'manager_note_required');
         }
         const key = String(req.headers['idempotency-key'] || body.idempotencyKey || '').trim();
         if (!key) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
         const reference = `fee_adjustment:${key}`;
         if (one('SELECT id FROM ledger WHERE reference=?', reference)) return sendJson(res, 200, { ok: true, duplicatePrevented: true, order: orderView(getOrder(order.id), user) });
+        assertFeeReductionWithinCap(user, plan, currentFee, reduction);
+        let duplicatePrevented = false;
         tx(() => {
-          run('UPDATE orders SET platform_fee=MAX(0,COALESCE(platform_fee,?)-?), updated_at=? WHERE id=?', currentFee, reduction, nowIso(), order.id);
+          const floor = user.role === 'support' ? plan.supportFloor : 0;
+          const changed = run(`UPDATE orders SET platform_fee=COALESCE(platform_fee,?)-?, updated_at=? WHERE id=?
+            AND COALESCE(platform_fee,?)>=? AND COALESCE(platform_fee,?)-?>=?-0.001
+            AND NOT EXISTS (SELECT 1 FROM ledger WHERE reference=?)`,
+            currentFee, reduction, nowIso(), order.id, currentFee, reduction, currentFee, reduction, floor, reference);
+          if (!changed.changes) {
+            if (one('SELECT id FROM ledger WHERE reference=?', reference)) { duplicatePrevented = true; return; }
+            if (user.role === 'support') throw httpError(403, 'خصم خدمة العملاء تراكميًا بحد أقصى 50% من رسوم المنصة الأصلية، والأكتر يحتاج مدير أو مطور', 'support_fee_discount_limit');
+            throw httpError(409, 'رسوم الطلب اتغيرت، راجعها وحاول تاني', 'fee_adjustment_conflict');
+          }
           run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), order.captain_id, order.id,
             mode === 'refund' ? 'fee_refund' : mode === 'waive' ? 'fee_waiver' : 'fee_reduction', reduction, reference,
-            JSON.stringify({ mode, currentFee, reduction, reason, managerNote: managerNote || null, by: user.id, byRole: user.role }), nowIso());
-          audit(user.id, 'order', order.id, 'fee_adjustment', { mode, reduction, reason, managerNote: managerNote || null });
-          if (user.role === 'support') for (const mgr of all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"admin\"%' OR granted_roles LIKE '%\"developer\"%'))) LIMIT 50")) if (mgr.id !== user.id) notify(mgr.id, 'خصم رسوم من خدمة العملاء', `خصم ${reduction} جنيه على طلب. ملاحظة: ${managerNote}`, order.id);
+            JSON.stringify({ mode, currentFee, originalFee: plan.originalFee, priorRelief: plan.priorRelief, cumulativeRelief: domain.money(plan.priorRelief + reduction), reduction, reason, managerNote: managerNote || null, by: user.id, byRole: user.role }), nowIso());
+          audit(user.id, 'order', order.id, 'fee_adjustment', { mode, reduction, originalFee: plan.originalFee, priorRelief: plan.priorRelief, cumulativeRelief: domain.money(plan.priorRelief + reduction), reason, managerNote: managerNote || null });
+          if (user.role === 'support') for (const mgr of all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND ((granted_roles LIKE '%\"admin\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"developer\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1)))) LIMIT 50")) if (mgr.id !== user.id) notify(mgr.id, 'خصم رسوم من خدمة العملاء', `خصم ${reduction} جنيه على طلب. ملاحظة: ${managerNote}`, order.id);
           if (order.captain_id) notify(order.captain_id, 'تعديل رسوم طلب', `اتعدلت رسوم طلب بمقدار ${reduction} جنيه.`);
         });
-        return sendJson(res, 200, { ok: true, reduction, order: orderView(getOrder(order.id), user) });
+        return sendJson(res, 200, { ok: true, duplicatePrevented, reduction: duplicatePrevented ? 0 : reduction, order: orderView(getOrder(order.id), user) });
       }
       const powerOrder = pathname.match(/^\/api\/admin\/power\/orders\/([^/]+)\/action$/);
       if (method === 'POST' && powerOrder) {
@@ -3198,6 +3718,7 @@ function createApp(options = {}) {
         const action = String(body.action || ''); const reason = cleanReason(body);
         if (!['cancel','reassign','escalate','refund_fee'].includes(action)) throw httpError(422, 'إجراء الطلب غير صحيح');
         if (action === 'escalate') requireCap(user, 'support.escalate');
+        let duplicatePrevented = false;
         tx(() => {
           if (action === 'cancel') {
             if (['completed','cancelled'].includes(order.status)) throw httpError(409, 'لا يمكن إلغاء طلب مكتمل أو ملغي');
@@ -3211,82 +3732,128 @@ function createApp(options = {}) {
             run("UPDATE orders SET captain_id=?, status='captain_selected', updated_at=? WHERE id=?", captain.id, nowIso(), order.id);
             notify(captain.id, 'اتعينت على طلب من خدمة العملاء', reason, order.id);
           } else if (action === 'escalate') {
-            for (const mgr of all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"admin\"%' OR granted_roles LIKE '%\"developer\"%' ))) LIMIT 50")) {
+            for (const mgr of all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND ((granted_roles LIKE '%\"admin\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.admin') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"developer\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.developer') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) ))) LIMIT 50")) {
               if (mgr.id !== user.id) notify(mgr.id, 'تصعيد طلب للمدير', reason, order.id);
             }
           } else if (action === 'refund_fee') {
             const fee = Number(order.platform_fee || 0);
-            const pct = user.role === 'support' ? Math.min(50, Math.max(0, Number(body.percent ?? 50))) : Math.min(100, Math.max(0, Number(body.percent ?? 100)));
-            if (user.role === 'support' && Number(body.percent ?? 50) > 50) throw httpError(403, 'خصم خدمة العملاء بحد أقصى 50%', 'support_fee_discount_limit');
-            const managerNote = String(body.managerNote || '').trim();
+            const plan = feeCapPlan(order, fee);
+            const rawPercent = Number(body.percent ?? (user.role === 'support' ? 50 : 100));
+            if (user.role === 'support' && rawPercent > 50) throw httpError(403, 'خصم خدمة العملاء بحد أقصى 50% من رسوم المنصة الأصلية', 'support_fee_discount_limit');
+            const pct = Math.min(user.role === 'support' ? 50 : 100, Math.max(0, rawPercent));
+            const managerNote = String(body.managerNote || '').trim().slice(0, 500);
             if (user.role === 'support' && managerNote.length < 3) throw httpError(422, 'ملاحظة للمدير إلزامية', 'manager_note_required');
-            const reduction = domain.money(fee * pct / 100);
+            const reduction = domain.money((user.role === 'support' ? plan.originalFee : fee) * pct / 100);
             if (!(reduction > 0)) throw httpError(422, 'لا توجد رسوم لاستردادها');
             const key = String(body.idempotencyKey || '').trim();
             if (!key) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
-            if (!one('SELECT id FROM ledger WHERE reference=?', `fee_adjustment:${key}`)) {
-              run('UPDATE orders SET platform_fee=MAX(0,platform_fee-?), updated_at=? WHERE id=?', reduction, nowIso(), order.id);
-              run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), order.captain_id, order.id, 'fee_refund', reduction, `fee_adjustment:${key}`, JSON.stringify({ reason, managerNote, by: user.id, byRole: user.role }), nowIso());
+            const reference = `fee_adjustment:${key}`;
+            if (!one('SELECT id FROM ledger WHERE reference=?', reference)) assertFeeReductionWithinCap(user, plan, fee, reduction);
+            if (one('SELECT id FROM ledger WHERE reference=?', reference)) {
+              duplicatePrevented = true;
+            } else {
+              const floor = user.role === 'support' ? plan.supportFloor : 0;
+              const changed = run(`UPDATE orders SET platform_fee=platform_fee-?, updated_at=? WHERE id=?
+                AND platform_fee>=? AND platform_fee-?>=?-0.001
+                AND NOT EXISTS (SELECT 1 FROM ledger WHERE reference=?)`,
+                reduction, nowIso(), order.id, reduction, reduction, floor, reference);
+              if (!changed.changes) {
+                if (one('SELECT id FROM ledger WHERE reference=?', reference)) duplicatePrevented = true;
+                else if (user.role === 'support') throw httpError(403, 'خصم خدمة العملاء تراكميًا بحد أقصى 50% من رسوم المنصة الأصلية', 'support_fee_discount_limit');
+                else throw httpError(409, 'رسوم الطلب اتغيرت، راجعها وحاول تاني', 'fee_adjustment_conflict');
+              } else {
+                run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), order.captain_id, order.id, 'fee_refund', reduction, reference,
+                  JSON.stringify({ reason, managerNote, originalFee: plan.originalFee, priorRelief: plan.priorRelief, cumulativeRelief: domain.money(plan.priorRelief + reduction), by: user.id, byRole: user.role }), nowIso());
               if (user.role === 'support') for (const mgr of all("SELECT id FROM users WHERE status='active' AND role='admin' LIMIT 50")) notify(mgr.id, 'استرداد رسوم من خدمة العملاء', managerNote, order.id);
+              }
             }
           }
-          audit(user.id, 'order', order.id, `power_${action}`, { reason, captainId: body.captainId || null });
-          if (order.customer_id !== user.id) notify(order.customer_id, 'تحديث على طلبك من خدمة العملاء', reason, order.id);
-          if (order.captain_id && order.captain_id !== user.id) notify(order.captain_id, 'تحديث على طلبك من خدمة العملاء', reason, order.id);
+          if (!duplicatePrevented) {
+            audit(user.id, 'order', order.id, `power_${action}`, { reason, captainId: body.captainId || null });
+            if (order.customer_id !== user.id) notify(order.customer_id, 'تحديث على طلبك من خدمة العملاء', reason, order.id);
+            if (order.captain_id && order.captain_id !== user.id) notify(order.captain_id, 'تحديث على طلبك من خدمة العملاء', reason, order.id);
+          }
         });
-        return sendJson(res, 200, { ok: true, order: orderView(getOrder(order.id), user) });
+        return sendJson(res, 200, { ok: true, duplicatePrevented, order: orderView(getOrder(order.id), user) });
+      }
+      if (method === 'GET' && pathname === '/api/admin/power/accounting/legacy-report') {
+        requireCap(user, 'accounting.view');
+        return sendJson(res, 200, { report: accountingLegacyReport() });
       }
       if (method === 'GET' && pathname === '/api/admin/power/accounting') {
         requireCap(user, 'accounting.view');
-        const userId = url.searchParams.get('userId'); const type = url.searchParams.get('type');
-        const rows = all(`SELECT * FROM ledger WHERE (? IS NULL OR user_id=?) AND (? IS NULL OR type=?)
-          AND (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?) ORDER BY created_at DESC LIMIT 500`,
-          userId, userId, type, type, url.searchParams.get('from'), url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('to'));
-        const statementBalance = userId ? one(`SELECT COALESCE(SUM(amount),0) balance FROM ledger
+        const { filters, rows, pagination } = accountingLedgerPage(url);
+        const statementBalance = filters.userId ? one(`SELECT COALESCE(SUM(amount),0) balance FROM ledger
           WHERE user_id=? AND ${ledgerBalanceSql}
             AND (? IS NULL OR type=?) AND (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?)`,
-          userId, type, type, url.searchParams.get('from'), url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('to')).balance : 0;
-        return sendJson(res, 200, { summary: accountingSummary(url.searchParams.get('from'), url.searchParams.get('to'), userId), ledger: rows,
-          statement: userId ? { user: publicUser(one('SELECT * FROM users WHERE id=?', userId)), balance: statementBalance } : null });
+          filters.userId, filters.type, filters.type, filters.from, filters.from, filters.to, filters.to).balance : 0;
+        return sendJson(res, 200, { summary: accountingSummary(filters.from, filters.to, filters.userId), ledger: rows,
+          pagination, metadata: { generatedAt: nowIso(), filters, rowCount: rows.length,
+            isComplete: pagination.isComplete, nextCursor: pagination.nextCursor },
+          statement: filters.userId ? { user: publicUser(one('SELECT * FROM users WHERE id=?', filters.userId)), balance: statementBalance } : null });
       }
       if (method === 'GET' && pathname === '/api/admin/power/accounting/export.csv') {
         requireCap(user, 'accounting.export');
         rateLimit(req, 'admin-export', `${user.id}:accounting`);
-        const rows = all('SELECT id,user_id,order_id,type,amount,reference,created_at FROM ledger ORDER BY created_at DESC LIMIT 5000');
-        audit(user.id, 'ledger', 'export', 'accounting_exported', { rows: rows.length });
-        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="ingobia-accounting.csv"', 'Cache-Control': 'no-store' });
+        const { filters, rows, pagination } = accountingLedgerPage(url, { defaultLimit: 1000, maxLimit: 5000 });
+        const generatedAt = nowIso();
+        audit(user.id, 'ledger', 'export', 'accounting_exported', { rows: rows.length, filters,
+          cursor: pagination.cursor, nextCursor: pagination.nextCursor, isComplete: pagination.isComplete });
+        const headers = { 'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="ingobia-accounting.csv"', 'Cache-Control': 'no-store',
+          'X-Accounting-Export-Generated-At': generatedAt, 'X-Accounting-Export-Row-Count': String(rows.length),
+          'X-Accounting-Export-Is-Complete': String(pagination.isComplete),
+          'Access-Control-Expose-Headers': 'X-Accounting-Export-Generated-At,X-Accounting-Export-Row-Count,X-Accounting-Export-Is-Complete,X-Accounting-Export-Next-Cursor' };
+        if (pagination.nextCursor) headers['X-Accounting-Export-Next-Cursor'] = pagination.nextCursor;
+        res.writeHead(200, headers);
         return res.end('\ufeff' + toCsv(rows, ['id','user_id','order_id','type','amount','reference','created_at']));
       }
       if (method === 'POST' && pathname === '/api/admin/power/accounting/adjustments') {
         requireCap(user, 'accounting.adjust');
         const reason = cleanReason(body);
-        const amount = domain.money(body.amount);
-        const type = String(body.type || 'adjustment_credit');
-        if (!['adjustment_credit','adjustment_debit','fee_waiver','fee_reduction','fee_refund','fee_adjustment','reversal'].includes(type)) throw httpError(422, 'نوع التسوية غير صحيح');
-        if (amount === null || amount === 0) throw httpError(422, 'مبلغ التسوية غير صحيح');
         const key = String(req.headers['idempotency-key'] || body.idempotencyKey || '').trim();
-        if (!key) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
+        if (!key || key.length > 200) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
+        const rawAmount = body.amount === '' || body.amount === null || body.amount === undefined ? null : domain.money(body.amount);
+        const plan = validateAccountingSettlement(user, body, reason, rawAmount);
         const reference = `accounting_adjustment:${key}`;
-        const existing = one('SELECT * FROM ledger WHERE reference=?', reference);
-        if (existing) return sendJson(res, 200, { ok: true, duplicatePrevented: true, entry: existing });
-        const entryId = id('led');
+        let entry = null; let duplicatePrevented = false;
         tx(() => {
-          run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', entryId, body.userId || null, body.orderId || null, type,
-            type === 'adjustment_debit' ? -Math.abs(amount) : amount, reference,
-            JSON.stringify({ reason, by: user.id, reversesReference: body.reversesReference || null }), nowIso());
-          audit(user.id, 'ledger', entryId, 'accounting_adjustment', { type, amount, reason, userId: body.userId || null, orderId: body.orderId || null });
-          if (body.userId) notify(body.userId, 'تسوية على حسابك', 'اتسجلت تسوية محاسبية على حسابك، راجع كشف حسابك أو كلم خدمة العملاء.');
+          // Re-validate inside the write transaction so user/order/reversal
+          // state cannot change between the check and the ledger insert.
+          const freshPlan = validateAccountingSettlement(user, body, reason, rawAmount);
+          const existing = one('SELECT * FROM ledger WHERE reference=?', reference);
+          if (existing) {
+            if (!accountingIdempotencyMatches(existing, freshPlan, key, reason))
+              throw httpError(409, 'مفتاح منع التكرار مستخدم لتسوية مختلفة', 'idempotency_conflict');
+            entry = existing; duplicatePrevented = true; return;
+          }
+          if (freshPlan.priorReversal) {
+            if (freshPlan.priorIdempotencyKey === key && accountingIdempotencyMatches(freshPlan.priorReversal, freshPlan, key, reason)) {
+              entry = freshPlan.priorReversal; duplicatePrevented = true; return;
+            }
+            throw httpError(409, 'القيد الأصلي تم عكسه بالفعل', 'reversal_already_exists');
+          }
+          const entryId = id('led');
+          run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', entryId, freshPlan.userId, freshPlan.orderId, freshPlan.type,
+            freshPlan.amount, reference,
+            JSON.stringify({ reason, by: user.id, byRole: user.role, idempotencyKey: key,
+              reversesReference: freshPlan.reversesReference || null,
+              reversesEntryId: freshPlan.original?.id || null }), nowIso());
+          audit(user.id, 'ledger', entryId, 'accounting_adjustment', { type: freshPlan.type, amount: freshPlan.amount,
+            reason, userId: freshPlan.userId, orderId: freshPlan.orderId, reversesReference: freshPlan.reversesReference || null });
+          if (freshPlan.userId) notify(freshPlan.userId, 'تسوية على حسابك', 'اتسجلت تسوية محاسبية على حسابك، راجع كشف حسابك أو كلم خدمة العملاء.', freshPlan.orderId);
+          entry = one('SELECT * FROM ledger WHERE id=?', entryId);
         });
-        return sendJson(res, 201, { ok: true, entry: one('SELECT * FROM ledger WHERE id=?', entryId), summary: accountingSummary() });
+        return sendJson(res, duplicatePrevented ? 200 : 201, { ok: true, duplicatePrevented, entry, summary: accountingSummary() });
       }
       if (method === 'POST' && pathname === '/api/admin/power/settings') {
         requireCap(user, 'settings.manage');
         const key = String(body.key || '').trim().slice(0, 80);
-        if (!/^[a-z0-9_.-]+$/i.test(key)) throw httpError(422, 'اسم الإعداد غير صحيح');
+        if (!/^[a-z0-9_.-]+$/i.test(key) || key.startsWith('reverse:') || key.startsWith('search:') || key.startsWith('nominatim:')) throw httpError(422, 'اسم الإعداد غير صحيح');
         run(`INSERT INTO system_settings VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
           key, JSON.stringify(body.value ?? null), user.id, nowIso());
         audit(user.id, 'system_setting', key, 'updated', { reason: cleanReason(body, false) });
-        return sendJson(res, 200, { ok: true, settings: all('SELECT * FROM system_settings ORDER BY key') });
+        return sendJson(res, 200, { ok: true, settings: all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key") });
       }
       throw httpError(404, 'المسار غير موجود');
     }
@@ -3307,10 +3874,10 @@ function createApp(options = {}) {
         : /\/(suspend|activate|lift-order-suspension|lift-trust-probation)$/.test(pathname) ? 'users.ban'
         : pathname.includes('/phone-verification/') ? 'verification.review'
         : 'dashboard.view';
-      requireCap(user, capNeeded);
-      if (pathname.startsWith('/api/admin/coupons') && method !== 'GET' && !['admin','developer'].includes(user.role)) {
-        throw httpError(403, 'إنشاء وتعديل الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
+      if (pathname.startsWith('/api/admin/coupons') && !['admin','developer'].includes(user.role)) {
+        throw httpError(403, 'الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
       }
+      requireCap(user, capNeeded);
       const multiRoleGrant = pathname.match(/^\/api\/admin\/users\/([^/]+)\/multi-role$/);
       if (method === 'POST' && multiRoleGrant) {
         if (!['admin','developer'].includes(user.role)) throw httpError(403, 'منح الأدوار للإدارة والمطور فقط');
@@ -3321,21 +3888,23 @@ function createApp(options = {}) {
         const roles = [...new Set([baseRole(target), ...requested.filter((role) => SWITCHABLE_ROLES.includes(role))])];
         const removedRoles = grantedRoles(target).filter((role) => !enabled || !roles.includes(role));
         if (enabled && roles.length < 2) throw httpError(422, 'اختر دورًا إضافيًا واحدًا على الأقل');
+        const expiryPlan = enabled ? roleGrantExpiryPlan(body, target, roles, baseRole(target)) : null;
+        const nextActiveRole = roles.includes(target.active_role) ? target.active_role : baseRole(target);
         tx(() => {
           if (enabled) {
-            run('UPDATE users SET multi_role_enabled=1, granted_roles=?, active_role=COALESCE(active_role,?) WHERE id=?',
-              JSON.stringify(roles), baseRole(target), target.id);
+            run('UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=?, active_role=? WHERE id=?',
+              JSON.stringify(roles), expiryPlan, nextActiveRole, target.id);
             if (roles.includes('captain')) {
               run('INSERT OR IGNORE INTO point_wallets VALUES(?,0)', target.id);
               run("UPDATE users SET verification_status='pending' WHERE id=? AND verification_status='not_required'", target.id);
             }
           } else {
-            run('UPDATE users SET multi_role_enabled=0, granted_roles=NULL, active_role=NULL WHERE id=?', target.id);
+            run('UPDATE users SET multi_role_enabled=0, granted_roles=NULL, granted_role_expiries=NULL, active_role=NULL WHERE id=?', target.id);
           }
           // Role revocation kills existing sessions (force fresh sign-in);
           // pure additions keep sessions, demoted by grant check if needed.
           if (removedRoles.length) run('DELETE FROM sessions WHERE user_id=?', target.id);
-          audit(user.id, 'user', target.id, enabled ? 'multi_role_granted' : 'multi_role_revoked', { roles: enabled ? roles : [] });
+          audit(user.id, 'user', target.id, enabled ? 'multi_role_granted' : 'multi_role_revoked', { roles: enabled ? roles : [], roleExpiresAt: expiryPlan ? JSON.parse(expiryPlan) : null });
         });
         return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', target.id)) });
       }
@@ -3345,8 +3914,8 @@ function createApp(options = {}) {
         const datasets = {
           orders: ['SELECT id,customer_id,captain_id,type,status,purchase_estimate,proposed_fare,final_fare,platform_fee,created_at,completed_at FROM orders ORDER BY created_at DESC LIMIT 5000',
             ['id','customer_id','captain_id','type','status','purchase_estimate','proposed_fare','final_fare','platform_fee','created_at','completed_at']],
-          users: ['SELECT id,role,active_role,multi_role_enabled,granted_roles,name,phone,email,status,verification_status,vehicle_type,vehicle_plate,fee_exempt_orders,created_at FROM users ORDER BY created_at DESC LIMIT 5000',
-            ['id','role','active_role','multi_role_enabled','granted_roles','name','phone','email','status','verification_status','vehicle_type','vehicle_plate','fee_exempt_orders','created_at']],
+          users: ['SELECT id,role,active_role,multi_role_enabled,granted_roles,granted_role_expiries,name,phone,email,status,verification_status,vehicle_type,vehicle_plate,fee_exempt_orders,created_at FROM users ORDER BY created_at DESC LIMIT 5000',
+            ['id','role','active_role','multi_role_enabled','granted_roles','granted_role_expiries','name','phone','email','status','verification_status','vehicle_type','vehicle_plate','fee_exempt_orders','created_at']],
           ledger: ['SELECT id,user_id,order_id,type,amount,reference,created_at FROM ledger ORDER BY created_at DESC LIMIT 5000',
             ['id','user_id','order_id','type','amount','reference','created_at']],
           complaints: ['SELECT id,order_id,reporter_id,against_id,category,details,status,resolution_note,resolution_outcome,created_at,updated_at,resolved_at FROM complaints ORDER BY created_at DESC LIMIT 5000',
@@ -3389,23 +3958,36 @@ function createApp(options = {}) {
         throw httpError(405, 'طريقة غير مدعومة');
       }
       if (method === 'GET' && pathname === '/api/admin/dashboard') {
+        const ordersPage = pageParams(url, { limitParam: 'ordersLimit', cursorParam: 'ordersCursor' });
+        const usersPage = pageParams(url, { limitParam: 'usersLimit', cursorParam: 'usersCursor' });
+        const dashboardUserRows = all(`SELECT * FROM users
+          ${usersPage.cursor ? 'WHERE (created_at<? OR (created_at=? AND id<?))' : ''}
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+          ...(usersPage.cursor ? [usersPage.cursor[0], usersPage.cursor[0], usersPage.cursor[1]] : []), usersPage.limit + 1);
+        const dashboardOrderRows = all(`SELECT * FROM orders
+          ${ordersPage.cursor ? 'WHERE (created_at<? OR (created_at=? AND id<?))' : ''}
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+          ...(ordersPage.cursor ? [ordersPage.cursor[0], ordersPage.cursor[0], ordersPage.cursor[1]] : []), ordersPage.limit + 1);
+        const dashboardUsers = pageSlice(dashboardUserRows, usersPage.limit, (u) => [u.created_at, u.id]);
+        const dashboardOrders = pageSlice(dashboardOrderRows, ordersPage.limit, (o) => [o.created_at, o.id]);
         const dashboardPayload = {
           stats: {
             customers: one("SELECT COUNT(*) c FROM users WHERE role='customer'").c,
-            captains: one("SELECT COUNT(*) c FROM users WHERE role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%')").c,
-            pendingCaptains: one("SELECT COUNT(*) c FROM users WHERE verification_status='pending' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))").c,
+            captains: one("SELECT COUNT(*) c FROM users WHERE role='captain' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"captain\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1))").c,
+            pendingCaptains: one("SELECT COUNT(*) c FROM users WHERE verification_status='pending' AND (role='captain' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"captain\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1)))").c,
             orders: one('SELECT COUNT(*) c FROM orders').c,
             completedOrders: one("SELECT COUNT(*) c FROM orders WHERE status='completed'").c,
             openComplaints: one("SELECT COUNT(*) c FROM complaints WHERE status IN ('open','reviewing')").c, overdueComplaints: one("SELECT COUNT(*) c FROM complaints WHERE status IN ('open','reviewing') AND COALESCE(sla_due_at, datetime(created_at,'+72 hours')) < datetime('now')").c,
             platformFees: one("SELECT COALESCE(SUM(-amount),0) s FROM ledger WHERE type='platform_fee'").s,
             pendingPointPurchases: one("SELECT COUNT(*) c FROM point_purchases WHERE status IN ('pending','disputed')").c,
             disputedOrders: one("SELECT COUNT(*) c FROM orders WHERE status='disputed'").c,
-            verificationChangesRequested: one("SELECT COUNT(*) c FROM users WHERE verification_status='changes_requested' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))").c,
-            verificationRejected: one("SELECT COUNT(*) c FROM users WHERE verification_status='rejected' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))").c,
+            verificationChangesRequested: one("SELECT COUNT(*) c FROM users WHERE verification_status='changes_requested' AND (role='captain' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"captain\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1)))").c,
+            verificationRejected: one("SELECT COUNT(*) c FROM users WHERE verification_status='rejected' AND (role='captain' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"captain\"%' AND (CASE WHEN granted_role_expiries IS NULL OR NOT json_valid(granted_role_expiries) THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') IS NULL THEN 1 WHEN json_extract(granted_role_expiries,'$.captain') > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1)))").c,
             openFraudFlags: one("SELECT COUNT(*) c FROM fraud_flags WHERE status='open'").c, openTrustIncidents: one("SELECT COUNT(*) c FROM trust_incidents WHERE status IN ('reported','under_review')").c, probationUsers: one("SELECT COUNT(*) c FROM users WHERE trust_probation_until>datetime('now')").c,
           },
-          users: all('SELECT * FROM users ORDER BY created_at DESC LIMIT 200').map(publicUser),
-          orders: all('SELECT * FROM orders ORDER BY created_at DESC LIMIT 200').map((o) => orderView(o, user)),
+          users: dashboardUsers.page.map(publicUser),
+          orders: dashboardOrders.page.map((o) => orderView(o, user)),
+          pagination: { users: dashboardUsers.pagination, orders: dashboardOrders.pagination },
           complaints: all('SELECT * FROM complaints ORDER BY CASE WHEN status IN (\'open\',\'reviewing\') THEN 0 ELSE 1 END, COALESCE(sla_due_at,created_at) ASC LIMIT 100').map(complaintView), captainDocuments: (expireCaptainDocuments(), all('SELECT * FROM captain_documents ORDER BY created_at DESC,id DESC LIMIT 100').map(captainDocumentView)),
           fraudFlags: all('SELECT * FROM fraud_flags ORDER BY created_at DESC LIMIT 100'), trustIncidents: all('SELECT * FROM trust_incidents ORDER BY CASE WHEN status IN (\'reported\',\'under_review\') THEN 0 ELSE 1 END, created_at DESC LIMIT 100').map(trustIncidentView),
           safetyViolations: all('SELECT * FROM safety_violations ORDER BY created_at DESC LIMIT 100'),
@@ -3418,6 +4000,7 @@ function createApp(options = {}) {
           audit: all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100'),
           ledger: all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 100'),
         };
+        if (user.role === 'support') delete dashboardPayload.coupons;
         if (!hasCap(user, 'accounting.view') && user.role === 'support') {
           delete dashboardPayload.stats.platformFees;
           delete dashboardPayload.stats.pendingPointPurchases;
@@ -3428,11 +4011,13 @@ function createApp(options = {}) {
           dashboardPayload.complaints = visibleComplaints.map(supportComplaintView);
           dashboardPayload.orders = orderIds.length ? all(`SELECT * FROM orders WHERE id IN (${orderIds.map(() => '?').join(',')})`, ...orderIds).map(supportOrderView) : [];
           dashboardPayload.users = partyIds.length ? all(`SELECT * FROM users WHERE id IN (${partyIds.map(() => '?').join(',')})`, ...partyIds).map(supportUserView) : [];
+          dashboardPayload.pagination = {};
         }
         if (!hasCap(user, 'users.view') && user.role === 'developer') {
           delete dashboardPayload.stats.platformFees;
           delete dashboardPayload.stats.pendingPointPurchases;
           for (const key of ['users','orders','complaints','captainDocuments','pointPurchases','feeTiers','ledger','fraudFlags','trustIncidents','safetyViolations']) delete dashboardPayload[key];
+          dashboardPayload.pagination = {};
           dashboardPayload.audit = (dashboardPayload.audit || []).map((a) => ({ created_at: a.created_at, entity: a.entity, action: a.action }));
           dashboardPayload.providerEvents = (dashboardPayload.providerEvents || []).map((e) => ({ provider: e.provider, event_type: e.event_type, status: e.status, received_at: e.received_at, processed_at: e.processed_at }));
           dashboardPayload.phoneVerificationChallenges = (dashboardPayload.phoneVerificationChallenges || []).map((e) => ({ provider: e.provider, status: e.status, attempts: e.attempts, created_at: e.created_at }));
@@ -3674,6 +4259,28 @@ function createApp(options = {}) {
     throw httpError(404, 'المسار غير موجود');
   }
 
+  // Expired temporary role grants are pruned on first authenticated use:
+  // granted_roles/active_role are rewritten to the fallback and every device
+  // session sitting in an expired role is demoted in place (the account
+  // stays signed in as its base role; persistent-session rule preserved).
+  function pruneExpiredRoleGrants(account) {
+    if (!account) return account;
+    const expired = expiredGrantedRoles(account);
+    if (!expired.length) return account;
+    const remaining = grantedRoles(account);
+    const fallback = remaining.includes(account.active_role) ? account.active_role : baseRole(account);
+    const expiries = activeRoleGrantExpiries(account, remaining);
+    tx(() => {
+      run('UPDATE users SET granted_roles=?, granted_role_expiries=?, active_role=?, multi_role_enabled=? WHERE id=?',
+        remaining.length ? JSON.stringify(remaining) : null,
+        Object.keys(expiries).length ? JSON.stringify(expiries) : null,
+        fallback, remaining.length ? 1 : 0, account.id);
+      run(`UPDATE sessions SET active_role=? WHERE user_id=? AND active_role IN (${expired.map(() => '?').join(',')})`,
+        fallback, account.id, ...expired);
+      audit(account.id, 'user', account.id, 'role_grant_expired', { roles: expired, fallbackRole: fallback });
+    });
+    return one('SELECT * FROM users WHERE id=?', account.id);
+  }
   function authenticate(req) {
     const token = sessionToken(req);
     if (!token) return null;
@@ -3682,7 +4289,13 @@ function createApp(options = {}) {
     const now = Date.now();
     const absoluteExpiry = Date.parse(session.created_at) + SESSION_ABSOLUTE_MS;
     if (absoluteExpiry <= now) { run('DELETE FROM sessions WHERE token_hash=?', session.token_hash); return null; }
-    // Access expiry alone does not kill the device session: refresh rotates it.
+    // Access expiry and 30-day idle are enforced here: the access credential
+    // stops working and the client silently rotates it via the refresh
+    // cookie/Keystore. The row survives access expiry so refresh can rotate;
+    // refresh itself enforces idle + absolute before issuing anything.
+    const accessExpiry = Date.parse(session.expires_at || session.last_seen_at || session.created_at);
+    if (!(accessExpiry > now)) return null;
+    if (now - Date.parse(session.last_seen_at || session.created_at) > SESSION_IDLE_MS) return null;
     let account = one('SELECT * FROM users WHERE id=?', session.user_id);
     if (account && account.status === 'suspended' && account.ban_until && Date.parse(account.ban_until) <= now && !account.closed_at) {
       run("UPDATE users SET status='active', ban_until=NULL, ban_reason=NULL WHERE id=?", account.id);
@@ -3692,6 +4305,7 @@ function createApp(options = {}) {
       run('DELETE FROM sessions WHERE token_hash=?', session.token_hash);
       return null;
     }
+    account = pruneExpiredRoleGrants(account);
     if (!session.last_seen_at || now - Date.parse(session.last_seen_at) > 60 * 60 * 1000) {
       run('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?',
         nowIso(), new Date(Math.min(now + SESSION_IDLE_MS, absoluteExpiry)).toISOString(), session.token_hash);
@@ -3700,24 +4314,47 @@ function createApp(options = {}) {
     authed.sessionId = session.token_hash.slice(0, 16);
     return authed;
   }
-  function issueSession(user, req, existing = null) {
+  function issueSession(user, req) {
     const token = crypto.randomBytes(32).toString('base64url');
     const refreshToken = crypto.randomBytes(48).toString('base64url');
-    const createdAt = existing?.created_at || nowIso();
+    const createdAt = nowIso();
     const absolute = Date.parse(createdAt) + SESSION_ABSOLUTE_MS;
     const deviceLabel = String(req?.headers?.['x-device-label'] || req?.headers?.['user-agent'] || 'جهاز').slice(0, 120);
-    if (existing) run('DELETE FROM sessions WHERE token_hash=?', existing.token_hash);
     run(`INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at,refresh_hash,prev_refresh_hash,refresh_expires_at,device_label)
       VALUES(?,?,?,?,?,?,?,?,?,?)`, sha256(token), user.id,
       new Date(Math.min(Date.now() + SESSION_IDLE_MS, absolute)).toISOString(), createdAt, user.role, nowIso(),
-      sha256(refreshToken), existing?.refresh_hash || null, new Date(absolute).toISOString(), existing?.device_label || deviceLabel);
+      sha256(refreshToken), null, new Date(absolute).toISOString(), deviceLabel);
     return { token, refreshToken };
   }
+  // Atomic compare-and-swap rotation of one device session: the row only
+  // changes if it still holds exactly the access+refresh pair the caller
+  // presented, so concurrent refresh/role-switch cannot fork the session or
+  // resurrect a revoked one. The loser gets a retryable 409; the account
+  // stays signed in and the client retries with the winner's credential.
+  function rotateSession(user, req, existing) {
+    if (!existing) throw httpError(409, 'جاري تحديث الجلسة، حاول مرة أخرى', 'session_rotation_conflict');
+    const token = crypto.randomBytes(32).toString('base64url');
+    const refreshToken = crypto.randomBytes(48).toString('base64url');
+    const absolute = Date.parse(existing.created_at) + SESSION_ABSOLUTE_MS;
+    const changed = run(`UPDATE sessions SET token_hash=?, refresh_hash=?, prev_refresh_hash=refresh_hash,
+        expires_at=?, last_seen_at=?, active_role=?, refresh_expires_at=?
+      WHERE token_hash=? AND refresh_hash IS ? AND user_id=?`,
+      sha256(token), sha256(refreshToken),
+      new Date(Math.min(Date.now() + SESSION_IDLE_MS, absolute)).toISOString(), nowIso(), user.role,
+      new Date(absolute).toISOString(), existing.token_hash, existing.refresh_hash || null, user.id);
+    if (!changed.changes) throw httpError(409, 'جاري تحديث الجلسة، حاول مرة أخرى', 'session_rotation_conflict');
+    return { token, refreshToken };
+  }
+  // Browser JSON never carries the refresh credential; only the native
+  // Bearer/Keystore path receives it in the body.
+  function authPayload(req, user, token, refreshToken, points) {
+    return { user, token, ...(nativeTokenClient(req) ? { refreshToken } : {}), points };
+  }
   function sendAuth(res, rawUser, status, req) {
-    const user = withEffectiveRole(rawUser);
+    const user = withEffectiveRole(pruneExpiredRoleGrants(rawUser));
     const { token, refreshToken } = issueSession(user, req);
     res.setHeader('Set-Cookie', [sessionCookie(req, token), refreshCookie(req, refreshToken)]);
-    return sendJson(res, status, { user: publicUser(user), token, refreshToken, points: user.role === 'captain' ? pointState(user.id) : null });
+    return sendJson(res, status, authPayload(req, publicUser(user), token, refreshToken, user.role === 'captain' ? pointState(user.id) : null));
   }
   function rateLimit(req, bucket, subject = '') {
     const config = RATE_LIMITS[bucket] || { limit: 100, windowMs: 15 * 60 * 1000 };
@@ -3917,7 +4554,7 @@ function setSecurityHeaders(req, res) {
   if (origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id, Idempotency-Key');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id, Idempotency-Key, X-Ingobia-Client');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset');
     res.setHeader('Vary', 'Origin');
@@ -3941,4 +4578,4 @@ if (require.main === module) {
   createApp().listen(port, host, () => console.log(`انجوبيا تعمل على http://${host}:${port}`));
 }
 
-module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken, allowedCorsOrigin, mutationOriginAllowed, SESSION_IDLE_MS, SESSION_ABSOLUTE_MS, REFRESH_ABSOLUTE_MS, CAPABILITY_CATALOG, ROLE_CAPABILITY_DEFAULTS, APP_VERSION, RATE_LIMITS, providers };
+module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken, allowedCorsOrigin, mutationOriginAllowed, isNativeTokenClient, SESSION_IDLE_MS, SESSION_ABSOLUTE_MS, REFRESH_ABSOLUTE_MS, CAPABILITY_CATALOG, ROLE_CAPABILITY_DEFAULTS, APP_VERSION, RATE_LIMITS, providers };
