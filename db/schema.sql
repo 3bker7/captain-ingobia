@@ -166,6 +166,7 @@ CREATE TABLE IF NOT EXISTS point_purchases (
   provider TEXT, provider_checkout_id TEXT, provider_status TEXT,
   currency TEXT NOT NULL DEFAULT 'EGP', idempotency_key TEXT UNIQUE,
   checkout_url TEXT, expires_at TIMESTAMPTZ, confirmed_at TIMESTAMPTZ,
+  transfer_reference TEXT, status_reason TEXT, refunded_at TIMESTAMPTZ, disputed_at TIMESTAMPTZ, fulfillment_token TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

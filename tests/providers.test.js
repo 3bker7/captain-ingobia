@@ -137,11 +137,11 @@ test('Node pending purchase/phone/push states and admin fallback are honest', as
     assert.equal(delivery.status, 'skipped_provider_not_configured');
 
     const confirm = await req(`/api/admin/point-purchases/${purchase.data.purchase.id}/confirm`, {
-      method: 'POST', token: admin.data.token, body: { note: 'مراجعة يدوية' },
+      method: 'POST', token: admin.data.token, body: { note: 'مراجعة يدوية', transferReference: 'TRX-PROVIDER-1' },
     });
     assert.equal(confirm.status, 200, JSON.stringify(confirm.data));
     const confirmAgain = await req(`/api/admin/point-purchases/${purchase.data.purchase.id}/confirm`, {
-      method: 'POST', token: admin.data.token, body: { note: 'تكرار' },
+      method: 'POST', token: admin.data.token, body: { note: 'تكرار', transferReference: 'TRX-PROVIDER-1' },
     });
     assert.equal(confirmAgain.status, 200);
     const points = await req('/api/captain/points', { token: captain.token });
@@ -161,6 +161,7 @@ test('Node signed payment webhook confirms once and rejects mismatch/bad signatu
       headers: { 'Idempotency-Key': 'webhook-purchase-1' },
     });
     assert.equal(purchase.data.purchase.checkout.status, 'pending_provider');
+    server.db.prepare('UPDATE point_purchases SET provider_checkout_id=? WHERE id=?').run('chk_1', purchase.data.purchase.id);
 
     const sendWebhook = async (payload) => {
       const rawBody = JSON.stringify(payload);
@@ -283,6 +284,7 @@ test('Worker provider parity: pending states, push registry, signed webhook idem
     headers: { 'Idempotency-Key': 'worker-purchase-1' },
   });
   assert.equal(duplicatePurchase.data.duplicatePrevented, true);
+  db.sqlite.prepare('UPDATE point_purchases SET provider_checkout_id=? WHERE id=?').run('chk_worker_1', purchase.data.purchase.id);
 
   const phone = await call('/api/me/phone/verification/start', {
     method: 'POST', token: captain.data.token, body: { phone: '01000001003' },
@@ -299,7 +301,7 @@ test('Worker provider parity: pending states, push registry, signed webhook idem
 
   const payload = {
     id: 'evt_worker_paid', type: 'payment.updated',
-    data: { purchaseId: purchase.data.purchase.id, amount: 5, currency: 'EGP', status: 'paid' },
+    data: { purchaseId: purchase.data.purchase.id, providerCheckoutId: 'chk_worker_1', amount: 5, currency: 'EGP', status: 'paid' },
   };
   const rawBody = JSON.stringify(payload);
   const timestamp = Math.floor(Date.now() / 1000);

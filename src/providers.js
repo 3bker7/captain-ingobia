@@ -13,7 +13,7 @@
 const crypto = require('node:crypto');
 
 const PAYMENT_STATUSES = Object.freeze([
-  'pending', 'pending_provider', 'pending_manual_review', 'confirmed', 'rejected', 'expired',
+  'pending', 'pending_provider', 'pending_manual_review', 'confirmed', 'rejected', 'expired', 'failed', 'refunded', 'disputed',
 ]);
 const PHONE_VERIFICATION_STATUSES = Object.freeze([
   'unverified', 'pending_provider', 'pending', 'verified', 'expired', 'failed',
@@ -167,9 +167,12 @@ function normalizePaymentWebhookEvent(payload = {}) {
   const rawStatus = clean(data.status || payload.status).toLowerCase();
   const status = ['paid', 'succeeded', 'success', 'confirmed', 'completed'].includes(rawStatus)
     ? 'confirmed'
-    : ['failed', 'cancelled', 'canceled', 'rejected', 'declined'].includes(rawStatus)
-      ? 'rejected'
-      : ['pending', 'processing', 'authorized'].includes(rawStatus) ? 'pending' : null;
+    : ['expired', 'expiry'].includes(rawStatus) ? 'expired'
+      : ['failed', 'failure', 'declined'].includes(rawStatus) ? 'failed'
+        : ['refunded', 'refund', 'refund_succeeded'].includes(rawStatus) ? 'refunded'
+          : ['disputed', 'dispute', 'chargeback', 'chargeback_opened'].includes(rawStatus) ? 'disputed'
+            : ['cancelled', 'canceled', 'rejected'].includes(rawStatus) ? 'rejected'
+              : ['pending', 'processing', 'authorized'].includes(rawStatus) ? 'pending' : null;
   const amount = Number(data.amount ?? payload.amount);
   return {
     eventId: clean(payload.id || payload.eventId || data.eventId) || null,

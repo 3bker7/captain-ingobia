@@ -28,7 +28,7 @@ const state = {
   user: null, points: null, notifications: [], unreadNotifications: 0, config: null,
   view: routeViewFromPath() || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
   registerRole: 'customer', captainDocuments: [], captainDocumentUploadsEnabled: false, myComplaints: [], adminDocumentPreview: null,
-  myOrders: [], openOrders: [], deliveryCodes: {}, myCoupons: null, couponRedeemAttempt: null, savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: [], admin: null, places: [], placesAttribution: '', geoStatus: {}, addressPin: null,
+  myOrders: [], openOrders: [], deliveryCodes: {}, myCoupons: null, couponRedeemAttempt: null, pointPurchaseAttempt: null, savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: [], admin: null, places: [], placesAttribution: '', geoStatus: {}, addressPin: null,
   createStep: 1, draft: { ...emptyDraft(), ...(savedDraft || {}), ...({ purchase: { type: 'purchase' }, ride: { type: 'ride', purchaseEstimate: '0' } }[new URLSearchParams(location.search).get('service')] || {}) },
   pendingCreate: false, locationEdit: false, location: savedLocation,
   ordersFilter: 'active', online: navigator.onLine !== false,
@@ -1427,7 +1427,10 @@ function pointsView() {
       <p class="one-line">النقطة بـ${egp(p.extraPointPrice ?? state.config?.extraNegotiationPrice ?? 5)} وتديك محاولة تفاوض واحدة. النقاط المشتراة لا ترفع الثقة ولا الترتيب.</p>
       <form id="buy-points-form" class="inline-form"><div><label for="points-count">عدد النقاط</label>
       <input id="points-count" name="points" type="number" min="1" max="100" value="1" required inputmode="numeric"></div>
+      <div><label for="points-transfer-reference">مرجع التحويل إن حوّلت</label>
+      <input id="points-transfer-reference" name="paymentReference" maxlength="120" autocomplete="off" placeholder="رقم عملية التحويل"></div>
       <button class="btn amber">اشتري نقاط</button></form>
+      <p class="one-line">طلب الشراء صالح 24 ساعة، والنقاط تُضاف بعد تأكيد الدفع فقط.</p>
     </section>
     <section class="form-card"><h2>رسوم المنصة</h2>
       ${(state.config?.feeTiers || []).map((t) => `<div class="fee-line"><span>أجرة ${t.minFare}–${t.maxFare ?? 'أكتر'} ج</span><b>${t.fee === 0 ? 'إعفاء' : egp(t.fee)}</b></div>`).join('')}
@@ -1771,8 +1774,11 @@ function adminView() {
     ${adminCouponsCard(d, isAdmin || isDeveloper)}
     ${!isAdmin ? '' : `<section class="form-card"><h2>شراء النقاط</h2>
       ${d.pointPurchases.length ? d.pointPurchases.map((p) => `<div class="admin-line"><span>${p.points} نقطة · ${egp(p.amount)} · ${esc(p.status)}</span>
-        ${isAdmin && p.status === 'pending' ? `<span class="actions"><button class="btn small-btn" data-action="admin-confirm-purchase" data-id="${p.id}">أكّد</button>
-        <button class="btn danger small-btn" data-action="admin-reject-purchase" data-id="${p.id}">ارفض</button></span>` : ''}</div>`).join('') : '<p class="one-line">مفيش طلبات شراء.</p>'}</section>`}
+        ${isAdmin && ['pending','disputed'].includes(p.status) && !p.confirmed_at ? `<span class="actions"><button class="btn small-btn" data-action="admin-confirm-purchase" data-id="${p.id}" data-reference="${esc(p.payment_reference || '')}">أكّد</button>
+        <button class="btn danger small-btn" data-action="admin-reject-purchase" data-id="${p.id}">ارفض</button>
+        ${p.status === 'pending' ? `<button class="btn light small-btn" data-action="admin-dispute-purchase" data-id="${p.id}">نزاع</button>` : ''}</span>` : ''}
+        ${isAdmin && ['confirmed','disputed'].includes(p.status) && p.confirmed_at ? `<span class="actions"><button class="btn danger small-btn" data-action="admin-refund-purchase" data-id="${p.id}">استرداد</button>
+        ${p.status === 'confirmed' ? `<button class="btn light small-btn" data-action="admin-dispute-purchase" data-id="${p.id}">نزاع</button>` : ''}</span>` : ''}</div>`).join('') : '<p class="one-line">مفيش طلبات شراء.</p>'}</section>`}
     <section class="form-card"><h2>الشكاوى والاحتيال</h2>
       ${d.complaints.map((c) => `<div class="admin-line"><span><b>${esc(c.category)}</b> — ${esc(c.details)}<small>${esc(complaintStatusLabel(c.status))} · ${esc(complaintSlaLabel(c))}${c.firstResponseAt ? ` · أول رد ${esc(new Date(c.firstResponseAt).toLocaleString('ar-EG'))}` : ''}</small></span>
         ${c.resolution_note ? `<small>قرار الإدارة: ${esc(c.resolution_note)}${c.resolution_outcome ? ` · ${c.resolution_outcome === 'cancel' ? 'إلغاء الطلب' : 'استكمال الطلب'}` : ''}</small>` : ''}
@@ -2532,8 +2538,27 @@ document.addEventListener('click', async (event) => {
       await api(`/api/admin/users/${button.dataset.user}/lift-trust-probation`, { method: 'POST', body: { note } });
       await refresh('رفعنا متابعة الثقة');
     }
-    if (action === 'admin-confirm-purchase') { await api(`/api/admin/point-purchases/${button.dataset.id}/confirm`, { method: 'POST', body: {} }); await refresh('أكدنا الشراء وزودنا النقاط'); }
-    if (action === 'admin-reject-purchase') { await api(`/api/admin/point-purchases/${button.dataset.id}/reject`, { method: 'POST', body: {} }); await refresh('رفضنا طلب الشراء'); }
+    if (action === 'admin-confirm-purchase') {
+      const transferReference = prompt('مرجع التحويل من المحفظة أو البنك', button.dataset.reference || '');
+      if (!transferReference) return;
+      await api(`/api/admin/point-purchases/${button.dataset.id}/confirm`, { method: 'POST', body: { transferReference } });
+      await refresh('أكدنا الشراء وزودنا النقاط');
+    }
+    if (action === 'admin-reject-purchase' || action === 'admin-dispute-purchase') {
+      const note = prompt(action === 'admin-reject-purchase' ? 'سبب رفض طلب الشراء' : 'سبب فتح نزاع الشراء');
+      if (!note) return;
+      const purchaseAction = action === 'admin-reject-purchase' ? 'reject' : 'dispute';
+      await api(`/api/admin/point-purchases/${button.dataset.id}/${purchaseAction}`, { method: 'POST', body: { note } });
+      await refresh(action === 'admin-reject-purchase' ? 'رفضنا طلب الشراء' : 'فتحنا نزاع الشراء للمراجعة');
+    }
+    if (action === 'admin-refund-purchase') {
+      const transferReference = prompt('مرجع تحويل الاسترداد');
+      if (!transferReference) return;
+      const note = prompt('سبب الاسترداد');
+      if (!note) return;
+      await api(`/api/admin/point-purchases/${button.dataset.id}/refund`, { method: 'POST', body: { transferReference, note } });
+      await refresh('سجلنا الاسترداد وخصمنا النقاط');
+    }
   } catch (error) { toast(friendlyErrorMessage(error)); }
   finally { button.disabled = false; }
 });
@@ -2660,7 +2685,14 @@ document.addEventListener('submit', async (event) => {
       await refresh(form.id === 'coupon-create-form' ? 'اتعمل الكوبون' : 'اتعدل الكوبون'); return;
     }
     if (form.id === 'buy-points-form') {
-      const result = await api('/api/captain/points/purchase', { method: 'POST', body: { points: Number(data.points) } });
+      const points = Number(data.points);
+      const paymentReference = String(data.paymentReference || '').trim();
+      if (state.pointPurchaseAttempt?.points !== points || state.pointPurchaseAttempt?.paymentReference !== paymentReference) {
+        state.pointPurchaseAttempt = { points, paymentReference, idempotencyKey: idempotencyKey() };
+      }
+      const result = await api('/api/captain/points/purchase', { method: 'POST',
+        body: { points, paymentReference, idempotencyKey: state.pointPurchaseAttempt.idempotencyKey } });
+      state.pointPurchaseAttempt = null;
       toast(safeUserMessage(result.message, 'اتسجل طلب شراء النقاط')); await refresh();
     }
     if (form.id === 'verification-form') {

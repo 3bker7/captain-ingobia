@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS point_purchases (
   provider TEXT, provider_checkout_id TEXT, provider_status TEXT,
   currency TEXT NOT NULL DEFAULT 'EGP', idempotency_key TEXT UNIQUE,
   checkout_url TEXT, expires_at TEXT, confirmed_at TEXT,
+  transfer_reference TEXT, status_reason TEXT, refunded_at TEXT, disputed_at TEXT, fulfillment_token TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS ledger (

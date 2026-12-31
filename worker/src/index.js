@@ -566,8 +566,12 @@ export function normalizePaymentWebhookEvent(payload = {}) {
   const data = payload.data && typeof payload.data === 'object' ? payload.data : payload;
   const rawStatus = cleanProviderValue(data.status || payload.status).toLowerCase();
   const status = ['paid','succeeded','success','confirmed','completed'].includes(rawStatus) ? 'confirmed'
-    : ['failed','cancelled','canceled','rejected','declined'].includes(rawStatus) ? 'rejected'
-      : ['pending','processing','authorized'].includes(rawStatus) ? 'pending' : null;
+    : ['expired','expiry'].includes(rawStatus) ? 'expired'
+      : ['failed','failure','declined'].includes(rawStatus) ? 'failed'
+        : ['refunded','refund','refund_succeeded'].includes(rawStatus) ? 'refunded'
+          : ['disputed','dispute','chargeback','chargeback_opened'].includes(rawStatus) ? 'disputed'
+            : ['cancelled','canceled','rejected'].includes(rawStatus) ? 'rejected'
+              : ['pending','processing','authorized'].includes(rawStatus) ? 'pending' : null;
   const amount = Number(data.amount ?? payload.amount);
   return { eventId: cleanProviderValue(payload.id || payload.eventId || data.eventId) || null,
     type: cleanProviderValue(payload.type || payload.eventType || 'payment.updated') || 'payment.updated',
@@ -705,6 +709,13 @@ export function createFcmPushAdapter(env = {}, { fetchImpl = fetch, now = () => 
       return { providerMessageId: payload.name, status: 'sent' };
     },
   };
+}
+
+export async function processPointPurchaseExpiry(env = {}) {
+  const db = new Db(env.DB);
+  await ensureSeedData(db, env);
+  const ctx = new ApiContext(new Request('https://internal.invalid/'), env);
+  return ctx.expirePointPurchases();
 }
 
 export async function processNotificationDeliveries(env = {}, { fetchImpl = fetch, limit = 50 } = {}) {
@@ -893,6 +904,8 @@ async function ensureSeedDataOnce(db, env) {
     ['point_purchases','provider_status','TEXT'], ['point_purchases','currency',"TEXT NOT NULL DEFAULT 'EGP'"],
     ['point_purchases','idempotency_key','TEXT'], ['point_purchases','checkout_url','TEXT'],
     ['point_purchases','expires_at','TEXT'], ['point_purchases','confirmed_at','TEXT'],
+    ['point_purchases','transfer_reference','TEXT'], ['point_purchases','status_reason','TEXT'],
+    ['point_purchases','refunded_at','TEXT'], ['point_purchases','disputed_at','TEXT'], ['point_purchases','fulfillment_token','TEXT'],
     ['orders', 'ride_vehicle_type', 'TEXT'],
     ['orders', 'preferred_captain_gender', "TEXT DEFAULT 'any'"], ['orders','passenger_gender','TEXT'], ['orders','passenger_relationship','TEXT'], ['orders','passenger_name','TEXT'], ['orders','passenger_phone','TEXT'], ['orders','recipient_name','TEXT'], ['orders','recipient_phone','TEXT'], ['orders','pre_dispute_status','TEXT'], ['orders','pickup_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"], ['orders','dropoff_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"],
     ['users','verification_document_reference','TEXT'], ['users','verification_note','TEXT'],
@@ -922,6 +935,8 @@ async function ensureSeedDataOnce(db, env) {
     ['CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC)', []],
     ['CREATE UNIQUE INDEX IF NOT EXISTS idx_point_purchases_idempotency ON point_purchases(idempotency_key) WHERE idempotency_key IS NOT NULL', []],
+    ['CREATE UNIQUE INDEX IF NOT EXISTS idx_point_purchases_transfer_reference ON point_purchases(transfer_reference) WHERE transfer_reference IS NOT NULL', []],
+    ['CREATE UNIQUE INDEX IF NOT EXISTS idx_point_purchases_provider_checkout ON point_purchases(provider, provider_checkout_id) WHERE provider IS NOT NULL AND provider_checkout_id IS NOT NULL', []],
     ['CREATE INDEX IF NOT EXISTS idx_provider_events_entity ON provider_events(entity_type,entity_id,received_at DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_phone_challenges_user ON phone_verification_challenges(user_id,created_at DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_push_devices_user ON push_devices(user_id,status)', []],
@@ -1118,24 +1133,185 @@ class ApiContext {
       providerCheckoutId: purchase.provider_checkout_id || null,
       checkoutUrl: purchase.checkout_url || null,
       currency: purchase.currency || 'EGP',
+      expiresAt: purchase.expires_at || null,
       nextAction: purchase.status !== 'pending' ? 'none' : purchase.checkout_url ? 'redirect_to_provider' : 'awaiting_confirmation',
     } };
   }
+  cleanPurchaseReference(value) {
+    return String(value || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+  }
+  validPurchaseReference(value) {
+    return value.length >= 4 && value.length <= 120 && !/[\u0000-\u001f\u007f]/.test(value);
+  }
+  purchaseNotificationStatements(purchase, token, title, body, stamp) {
+    const notificationId = newId('ntf');
+    const deliveryStatus = this.providers.push.configured ? 'pending_provider' : 'skipped_provider_not_configured';
+    return [
+      [`INSERT INTO notifications(id,user_id,title,body,order_id,is_read,created_at)
+        SELECT ?,captain_id,?,?,NULL,0,? FROM point_purchases WHERE id=? AND fulfillment_token=?`,
+        [notificationId, title, body, stamp, purchase.id, token]],
+      [`INSERT OR IGNORE INTO notification_deliveries
+        (id,notification_id,user_id,device_id,channel,status,attempts,created_at,updated_at)
+        SELECT lower(hex(randomblob(16))),?,?,d.id,'fcm',?,0,?,?
+        FROM push_devices d JOIN point_purchases p ON p.captain_id=d.user_id
+        WHERE p.id=? AND p.fulfillment_token=? AND d.status='active'
+          AND EXISTS (SELECT 1 FROM notifications n WHERE n.id=? AND n.user_id=d.user_id)`,
+        [notificationId, purchase.captain_id, deliveryStatus, stamp, stamp, purchase.id, token, notificationId]],
+    ];
+  }
+  async expirePointPurchases(purchaseId = null) {
+    const stamp = nowIso();
+    const rows = purchaseId
+      ? await this.db.all("SELECT * FROM point_purchases WHERE id=? AND status='pending' AND expires_at IS NOT NULL AND expires_at<=?", purchaseId, stamp)
+      : await this.db.all("SELECT * FROM point_purchases WHERE status='pending' AND expires_at IS NOT NULL AND expires_at<=? LIMIT 200", stamp);
+    let expired = 0;
+    for (const purchase of rows) {
+      const result = await this.transitionPointPurchase(purchase, null, 'expire', {
+        reason: 'purchase_expired', method: 'system_expiry',
+      });
+      if (result.changed) expired += 1;
+    }
+    return expired;
+  }
   async confirmPointPurchase(purchase, actorId, method, reference = null) {
-    const changed = await this.db.run(`UPDATE point_purchases
-      SET status='confirmed', confirmed_by=?, payment_reference=COALESCE(?,payment_reference),
-          provider_status=?, confirmed_at=?, updated_at=? WHERE id=? AND status='pending'`,
-      actorId, reference, method, nowIso(), nowIso(), purchase.id);
-    if (!changesOf(changed)) return false;
-    await this.db.batch([
-      [`INSERT INTO point_wallets VALUES(?,?) ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance`,
-        [purchase.captain_id, purchase.points]],
-      [`INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)`,
-        [newId('led'), purchase.captain_id, null, 'negotiation_points_purchase', purchase.amount,
-          `point_purchase:${purchase.id}`, JSON.stringify({ points: purchase.points, method }), nowIso()]],
+    await this.expirePointPurchases(purchase.id);
+    const current = await this.db.one('SELECT * FROM point_purchases WHERE id=?', purchase.id);
+    if (!current || !['pending', 'disputed'].includes(current.status) || current.confirmed_at) return false;
+    const transferReference = method === 'manual_admin_fallback' ? this.cleanPurchaseReference(reference) : null;
+    if (method === 'manual_admin_fallback' && !this.validPurchaseReference(transferReference)) {
+      throw httpError(422, 'مرجع التحويل مطلوب لتأكيد الشراء يدويًا', 'transfer_reference_required');
+    }
+    if (transferReference && current.payment_reference
+      && this.cleanPurchaseReference(current.payment_reference) !== transferReference) {
+      throw httpError(409, 'مرجع التحويل لا يطابق مرجع طلب الشراء', 'transfer_reference_mismatch');
+    }
+    const captain = await this.db.one('SELECT status,deleted_at FROM users WHERE id=?', current.captain_id);
+    if (!captain || captain.status !== 'active' || captain.deleted_at) {
+      throw httpError(403, 'لا يمكن إضافة نقاط لحساب غير نشط', 'account_not_active');
+    }
+    if (transferReference && await this.db.one(
+      'SELECT id FROM point_purchases WHERE transfer_reference=? AND id<>?', transferReference, current.id)) {
+      throw httpError(409, 'مرجع التحويل مستخدم في طلب شراء آخر', 'transfer_reference_reused');
+    }
+    const stamp = nowIso();
+    const token = newId('ful');
+    // One D1 batch: conditional claim (status/expiry/active account/unique
+    // transfer reference) + wallet + ledger + audit + notification/outbox.
+    // Every later statement is gated by this attempt's fulfillment_token, so
+    // a concurrent loser or a batch failure credits nothing.
+    try {
+      const results = await this.db.batch([
+        [`UPDATE point_purchases
+          SET status='confirmed', confirmed_by=?, payment_reference=COALESCE(payment_reference,?),
+              transfer_reference=COALESCE(?,transfer_reference), provider_status=?, confirmed_at=?, updated_at=?,
+              status_reason=NULL, disputed_at=NULL, fulfillment_token=?
+          WHERE id=? AND status IN ('pending','disputed') AND confirmed_at IS NULL
+            AND (expires_at IS NULL OR expires_at>?)
+            AND EXISTS (SELECT 1 FROM users WHERE id=point_purchases.captain_id AND status='active' AND deleted_at IS NULL)
+            AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM point_purchases other WHERE other.transfer_reference=? AND other.id<>point_purchases.id))`,
+          [actorId, transferReference || reference, transferReference, method, stamp, stamp, token,
+            current.id, stamp, transferReference, transferReference]],
+        [`INSERT INTO point_wallets(captain_id,balance)
+          SELECT captain_id,points FROM point_purchases WHERE id=? AND fulfillment_token=?
+          ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance`,
+          [current.id, token]],
+        [`INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+          SELECT ?,captain_id,NULL,'negotiation_points_purchase',amount,?,?,?
+          FROM point_purchases WHERE id=? AND fulfillment_token=?`,
+          [newId('led'), `point_purchase:${current.id}`,
+            JSON.stringify({ points: current.points, method }), stamp, current.id, token]],
+        [`INSERT INTO audit_log(id,actor_id,entity,entity_id,action,metadata,created_at)
+          SELECT ?,?,'point_purchase',id,'fulfilled',?,? FROM point_purchases
+          WHERE id=? AND fulfillment_token=?`,
+          [newId('aud'), actorId, JSON.stringify({ points: current.points, amount: current.amount, method }), stamp, current.id, token]],
+        ...this.purchaseNotificationStatements(current, token, 'تمت إضافة نقاط التفاوض',
+          `أُضيفت ${current.points} نقطة إلى رصيدك.`, stamp),
+      ]);
+      return changesOf(results?.[0]) > 0;
+    } catch (error) {
+      if (transferReference && await this.db.one(
+        'SELECT id FROM point_purchases WHERE transfer_reference=? AND id<>?', transferReference, current.id)) {
+        throw httpError(409, 'مرجع التحويل مستخدم في طلب شراء آخر', 'transfer_reference_reused');
+      }
+      throw error;
+    }
+  }
+  async transitionPointPurchase(purchase, actorId, action, { reason = null, reference = null, method = 'manual_admin_fallback' } = {}) {
+    if (action !== 'expire') await this.expirePointPurchases(purchase.id);
+    const current = await this.db.one('SELECT * FROM point_purchases WHERE id=?', purchase.id);
+    if (!current) return { changed: false, purchase: null };
+    const stamp = nowIso();
+    const cleanReason = String(reason || '').trim().slice(0, 500) || null;
+    const token = newId('ful');
+    if (action === 'refund') {
+      const transferReference = method === 'manual_admin_fallback' ? this.cleanPurchaseReference(reference) : null;
+      if (method === 'manual_admin_fallback' && !this.validPurchaseReference(transferReference)) {
+        throw httpError(422, 'مرجع تحويل الاسترداد مطلوب', 'transfer_reference_required');
+      }
+      if (!['confirmed', 'disputed'].includes(current.status) || !current.confirmed_at) {
+        return { changed: false, purchase: current };
+      }
+      const wallet = await this.db.one('SELECT balance FROM point_wallets WHERE captain_id=?', current.captain_id) || { balance: 0 };
+      if (wallet.balance < current.points) {
+        const results = await this.db.batch([
+          [`UPDATE point_purchases SET status='disputed', provider_status='refund_disputed',
+            status_reason='refund_points_already_spent', disputed_at=COALESCE(disputed_at,?), updated_at=?, fulfillment_token=?
+            WHERE id=? AND status IN ('confirmed','disputed') AND confirmed_at IS NOT NULL`,
+            [stamp, stamp, token, current.id]],
+          ...this.purchaseNotificationStatements(current, token, 'مراجعة استرداد نقاط',
+            'تعذر خصم النقاط المستردة لأن جزءًا منها استُخدم، والطلب قيد المراجعة.', stamp),
+        ]);
+        return { changed: changesOf(results?.[0]) > 0,
+          purchase: await this.db.one('SELECT * FROM point_purchases WHERE id=?', current.id), disputed: true };
+      }
+      const results = await this.db.batch([
+        [`UPDATE point_purchases SET status='refunded', provider_status=?, status_reason=?,
+          refunded_at=?, updated_at=?, fulfillment_token=?
+          WHERE id=? AND status IN ('confirmed','disputed') AND confirmed_at IS NOT NULL
+            AND EXISTS (SELECT 1 FROM point_wallets WHERE captain_id=point_purchases.captain_id AND balance>=point_purchases.points)`,
+          [method === 'provider_webhook' ? 'provider_refunded' : 'manual_refunded', cleanReason, stamp, stamp, token, current.id]],
+        [`UPDATE point_wallets SET balance=balance-? WHERE captain_id=?
+          AND EXISTS (SELECT 1 FROM point_purchases WHERE id=? AND fulfillment_token=?)`,
+          [current.points, current.captain_id, current.id, token]],
+        [`INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+          SELECT ?,captain_id,NULL,'negotiation_points_refund',-amount,?,?,?
+          FROM point_purchases WHERE id=? AND fulfillment_token=?`,
+          [newId('led'), `point_purchase_refund:${current.id}`,
+            JSON.stringify({ points: current.points, method, transferReference }), stamp, current.id, token]],
+        ...this.purchaseNotificationStatements(current, token, 'تم استرداد شراء النقاط',
+          `خُصمت ${current.points} نقطة بعد استرداد مبلغ الشراء.`, stamp),
+      ]);
+      return { changed: changesOf(results?.[0]) > 0,
+        purchase: await this.db.one('SELECT * FROM point_purchases WHERE id=?', current.id) };
+    }
+    const rules = {
+      reject: { from: ['pending', 'disputed'], credited: false, status: 'rejected', providerStatus: method === 'provider_webhook' ? 'provider_rejected' : 'admin_rejected' },
+      fail: { from: ['pending', 'disputed'], credited: false, status: 'failed', providerStatus: method === 'provider_webhook' ? 'provider_failed' : 'admin_failed' },
+      expire: { from: ['pending'], credited: false, status: 'expired', providerStatus: 'expired' },
+      dispute: { from: ['pending', 'confirmed'], credited: null, status: 'disputed', providerStatus: method === 'provider_webhook' ? 'provider_disputed' : 'manual_disputed' },
+    };
+    const rule = rules[action];
+    if (!rule || !rule.from.includes(current.status) || (rule.credited === false && current.confirmed_at)) {
+      return { changed: false, purchase: current };
+    }
+    const messages = {
+      rejected: ['رُفض طلب شراء النقاط', 'لم تُضف نقاط لأن طلب الشراء رُفض بعد المراجعة.'],
+      failed: ['فشل شراء النقاط', 'لم يكتمل دفع نقاط التفاوض ولم تُضف نقاط.'],
+      expired: ['انتهى طلب شراء النقاط', 'انتهت مهلة طلب شراء النقاط دون تأكيد دفع.'],
+      disputed: ['مراجعة شراء النقاط', 'طلب شراء النقاط قيد المراجعة بسبب نزاع على الدفع.'],
+    }[rule.status];
+    const results = await this.db.batch([
+      [`UPDATE point_purchases SET status=?, provider_status=?, status_reason=?,
+        disputed_at=CASE WHEN ?='disputed' THEN COALESCE(disputed_at,?) ELSE disputed_at END,
+        updated_at=?, fulfillment_token=?
+        WHERE id=? AND status IN (${rule.from.map(() => '?').join(',')})
+          AND (? IS NULL OR (?=0 AND confirmed_at IS NULL))`,
+        [rule.status, rule.providerStatus, cleanReason, rule.status, stamp, stamp, token,
+          current.id, ...rule.from, rule.credited, rule.credited]],
+      ...this.purchaseNotificationStatements(current, token, messages[0], messages[1], stamp),
     ]);
-    await this.notify(purchase.captain_id, 'تمت إضافة نقاط التفاوض', `أُضيفت ${purchase.points} نقطة إلى رصيدك.`);
-    return true;
+    return { changed: changesOf(results?.[0]) > 0,
+      purchase: await this.db.one('SELECT * FROM point_purchases WHERE id=?', current.id) };
   }
   async flag(userId, orderId, reason, severity = 'medium') {
     await this.db.run(
@@ -1665,7 +1841,7 @@ class ApiContext {
       blockers.push({ code:'active_order', message:'لا يمكن حذف الحساب أثناء وجود طلب نشط أو نزاع مفتوح' });
     if ((await this.db.one("SELECT COUNT(*) c FROM complaints WHERE (reporter_id=? OR against_id=?) AND status NOT IN ('proven','rejected','resolved')", user.id, user.id)).c)
       blockers.push({ code:'open_complaint', message:'لا يمكن حذف الحساب أثناء وجود شكوى مفتوحة؛ انتظر قرارها أو تواصل مع الدعم' });
-    if ((await this.db.one("SELECT COUNT(*) c FROM point_purchases WHERE captain_id=? AND status='pending'", user.id)).c)
+    if ((await this.db.one("SELECT COUNT(*) c FROM point_purchases WHERE captain_id=? AND status IN ('pending','disputed')", user.id)).c)
       blockers.push({ code:'pending_point_purchase', message:'لا يمكن حذف الحساب أثناء وجود عملية شراء نقاط معلقة' });
     const balances = await this.db.one('SELECT fare_credit_balance,fee_exempt_orders FROM users WHERE id=?', user.id) || {};
     const wallet = await this.db.one('SELECT balance FROM point_wallets WHERE captain_id=?', user.id);
@@ -2133,18 +2309,33 @@ export async function handleRequest(request, env = {}) {
       throw httpError(500, 'تعذر تسجيل حدث الدفع');
     }
     let outcome = 'ignored';
-    if (purchase && purchase.status === 'pending') {
-      const amountMatches = event.amount !== null && Math.abs(event.amount - purchase.amount) < 0.005;
-      const currencyMatches = event.currency === (purchase.currency || 'EGP');
-      if (event.status === 'confirmed' && amountMatches && currencyMatches) {
-        outcome = await ctx.confirmPointPurchase(purchase, null, 'provider_webhook', event.providerCheckoutId) ? 'processed' : 'ignored';
-      } else if (event.status === 'rejected') {
-        const changed = await ctx.db.run("UPDATE point_purchases SET status='rejected', provider_status='provider_rejected', updated_at=? WHERE id=? AND status='pending'", nowIso(), purchase.id);
-        outcome = changesOf(changed) ? 'processed' : 'ignored';
-      } else if (event.status === 'pending') {
-        await ctx.db.run("UPDATE point_purchases SET provider_status='pending_provider', updated_at=? WHERE id=? AND status='pending'", nowIso(), purchase.id);
+    if (purchase) {
+      await ctx.expirePointPurchases(purchase.id);
+      const current = await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', purchase.id);
+      const checkoutMatches = Boolean(current.provider_checkout_id && event.providerCheckoutId
+        && current.provider === provider && current.provider_checkout_id === event.providerCheckoutId);
+      const amountMatches = event.amount !== null && Math.abs(event.amount - current.amount) < 0.005;
+      const currencyMatches = event.currency === (current.currency || 'EGP');
+      if (!checkoutMatches || !amountMatches || !currencyMatches) {
+        outcome = 'rejected_mismatch';
+        await ctx.flag(current.captain_id, null, 'Payment webhook checkout/amount/currency mismatch', 'high');
+      } else if (event.status === 'confirmed') {
+        try {
+          outcome = await ctx.confirmPointPurchase(current, null, 'provider_webhook', event.providerCheckoutId) ? 'processed' : 'ignored';
+        } catch (error) {
+          if (error.code !== 'account_not_active') throw error;
+          outcome = 'ignored_account_not_active';
+        }
+      } else if (['rejected', 'failed', 'expired', 'disputed', 'refunded'].includes(event.status)) {
+        const action = { rejected: 'reject', failed: 'fail', expired: 'expire', disputed: 'dispute', refunded: 'refund' }[event.status];
+        const transition = await ctx.transitionPointPurchase(current, null, action, {
+          reason: `provider_${event.status}`, method: 'provider_webhook',
+        });
+        outcome = transition.changed ? 'processed' : 'ignored';
+      } else if (event.status === 'pending' && current.status === 'pending') {
+        await ctx.db.run("UPDATE point_purchases SET provider_status='pending_provider', updated_at=? WHERE id=? AND status='pending'", nowIso(), current.id);
         outcome = 'processed';
-      } else { outcome = 'rejected_mismatch'; await ctx.flag(purchase.captain_id, null, 'Payment webhook amount/currency mismatch', 'high'); }
+      }
     }
     await ctx.db.run('UPDATE provider_events SET status=?, processed_at=? WHERE id=?', outcome, nowIso(), eventRowId);
     await ctx.audit(null, 'provider_event', eventRowId, `payment_webhook_${outcome}`, { provider, eventId: event.eventId, purchaseId: purchase?.id || null, status: event.status });
@@ -3394,6 +3585,7 @@ export async function handleRequest(request, env = {}) {
 
   if (method === 'GET' && pathname === '/api/captain/points') {
     ctx.requireRole(['captain']);
+    await ctx.expirePointPurchases();
     return json(request, 200, {
       points: await ctx.pointState(user.id),
       purchases: (await ctx.db.all(
@@ -3412,26 +3604,50 @@ export async function handleRequest(request, env = {}) {
       throw httpError(422, 'عدد النقاط من 1 إلى 100');
     }
     const amount = points * EXTRA_NEGOTIATION_PRICE;
-    const idempotencyKey = String(request.headers.get('Idempotency-Key') || body.idempotencyKey || '').trim().slice(0, 160) || null;
-    if (idempotencyKey) {
-      const existing = await ctx.db.one('SELECT * FROM point_purchases WHERE idempotency_key=?', idempotencyKey);
-      if (existing) {
-        if (existing.captain_id !== user.id || existing.points !== points) throw httpError(409, 'مفتاح عدم التكرار مستخدم لطلب مختلف');
-        return json(request, 200, { purchase: ctx.purchaseView(existing), duplicatePrevented: true, message: 'طلب الشراء مسجل بالفعل بانتظار التأكيد.' });
+    const idempotencyKey = String(request.headers.get('Idempotency-Key') || body.idempotencyKey || '').trim();
+    if (!/^[A-Za-z0-9._:-]{8,160}$/.test(idempotencyKey)) {
+      throw httpError(422, 'مفتاح عدم التكرار مطلوب لشراء النقاط', 'idempotency_key_required');
+    }
+    const paymentReference = ctx.cleanPurchaseReference(body.paymentReference || body.transferReference);
+    if (paymentReference && !ctx.validPurchaseReference(paymentReference)) {
+      throw httpError(422, 'مرجع التحويل غير صحيح', 'transfer_reference_invalid');
+    }
+    const existing = await ctx.db.one('SELECT * FROM point_purchases WHERE idempotency_key=?', idempotencyKey);
+    if (existing) {
+      if (existing.captain_id !== user.id || existing.points !== points
+        || (paymentReference && ctx.cleanPurchaseReference(existing.payment_reference) !== paymentReference)) {
+        throw httpError(409, 'مفتاح عدم التكرار مستخدم لطلب مختلف', 'idempotency_key_conflict');
       }
+      await ctx.expirePointPurchases(existing.id);
+      return json(request, 200, {
+        purchase: ctx.purchaseView(await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', existing.id)),
+        duplicatePrevented: true, message: 'طلب الشراء مسجل بالفعل.',
+      });
     }
     const purchaseId = newId('pay');
     const stamp = nowIso();
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const payment = ctx.providers.payment;
     const providerStatus = payment.configured ? 'pending_provider' : 'pending_manual_review';
-    await ctx.db.run(
-      `INSERT INTO point_purchases
-        (id,captain_id,points,amount,status,payment_reference,provider,provider_status,currency,idempotency_key,created_at,updated_at)
-       VALUES(?,?,?,?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
-      purchaseId, user.id, points, amount, body.paymentReference || null,
-      payment.provider, providerStatus, payment.currency, idempotencyKey, stamp, stamp,
-    );
-    await ctx.audit(user.id, 'point_purchase', purchaseId, 'created_pending_payment', { points, amount, provider: payment.provider, providerStatus });
+    try {
+      await ctx.db.batch([
+        [`INSERT INTO point_purchases
+          (id,captain_id,points,amount,status,payment_reference,provider,provider_status,currency,idempotency_key,expires_at,created_at,updated_at)
+         VALUES(?,?,?,?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [purchaseId, user.id, points, amount, paymentReference || null,
+            payment.provider, providerStatus, payment.currency, idempotencyKey, expiresAt, stamp, stamp]],
+        ['INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)',
+          [newId('aud'), user.id, 'point_purchase', purchaseId, 'created_pending_payment',
+            JSON.stringify({ points, amount, provider: payment.provider, providerStatus, expiresAt }), stamp]],
+      ]);
+    } catch (error) {
+      const duplicate = await ctx.db.one('SELECT * FROM point_purchases WHERE idempotency_key=?', idempotencyKey);
+      if (duplicate && duplicate.captain_id === user.id && duplicate.points === points) {
+        return json(request, 200, { purchase: ctx.purchaseView(duplicate), duplicatePrevented: true, message: 'طلب الشراء مسجل بالفعل.' });
+      }
+      if (duplicate) throw httpError(409, 'مفتاح عدم التكرار مستخدم لطلب مختلف', 'idempotency_key_conflict');
+      throw error;
+    }
     return json(request, 201, {
       purchase: ctx.purchaseView(await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', purchaseId)),
       message: payment.configured ? 'تم إنشاء طلب الشراء بانتظار تأكيد بوابة الدفع.'
@@ -3587,7 +3803,7 @@ export async function handleRequest(request, env = {}) {
         ctx.db.one("SELECT COUNT(*) c FROM orders WHERE status='completed'"),
         ctx.db.one("SELECT COUNT(*) c FROM complaints WHERE status IN ('open','reviewing')"),
         ctx.db.one("SELECT COALESCE(SUM(-amount),0) s FROM ledger WHERE type='platform_fee'"),
-        ctx.db.one("SELECT COUNT(*) c FROM point_purchases WHERE status='pending'"),
+        ctx.db.one("SELECT COUNT(*) c FROM point_purchases WHERE status IN ('pending','disputed')"),
         ctx.db.one("SELECT COUNT(*) c FROM orders WHERE status='disputed'"),
         ctx.db.one("SELECT COUNT(*) c FROM users WHERE verification_status='changes_requested' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))"),
         ctx.db.one("SELECT COUNT(*) c FROM users WHERE verification_status='rejected' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))"),
@@ -3741,27 +3957,33 @@ export async function handleRequest(request, env = {}) {
       return json(request, 200, { user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', userId)) });
     }
 
-    const adminPurchase = pathname.match(/^\/api\/admin\/point-purchases\/([^/]+)\/(confirm|reject)$/);
+    const adminPurchase = pathname.match(/^\/api\/admin\/point-purchases\/([^/]+)\/(confirm|reject|fail|expire|refund|dispute)$/);
     if (method === 'POST' && adminPurchase) {
       const [, purchaseId, action] = adminPurchase;
+      await ctx.expirePointPurchases(purchaseId);
       const purchase = await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', purchaseId);
       if (!purchase) throw httpError(404, 'طلب الشراء غير موجود');
-      if (purchase.status === 'pending') {
-        let changed = false;
-        if (action === 'confirm') {
-          changed = await ctx.confirmPointPurchase(purchase, user.id, 'manual_admin_fallback', body.paymentReference || null);
-        } else {
-          const result = await ctx.db.run(
-            "UPDATE point_purchases SET status='rejected', confirmed_by=?, provider_status='admin_rejected', updated_at=? WHERE id=? AND status='pending'",
-            user.id, nowIso(), purchaseId,
-          );
-          changed = changesOf(result) > 0;
-        }
-        if (changed) await ctx.audit(user.id, 'point_purchase', purchaseId, `admin_${action}`, {
-          points: purchase.points, amount: purchase.amount, method: 'manual_admin_fallback',
-          note: String(body.note || '').trim().slice(0, 500) || null,
-        });
+      if (purchase.captain_id === user.id) {
+        throw httpError(403, 'لا يمكنك تأكيد أو مراجعة شراء نقاطك بنفسك', 'self_purchase_review_forbidden');
       }
+      const note = String(body.note || '').trim().slice(0, 500);
+      const reference = body.transferReference || body.paymentReference || null;
+      let changed = false;
+      if (action === 'confirm') {
+        if (purchase.status === 'confirmed') {
+          const transferReference = ctx.cleanPurchaseReference(reference);
+          if (!ctx.validPurchaseReference(transferReference)) throw httpError(422, 'مرجع التحويل مطلوب لتأكيد الشراء يدويًا', 'transfer_reference_required');
+          if (purchase.transfer_reference && purchase.transfer_reference !== transferReference) throw httpError(409, 'مرجع التحويل لا يطابق التأكيد السابق', 'transfer_reference_mismatch');
+        } else changed = await ctx.confirmPointPurchase(purchase, user.id, 'manual_admin_fallback', reference);
+      } else {
+        if (['reject', 'fail', 'dispute', 'refund'].includes(action) && note.length < 3) {
+          throw httpError(422, 'اكتب سبب الإجراء', 'purchase_action_reason_required');
+        }
+        changed = (await ctx.transitionPointPurchase(purchase, user.id, action, { reason: note, reference })).changed;
+      }
+      if (changed) await ctx.audit(user.id, 'point_purchase', purchaseId, `admin_${action}`, {
+        points: purchase.points, amount: purchase.amount, method: 'manual_admin_fallback', note: note || null,
+      });
       return json(request, 200, {
         purchase: ctx.purchaseView(await ctx.db.one('SELECT * FROM point_purchases WHERE id=?', purchaseId)),
       });
@@ -3943,6 +4165,10 @@ export async function handleRequest(request, env = {}) {
 
 export default {
   async scheduled(controller, env, ctx) {
+    ctx.waitUntil(processPointPurchaseExpiry(env).catch((error) => {
+      console.error(JSON.stringify({ level: 'error', code: error?.code || 'point_purchase_expiry_failed',
+        error: 'Point purchase expiry failed' }));
+    }));
     ctx.waitUntil(processNotificationDeliveries(env).catch((error) => {
       console.error(JSON.stringify({ level: 'error', code: error?.code || 'fcm_worker_failed',
         error: 'FCM outbox processing failed' }));

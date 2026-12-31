@@ -62,8 +62,8 @@
 ## نقاط الكابتن
 
 - `GET /api/captain/points`
-- `POST /api/captain/points/purchase` — `{ points, idempotencyKey? }` أو ترويسة `Idempotency-Key`، السعر 5 جنيهات للنقطة، والحالة `pending` مع `checkout.status` إما `pending_provider` أو `pending_manual_review` حتى webhook موقّع مطابق أو تأكيد إدارة.
-- `POST /api/webhooks/payment/:provider` — HMAC على raw body مع timestamp، وidempotency على `(provider,event_id)`؛ راجع `docs/PROVIDERS.md`.
+- `POST /api/captain/points/purchase` — `{ points, idempotencyKey, paymentReference? }` أو ترويسة `Idempotency-Key`؛ المفتاح إلزامي (8–160 حرفًا آمنًا) وإعادة نفس المفتاح/الطلب ترجع نفس الشراء، واستخدامه لطلب مختلف `409`. السعر 5 جنيهات للنقطة، والحساب النشط فقط، والطلب `pending` لمدة 24 ساعة ثم `expired`، مع `checkout.status` إما `pending_provider` أو `pending_manual_review`. لا نقاط قبل webhook موقّع مطابق أو تأكيد إدارة.
+- `POST /api/webhooks/payment/:provider` — HMAC على raw body مع timestamp، وidempotency على `(provider,event_id)`. يلزم تطابق `provider` و`providerCheckoutId` المحفوظ والمبلغ والعملة؛ أي اختلاف `rejected_mismatch` بلا نقاط. الحالات المدعومة `confirmed/failed/expired/rejected/disputed/refunded/pending`؛ راجع `docs/PROVIDERS.md`.
 
 ## الكوبونات
 
@@ -77,7 +77,7 @@
 - `GET /api/admin/documents/:id` — عرض صورة مستند للإدارة فقط مع تدقيق كل عرض؛ ممنوع على صاحب المستند نفسه حتى لو كان مديرًا (`403 self_review_forbidden`).
 - `POST /api/admin/documents/:id/review` — `{ status: approved|rejected, note?, expiresAt? }` للمستند `pending` فقط؛ الرفض يتطلب سببًا، و`expiresAt` عند القبول يجب أن يكون مستقبليًا، وكل قرار مدقق ويُبلَّغ الكابتن. المستند المنتهي يتحول إلى `expired` ويعيد حسابًا موثقًا إلى `pending`.
 - `POST /api/admin/users/:id/verify|reject-verification|request-verification-changes|suspend|activate|lift-order-suspension` — قرارات التحقق من `pending` فقط وممنوعة على الحساب نفسه؛ `verify` يتطلب قبول كل المستندات المطلوبة دون انتهاء، وإلا `409 captain_documents_incomplete` مع `missingDocuments/documentStatuses`. الرفض/طلب التعديل يتطلبان `note` ويُبلَّغ الكابتن.
-- `POST /api/admin/point-purchases/:id/confirm|reject` — بديل يدوي مدقق؛ التأكيد لا يضيف النقاط مرتين.
+- `POST /api/admin/point-purchases/:id/confirm|reject|fail|expire|refund|dispute` — بديل يدوي مدقق دون مزود. التأكيد والاسترداد يتطلبان `transferReference` فريدًا (والمطابق لمرجع الكابتن إن سجّله)، والرفض/الفشل/النزاع/الاسترداد يتطلب `note`. ممنوع على صاحب الشراء مراجعة شرائه بنفسه حتى لو متعدد الأدوار (`403 self_purchase_review_forbidden`)، ولا تُضاف نقاط لحساب غير نشط. التأكيد في Worker batch ذري واحد (claim+محفظة+ledger+تدقيق+إشعار/outbox) فلا إضافة مزدوجة ولا حالة مؤكدة بلا سجل. الاسترداد يخصم النقاط ويسجل ledger سالبًا؛ إن استُخدمت النقاط يتحول إلى `disputed` بدل رصيد سالب.
 - `POST /api/admin/users/:id/phone-verification/confirm|reject` — بديل يدوي لتوثيق الهاتف، يتطلب `note`.
 - `POST /api/admin/fee-tiers` — إضافة شريحة غير متداخلة، خصوصًا فوق 200 جنيه.
 - `POST /api/admin/fee-tiers/:id/deactivate` — تعطيل شريحة مع تدقيق؛ الأجور داخلها تحتاج بديلًا قبل قبول عروضها.

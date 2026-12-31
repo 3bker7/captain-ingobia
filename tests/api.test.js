@@ -126,11 +126,11 @@ test('three free negotiations, fourth blocked, paid point costs 5 and duplicate 
   const blocked = await req(`/api/orders/${fourthOrder.id}/offers`, { method: 'POST', token: captain.token,
     body: { kind: 'negotiate', fare: 70, idempotencyKey: 'blocked-neg' } });
   assert.equal(blocked.status, 402);
-  const purchase = await req('/api/captain/points/purchase', { method: 'POST', token: captain.token, body: { points: 1 } });
+  const purchase = await req('/api/captain/points/purchase', { method: 'POST', token: captain.token, body: { points: 1, idempotencyKey: 'api-point-purchase-1', paymentReference: 'TRX-API-1' } });
   assert.equal(purchase.status, 201);
   assert.equal(purchase.data.purchase.amount, 5);
   assert.equal(purchase.data.purchase.status, 'pending');
-  const confirmed = await req(`/api/admin/point-purchases/${purchase.data.purchase.id}/confirm`, { method: 'POST', token: adminToken, body: {} });
+  const confirmed = await req(`/api/admin/point-purchases/${purchase.data.purchase.id}/confirm`, { method: 'POST', token: adminToken, body: { transferReference: 'TRX-API-1' } });
   assert.equal(confirmed.status, 200);
   const paidOffer = await req(`/api/orders/${fourthOrder.id}/offers`, { method: 'POST', token: captain.token,
     body: { kind: 'negotiate', fare: 70, idempotencyKey: 'paid-neg' } });

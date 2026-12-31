@@ -5,8 +5,8 @@
 ## الحالة الحالية
 
 - `GET /api/config` يعيد `providers.payment` و`providers.phoneVerification` و`providers.push` دون أي سر، مع `configured` و`adapterImplemented` و`mode`. محول FCM HTTP v1 منفذ فعليًا، بينما الدفع وOTP ما زالا بلا adapter مزود.
-- شراء نقاط التفاوض ينشئ `point_purchases.status = pending` دائمًا، مع `provider_status` إما `pending_provider` أو `pending_manual_review`، و`currency = EGP`، ودعم `Idempotency-Key` حتى لا يتكرر الشراء عند إعادة المحاولة.
-- لا تُضاف النقاط إلا بعد webhook دفع موقّع ومطابق للمبلغ والعملة، أو تأكيد إدارة يدوي. التأكيد مشروط بأن الحالة ما زالت `pending`، وسجل ledger يستخدم مرجعًا فريدًا `point_purchase:<id>` لمنع الإضافة المزدوجة.
+- شراء نقاط التفاوض ينشئ `point_purchases.status = pending` دائمًا لحساب نشط فقط، مع `provider_status` إما `pending_provider` أو `pending_manual_review`، و`currency = EGP`، و`Idempotency-Key` إلزامي حتى لا يتكرر الشراء عند إعادة المحاولة، ومهلة 24 ساعة بعدها `expired` (كسولًا عند القراءة/الإجراء ودوريًا في Worker Cron).
+- لا تُضاف النقاط إلا بعد webhook دفع موقّع ومطابق للمزود و`provider_checkout_id` المحفوظ والمبلغ والعملة، أو تأكيد إدارة يدوي بمرجع تحويل فريد. ممنوع تأكيد/مراجعة صاحب الشراء لشرائه بنفسه، ولا إضافة لحساب موقوف/محذوف. تنفيذ Worker batch ذري واحد بمطالبة مشروطة و`fulfillment_token`: claim + محفظة + ledger (`point_purchase:<id>`) + تدقيق + إشعار/outbox؛ فشل أي جزء يرجع بالكل، والتزامن يضيف مرة واحدة. الحالات بلا مزود: `pending → confirmed/rejected/failed/expired/disputed` و`confirmed/disputed → refunded/disputed`؛ الاسترداد يخصم النقاط ويسجل `point_purchase_refund:<id>`، وإن استُخدمت النقاط يبقى `disputed` للمراجعة بدل رصيد سالب.
 - طلب التحقق من الهاتف ينشئ challenge بحالة `pending_provider` ولا يولّد أو يدّعي إرسال رمز قبل وجود adapter فعلي. التحقق برمز يعمل فقط عندما يحفظ adapter تجزئة الرمز `code_hash`؛ الرمز نفسه لا يُحفظ.
 - تسجيل جهاز FCM يحفظ token على الخادم فقط ولا يعيده في API. الإشعارات الداخلية تنشئ صفوف outbox في `notification_deliveries` بحالة `pending_provider` أو `skipped_provider_not_configured`، ولا تُعلَّم `sent` قبل رد حقيقي من FCM.
 
@@ -62,7 +62,7 @@ PushAdapter.send({ token, platform, title, body, data, idempotencyKey })
 
 - `provider_events` فريد على `(provider,event_id)`؛ إعادة إرسال الحدث ترجع `duplicate: true` ولا تضيف نقاطًا مرة أخرى.
 - لا يُحفظ جسم الحدث الخام، بل `payload_hash` فقط.
-- حالة `paid/succeeded/confirmed` لا تؤكد الشراء إلا إذا طابقت المبلغ والعملة. عدم التطابق يسجل `rejected_mismatch` ويرفع fraud flag.
+- حالة `paid/succeeded/confirmed` لا تؤكد الشراء إلا إذا طابقت المزود و`providerCheckoutId` المحفوظ أصلًا والمبلغ والعملة؛ حدث بلا checkout محفوظ أو بcheckout مختلف لا يضيف نقاطًا. عدم التطابق يسجل `rejected_mismatch` ويرفع fraud flag. `failed/expired/rejected/disputed/refunded` تنقل الحالة بنفس شروط التطابق، والاسترداد المزودي يخصم النقاط أو يحوّل لنزاع إن استُخدمت.
 - إذا كان للمزود المختار مخطط توقيع مختلف، يجب أن يتحقق adapter منه على raw bytes قبل التطبيع، وألا يُضعف هذا العقد.
 
 ## التحقق من الهاتف
