@@ -47,6 +47,11 @@ export function hasGrantedRole(user, role) {
 const MAX_JSON_BYTES = 3_500_000;
 const rateBuckets = new Map();
 export const APP_VERSION = '0.1.0';
+export const androidAppConfig = (env = {}) => ({
+  latestVersionCode: Number(env.ANDROID_LATEST_VERSION_CODE || 3),
+  latestVersionName: env.ANDROID_LATEST_VERSION_NAME || '1.2',
+  downloadUrl: env.ANDROID_DOWNLOAD_URL || 'https://ingobia.pages.dev/download/captain-ingobia.apk',
+});
 export const RATE_LIMITS = {
   register: { limit: 30, windowMs: 15 * 60 * 1000 },
   login: { limit: 20, windowMs: 15 * 60 * 1000 },
@@ -1490,7 +1495,7 @@ export async function handleRequest(request, env = {}) {
   if (method === 'GET' && pathname === '/api/config') {
     const tiers = await ctx.feeTiers();
     return json(request, 200, {
-      appName: 'انجوبيا', version: env.APP_VERSION || APP_VERSION, build: env.BUILD_SHA || env.GIT_SHA || null,
+      appName: 'انجوبيا', version: env.APP_VERSION || APP_VERSION, build: env.BUILD_SHA || env.GIT_SHA || null, androidApp: androidAppConfig(env),
       minCaptainFare: MIN_CAPTAIN_FARE,
       freeNegotiationsPerDay: FREE_NEGOTIATIONS_PER_DAY,
       extraNegotiationPrice: EXTRA_NEGOTIATION_PRICE,

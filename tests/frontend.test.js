@@ -211,9 +211,10 @@ test('Google auth is a single-attempt state machine with no automatic loop', () 
   assert.match(app, /GOOGLE_PENDING_TTL_MS/);
   assert.match(app, /attemptId:/);
   assert.match(app, /if \(\['starting', 'redirecting', 'returning', 'exchanging', 'done'\]\.includes\(state\.googleAuthState\)\) return;/);
-  assert.match(app, /Consume before any await\/exchange/);
-  assert.ok(app.indexOf('clearGooglePending();\n    state.googleAuthState = \'returning\';')
-    < app.indexOf('await window.ingobiaGoogleRedirectToken()'));
+  assert.match(app, /Do not clear the pending attempt before token exchange succeeds/);
+  assert.match(app, /googlePendingFromUrl/);
+  assert.match(app, /localStorage, sessionStorage/);
+  assert.match(app, /failGoogleReturn/);
   assert.match(app, /Backend success is the commit point/);
   assert.match(app, /try \{ await loadOrders\(\); \} catch/);
   assert.match(googleAuth, /preferRedirect/);
@@ -365,13 +366,15 @@ test('blank-page regression: shell renders even if API hangs, Google module is a
 });
 
 
-test('startup performance: lazy Firebase, non-blocking font, idle rankings/SW, parallel boot', () => {
+test('startup performance: lazy Firebase, consistent swap font, idle rankings/SW, parallel boot', () => {
   // Firebase must not be a static import graph ahead of app.js paint.
   assert.doesNotMatch(googleAuth, /^import .*firebase/m);
   assert.match(googleAuth, /import\(FIREBASE_APP_URL\)/);
   assert.match(googleAuth, /import\(FIREBASE_AUTH_URL\)/);
-  // Font never render-blocks; one family, swap display.
-  assert.match(index, /id="font-css"[^>]*media="print"/);
+  // One family loaded the same way every visit; display=swap avoids invisible text.
+  assert.match(index, /rel="preload" href="https:\/\/fonts\.googleapis\.com[^>]*as="style"/);
+  assert.match(index, /id="font-css"[^>]*rel="stylesheet"/);
+  assert.doesNotMatch(index, /id="font-css"[^>]*media="print"/);
   assert.match(index, /IBM\+Plex\+Sans\+Arabic:wght@400;700&display=swap/);
   assert.doesNotMatch(index, /Almarai/);
   assert.match(index, /rel="preload" href="\/assets\/app\.[a-f0-9]{12}\.min\.js" as="script"/);
@@ -382,7 +385,7 @@ test('startup performance: lazy Firebase, non-blocking font, idle rankings/SW, p
   // Boot: paint first, config+session parallel, rankings/SW idle-deferred,
   // Google redirect return prioritized over other boot requests.
   const boot = app.slice(app.indexOf('async function boot()'), app.indexOf('async function loadMe()'));
-  assert.ok(boot.indexOf('render(false);') < boot.indexOf('readGooglePending()'));
+  assert.ok(boot.indexOf('readGooglePending()') < boot.indexOf('render(false);'), 'pending Google return must paint auth, not guest home');
   assert.ok(boot.indexOf('consumeGoogleRedirect()') < boot.indexOf("api('/api/config')"));
   assert.match(boot, /Promise\.allSettled/);
   assert.doesNotMatch(boot, /await loadRankings\(\)/);

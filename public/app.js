@@ -1,7 +1,7 @@
 'use strict';
 
 const safeStorageGet = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
-const safeStorageSet = (key, value) => { try { localStorage.setItem(key, value); } catch { /* in-memory state still works */ } };
+const safeStorageSet = (key, value) => { try { localStorage.setItem(key, value); return localStorage.getItem(key) === value; } catch { return false; } };
 const safeStorageRemove = (key) => { try { localStorage.removeItem(key); } catch { /* storage unavailable */ } };
 
 const savedLocation = (() => {
@@ -21,14 +21,14 @@ const state = {
   token: safeStorageGet('ingobia_token') || '',
   apiBase: window.CAPTAIN_INGOBIA_API_BASE || '', // api-config.js is authoritative; stale overrides are cleared there
   user: null, points: null, notifications: [], unreadNotifications: 0, config: null,
-  view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
+  view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide', '/trust': 'trust', '/account-deletion': 'accountDeletion' })[location.pathname] || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
   registerRole: 'customer', captainDocuments: [], captainDocumentUploadsEnabled: false, myComplaints: [], adminDocumentPreview: null,
   myOrders: [], openOrders: [], savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: [], admin: null, places: [], placesAttribution: '', geoStatus: {}, addressPin: null,
   createStep: 1, draft: { ...emptyDraft(), ...(savedDraft || {}), ...({ purchase: { type: 'purchase' }, ride: { type: 'ride', purchaseEstimate: '0' } }[new URLSearchParams(location.search).get('service')] || {}) },
   pendingCreate: false, locationEdit: false, location: savedLocation,
   ordersFilter: 'active', online: navigator.onLine !== false,
-  installPrompt: null, installHelpOpen: false, installDismissed: safeStorageGet('ingobia_install_dismissed') === '1',
-  googleAuthState: 'idle', googleAttemptId: null, // idle|starting|redirecting|returning|exchanging|done|failed
+  installPrompt: null, installHelpOpen: false, homeQuery: '', updateDismissedVersion: Number(safeStorageGet('ingobia_update_dismissed_version') || 0), installDismissed: safeStorageGet('ingobia_install_dismissed') === '1',
+  googleAuthState: 'idle', googleAttemptId: null, googleAuthError: '', // idle|starting|redirecting|returning|exchanging|done|failed
 };
 const app = document.getElementById('app');
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -195,7 +195,7 @@ async function api(path, options = {}) {
   return data;
 }
 const formData = (form) => Object.fromEntries(new FormData(form).entries());
-const viewRoutes = { privacy: '/privacy', customerTerms: '/customer-terms', captainGuide: '/captain-guide' };
+const viewRoutes = { privacy: '/privacy', customerTerms: '/customer-terms', captainGuide: '/captain-guide', trust: '/trust', accountDeletion: '/account-deletion' };
 function setView(view) {
   state.view = view;
   const route = viewRoutes[view] || '/';
@@ -207,7 +207,7 @@ function setView(view) {
   else document.getElementById('main-content')?.focus({ preventScroll: true });
 }
 window.addEventListener('popstate', () => {
-  state.view = ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || 'home';
+  state.view = ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide', '/trust': 'trust', '/account-deletion': 'accountDeletion' })[location.pathname] || 'home';
   render();
 });
 function saveDraft() { safeStorageSet('ingobia_order_draft', JSON.stringify(state.draft)); }
@@ -244,27 +244,86 @@ function googleErrorMessage(error) {
 const GOOGLE_PENDING_KEY = 'ingobia_google_pending';
 const GOOGLE_PENDING_TTL_MS = 10 * 60 * 1000;
 let googleRedirectConsumePromise = null;
-function googleStorage() {
-  try { sessionStorage.setItem('__ingobia_probe', '1'); sessionStorage.removeItem('__ingobia_probe'); return sessionStorage; }
-  catch { try { return localStorage; } catch { return null; } }
-}
-function readGooglePending() {
+function googlePendingFromUrl() {
   try {
-    const pending = JSON.parse(googleStorage()?.getItem(GOOGLE_PENDING_KEY) || 'null');
-    if (!pending?.attemptId || !pending?.startedAt) return null;
-    if (Date.now() - Number(pending.startedAt) > GOOGLE_PENDING_TTL_MS) { clearGooglePending(); return null; }
-    return pending;
+    const params = new URLSearchParams(location.search);
+    const attemptId = params.get('googleAuth') || '';
+    const startedAt = Number(String(attemptId).split('-')[0]);
+    if (!attemptId || !Number.isFinite(startedAt)) return null;
+    return {
+      attemptId, startedAt, stage: 'redirecting',
+      role: params.get('googleRole') === 'captain' ? 'captain' : 'customer',
+      pendingCreate: params.get('googlePendingCreate') === '1',
+      fromUrl: true,
+      expired: Date.now() - startedAt > GOOGLE_PENDING_TTL_MS,
+    };
   } catch { return null; }
 }
-function writeGooglePending(pending) { try { googleStorage()?.setItem(GOOGLE_PENDING_KEY, JSON.stringify(pending)); } catch { /* in-memory state still guards this page */ } }
+function markGoogleReturnUrl(pending) {
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('googleAuth', pending.attemptId);
+    url.searchParams.set('googleRole', pending.role || 'customer');
+    if (pending.pendingCreate) url.searchParams.set('googlePendingCreate', '1');
+    else url.searchParams.delete('googlePendingCreate');
+    history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch { /* mirrored storage below is the other recovery path */ }
+}
+function clearGoogleReturnUrl() {
+  try {
+    const url = new URL(location.href);
+    if (!url.searchParams.has('googleAuth')) return;
+    url.searchParams.delete('googleAuth');
+    url.searchParams.delete('googleRole');
+    url.searchParams.delete('googlePendingCreate');
+    history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch { /* URL cleanup is cosmetic after auth resolves */ }
+}
+function readGooglePending() {
+  const candidates = [];
+  // Mirror in localStorage AND sessionStorage: Brave/in-app browsers can
+  // return from Google in a different tab/context where sessionStorage is
+  // empty. Reading only sessionStorage made a successful Google return look
+  // like a guest home page because getRedirectResult was never called.
+  for (const store of [localStorage, sessionStorage]) {
+    try {
+      const pending = JSON.parse(store.getItem(GOOGLE_PENDING_KEY) || 'null');
+      if (pending?.attemptId && pending?.startedAt) candidates.push(pending);
+    } catch { /* try the other store / URL marker */ }
+  }
+  const urlPending = googlePendingFromUrl();
+  if (urlPending) candidates.push(urlPending);
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => Number(b.startedAt) - Number(a.startedAt));
+  const pending = candidates[0];
+  if (Date.now() - Number(pending.startedAt) > GOOGLE_PENDING_TTL_MS) {
+    return { ...pending, expired: true };
+  }
+  return pending;
+}
+function writeGooglePending(pending) {
+  const value = JSON.stringify(pending);
+  for (const store of [localStorage, sessionStorage]) {
+    try { store.setItem(GOOGLE_PENDING_KEY, value); } catch { /* URL marker remains */ }
+  }
+  markGoogleReturnUrl(pending);
+}
 function clearGooglePending() {
   for (const store of [sessionStorage, localStorage]) {
     try { store.removeItem(GOOGLE_PENDING_KEY); } catch { /* storage unavailable */ }
   }
+  clearGoogleReturnUrl();
+}
+function failGoogleReturn(message) {
+  state.googleAuthState = 'failed';
+  state.googleAuthError = message;
+  clearGooglePending();
+  setView('auth');
+  toast(message);
 }
 async function finishGoogleSignIn(idToken, options = {}) {
   if (state.googleAuthState === 'exchanging' || state.googleAuthState === 'done') return;
-  state.googleAuthState = 'exchanging';
+  state.googleAuthState = 'exchanging'; state.googleAuthError = '';
   const role = options.role || state.registerRole || 'customer';
   let result;
   try {
@@ -272,60 +331,73 @@ async function finishGoogleSignIn(idToken, options = {}) {
       method: 'POST',
       body: { idToken, role },
     });
+    if (!result?.token || !result?.user?.id || !result?.user?.role) {
+      const error = new Error('تعذر إكمال الدخول دلوقتي. جرّب تاني بعد لحظات.');
+      error.code = 'google_backend_unavailable';
+      throw error;
+    }
   } catch (error) {
     state.googleAuthState = 'failed';
+    state.googleAuthError = googleErrorMessage(error);
     throw error;
   }
   // Backend success is the commit point. A later orders/profile refresh
   // failure must never turn a completed sign-in into another Google loop.
   state.googleAuthState = 'done';
   state.token = result.token; state.user = result.user; state.points = result.points;
-  safeStorageSet('ingobia_token', state.token);
+  const sessionPersisted = safeStorageSet('ingobia_token', state.token);
+  if (!sessionPersisted) {
+    // Keep the in-memory session for this page, but never pretend a reload
+    // will stay signed in when the browser blocks storage.
+    state.googleAuthError = 'دخلت حسابك، لكن المتصفح مانع حفظ الجلسة بعد إعادة الفتح.';
+  }
   clearGooglePending();
   try { await loadOrders(); } catch { /* refresh interval will retry data, not auth */ }
-  if (result.user.role === 'customer' && profileIncomplete(result.user)) {
-    // Keep the guest draft and pendingCreate intact; completion returns to step 3.
-    setView('profile');
-  } else if (state.pendingCreate && result.user.role === 'customer') {
+  if (state.pendingCreate && result.user.role === 'customer' && !profileIncomplete(result.user)) {
     state.pendingCreate = false; state.createStep = 3; setView('create');
-  } else if (result.user.role === 'captain' && captainProfileIncomplete(result.user)) setView('profile');
-  else setView(PRIVILEGED_ROLES.includes(result.user.role) ? 'admin' : 'home');
-  toast(`أهلًا ${result.user.name}`);
+  } else {
+    // A Google return must visibly land in the account/completion screen.
+    // Sending a complete user to guest-looking home made successful sign-in
+    // indistinguishable from not being registered.
+    setView('profile');
+  }
+  toast(`أهلًا ${result.user.name}، أنت داخل حسابك`);
 }
 function consumeGoogleRedirect() {
   if (googleRedirectConsumePromise) return googleRedirectConsumePromise;
   googleRedirectConsumePromise = (async () => {
     const pending = readGooglePending();
     if (!pending) return;
-    // Consume before any await/exchange: reloads and duplicate boot calls
-    // can never replay the same redirect attempt.
-    clearGooglePending();
+    state.googleAttemptId = pending.attemptId;
+    state.pendingCreate = Boolean(pending.pendingCreate);
+    state.registerRole = pending.role || 'customer';
+    if (pending.expired) {
+      failGoogleReturn('محاولة الدخول انتهت. اضغط المتابعة باستخدام Google مرة واحدة تاني.');
+      return;
+    }
+    // Do not clear the pending attempt before token exchange succeeds. If
+    // the page reloads or the exchange request fails, the mirrored pending
+    // attempt + URL marker let boot recover instead of dropping to guest home.
     state.googleAuthState = 'returning';
+    state.view = 'auth';
+    render(false);
     for (let i = 0; i < 50 && !window.ingobiaGoogleRedirectToken; i++) {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     if (!window.ingobiaGoogleRedirectToken) {
-      state.googleAuthState = 'failed';
-      setView('auth');
-      toast('تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني بعد لحظات.');
+      failGoogleReturn('تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني بعد لحظات.');
       return;
     }
     try {
       const idToken = await window.ingobiaGoogleRedirectToken();
       if (!idToken) {
-        state.googleAuthState = 'failed';
-        setView('auth');
-        toast('محاولة الدخول لم تكتمل. اضغط المتابعة باستخدام Google مرة واحدة تاني.');
+        failGoogleReturn('محاولة الدخول لم تكتمل. اضغط المتابعة باستخدام Google مرة واحدة تاني.');
         return;
       }
-      state.googleAttemptId = pending.attemptId;
-      state.pendingCreate = Boolean(pending.pendingCreate);
-      state.registerRole = pending.role || 'customer';
+      writeGooglePending({ ...pending, stage: 'exchanging' });
       await finishGoogleSignIn(idToken, pending);
     } catch (error) {
-      state.googleAuthState = 'failed';
-      setView('auth');
-      toast(googleErrorMessage(error));
+      failGoogleReturn(googleErrorMessage(error));
     }
   })();
   return googleRedirectConsumePromise;
@@ -344,9 +416,8 @@ function whenIdle(callback, timeout = 2000) {
   else setTimeout(callback, Math.min(timeout, 800));
 }
 function loadDeferredAssets() {
-  // Font CSS was media=print so it never blocked first paint.
-  const font = document.getElementById('font-css');
-  if (font) font.media = 'all';
+  // IBM Plex Sans Arabic is declared once in index.html with display=swap;
+  // there is no second family or idle-time font flip to mismatch the UI.
   // Native bridge is dead weight on web/PWA; only Capacitor needs it.
   const isNative = Boolean(window.Capacitor?.isNativePlatform?.())
     || location.protocol === 'capacitor:' || location.protocol === 'file:';
@@ -358,6 +429,7 @@ function loadDeferredAssets() {
   }
 }
 async function boot() {
+  if (readGooglePending()) { state.view = 'auth'; state.googleAuthState = 'returning'; }
   render(false);
   whenIdle(loadDeferredAssets, 1200);
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
@@ -403,7 +475,12 @@ async function boot() {
   }, 20000);
 }
 async function loadMe() {
-  const data = await api('/api/me');
+  let data;
+  try { data = await api('/api/me'); }
+  catch (error) {
+    if (error?.status === 401) { state.token = ''; state.user = null; safeStorageRemove('ingobia_token'); }
+    throw error;
+  }
   state.user = data.user; state.points = data.points; state.notifications = data.notifications || []; state.unreadNotifications = data.unreadNotifications ?? state.notifications.filter((n) => !n.is_read).length;
 }
 async function loadOrders() {
@@ -482,7 +559,7 @@ function navItems() {
   ];
 }
 function isStandaloneApp() {
-  return window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  return window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
 }
 function installInstructions() {
   const ua = navigator.userAgent || '';
@@ -503,13 +580,39 @@ function installInstructions() {
   if (isEdge || isBrave || /Chrome|Chromium/i.test(ua)) return ['افتح قائمة المتصفح ⋮ أو أيقونة التثبيت في شريط العنوان.', 'اختر «تثبيت انجوبيا».', 'أكّد التثبيت.'];
   return ['افتح قائمة المتصفح.', 'اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية» لو ظهرت.', 'أكّد الإضافة.'];
 }
+const BUNDLED_ANDROID_VERSION_CODE = 3;
+const BUNDLED_ANDROID_VERSION_NAME = '1.2';
+const isNativeApp = () => Boolean(window.Capacitor?.isNativePlatform?.()) || location.protocol === 'capacitor:' || location.protocol === 'file:';
+const isAndroidDevice = () => /Android/i.test(navigator.userAgent || '');
+function androidUpdate() {
+  const latest = state.config?.androidApp;
+  const latestCode = Number(latest?.latestVersionCode || 0);
+  if (!isNativeApp() || !latestCode || latestCode <= BUNDLED_ANDROID_VERSION_CODE) return null;
+  if (state.updateDismissedVersion >= latestCode) return null;
+  return { ...latest, latestVersionCode: latestCode };
+}
+function updateBanner() {
+  const update = androidUpdate();
+  if (!update) return '';
+  const href = update.downloadUrl || 'https://ingobia.pages.dev/download/captain-ingobia.apk';
+  return `<div class="update-banner" role="status"><span><b>في تحديث جديد لانجوبيا ${esc(update.latestVersionName || '')}</b><small>نسختك الحالية ${BUNDLED_ANDROID_VERSION_NAME}. نزّل التحديث وثبّته فوق النسخة الحالية.</small></span><a class="btn small-btn" href="${esc(href)}" download>تنزيل التحديث</a><button class="ghost small-btn" data-action="dismiss-update" data-version="${update.latestVersionCode}">لاحقًا</button></div>`;
+}
+function apkHomeCard() {
+  if (isNativeApp() || isStandaloneApp()) return '';
+  if (isAndroidDevice()) return `<section class="apk-home-card" aria-label="تطبيق أندرويد">
+    ${icon('box')}<div><h2>تطبيق انجوبيا لأندرويد</h2><p>تنزيل مباشر APK، منفصل عن تثبيت الموقع كتطبيق ويب. الموقع يفضل متاحًا من غير تثبيت.</p></div>
+    <a class="btn" href="/download/captain-ingobia.apk" download>تنزيل APK</a></section>`;
+  return `<section class="apk-home-card" aria-label="تطبيق انجوبيا">
+    ${icon('shield')}<div><h2>انجوبيا على جهازك</h2><p>ملف APK مخصص لأندرويد فقط. على جهازك الحالي تقدر تستخدم الموقع أو تثبّته كتطبيق ويب من حسابك.</p></div>
+    <button class="btn light" data-view="profile">طريقة التثبيت</button></section>`;
+}
 function installCard() {
-  if (isStandaloneApp() || window.Capacitor?.isNativePlatform?.()) return '';
-  const isAndroid = /Android/i.test(navigator.userAgent || '');
+  if (isStandaloneApp() || isNativeApp()) return '';
+  const isAndroid = isAndroidDevice();
   return `<section class="form-card install-card"><h2>تثبيت انجوبيا</h2>
     <p class="one-line">افتحها من شاشة جهازك زي أي تطبيق.</p>
     ${isAndroid ? `<a class="btn wide" href="/download/captain-ingobia.apk" download>تنزيل تطبيق أندرويد (APK)</a>
-    <p class="one-line">بعد التنزيل افتح الملف، ولو أندرويد سألك اسمح بالتثبيت من المتصفح. الموقع يفضل شغال زي ما هو لو مش عايز تثبّت.</p>` : ''}
+    <p class="one-line">بعد التنزيل افتح الملف، ولو أندرويد سألك اسمح بالتثبيت من المتصفح. لو عندك نسخة تجريبية قديمة من انجوبيا، احذفها الأول قبل تثبيت النسخة دي. الموقع يفضل شغال زي ما هو لو مش عايز تثبّت.</p>` : ''}
     ${state.installPrompt ? '<button class="btn wide" data-action="install-app">تثبيت الآن</button>'
       : `<button class="btn light wide" data-action="toggle-install-help" aria-expanded="${state.installHelpOpen}">طريقة التثبيت على جهازي</button>
         ${state.installHelpOpen ? `<ol class="install-steps">${installInstructions().map((step) => `<li>${esc(step)}</li>`).join('')}</ol>` : ''}`}
@@ -527,12 +630,15 @@ function shell(content) {
       </div>
     </header>
     ${!state.online ? '<div class="connection-banner" role="status">مفيش إنترنت دلوقتي — تقدر تراجع طلبك، والإرسال هيشتغل لما النت يرجع.</div>' : ''}
+    ${updateBanner()}
     ${!authScreen && state.view === 'home' && state.installPrompt && !state.installDismissed ? `<div class="install-banner" role="status"><span><b>ثبّت انجوبيا</b><small>افتحها بسرعة من شاشة موبايلك</small></span><button class="btn small-btn" data-action="install-app">تثبيت</button><button class="ghost small-btn" data-action="dismiss-install" aria-label="إخفاء اقتراح التثبيت">لاحقًا</button></div>` : ''}
     <main class="wrap ${authScreen ? 'auth-main' : ''}" id="main-content" tabindex="-1">${content}
       ${authScreen ? '' : `<footer class="site-footer"><nav aria-label="روابط مهمة">
         <a href="/privacy" data-view="privacy">سياسة الخصوصية</a>
         <a href="/customer-terms" data-view="customerTerms">بنود العملاء</a>
-        <a href="/captain-guide" data-view="captainGuide">دليل الكباتن</a></nav>
+        <a href="/captain-guide" data-view="captainGuide">دليل الكباتن</a>
+        <a href="/trust" data-view="trust">الثقة والترتيب</a>
+        <a href="/account-deletion" data-view="accountDeletion">حذف الحساب</a></nav>
       </footer>`}
     </main>
     ${authScreen ? '' : `<nav class="bottom-nav" aria-label="التنقل الرئيسي">${navItems().map(([view, label, ic]) => `
@@ -637,9 +743,11 @@ function homeCustomer() {
     ${withOffers.length ? `<button class="offers-banner" data-view="orders">${icon('bell')}<span><b>وصلتك عروض</b><small>${withOffers.reduce((n, o) => n + pendingOffers(o).length, 0)} عرض مستني اختيارك</small></span>${icon('chevron')}</button>` : ''}
     <form id="home-search" class="search-box" role="search">
       ${icon('search')}<label class="sr-only" for="home-query">عايز إيه النهارده؟</label>
-      <input id="home-query" name="query" placeholder="عايز إيه النهارده؟" autocomplete="off">
-      <button class="btn small-btn">اطلب</button>
+      <input id="home-query" name="query" placeholder="عايز إيه النهارده؟" autocomplete="off" value="${esc(state.homeQuery)}" enterkeyhint="go">
+      <button type="button" class="search-clear" data-action="clear-home-search" aria-label="مسح البحث" ${state.homeQuery ? '' : 'hidden'}>×</button>
+      <button type="submit" class="btn small-btn">اطلب</button>
     </form>
+    <p class="home-search-hint">اكتب احتياجك واضغط «اطلب» أو Enter، وهنبدأ «اشتريلي» وهو مكتوب جاهز.</p>
     <section class="hero-actions three" aria-label="خدمات انجوبيا">
       <button class="hero-action hero-ride" data-action="start-ride">${icon('car')}<b>وصلني</b><small>تاكسي وعربية وميكروباص وموتسيكل</small></button>
       <button class="hero-action" data-action="start-purchase">${icon('bag')}<b>اشتريلي</b><small>كابتن يشتري لك</small></button>
@@ -656,8 +764,9 @@ function homeCustomer() {
       <button data-recent-place="${esc(place.orderId)}" data-recent-kind="pickup" data-recent-prefix="pickup">${icon('pin')}<span><b>${esc(place.name)}</b><small>${esc(place.address)}${place.useCount > 1 ? ` · طلبت منه ${place.useCount} مرات` : ''}</small></span>${icon('chevron')}</button>`).join('')}</div></section>` : ''}
     <section class="trust-row">
       <button data-view="rankings">${icon('star')}<span><b>أفضل الكباتن</b><small>حسب الأداء</small></span></button>
-      <button data-view="${state.user ? 'captainGuide' : 'auth'}">${icon('shield')}<span><b>${state.user ? 'دليل الكباتن' : 'سجّل حسابك'}</b><small>${state.user ? 'طريقة العمل والرسوم' : 'عشان تنشر طلبك'}</small></span></button>
-    </section>`;
+      <button data-view="trust">${icon('shield')}<span><b>الثقة والترتيب</b><small>إزاي بنحسبها ونحميك</small></span></button>
+    </section>
+    ${apkHomeCard()}`;
 }
 function captainHome() {
   const assigned = state.myOrders.filter((o) => isActive(o) && o.captain?.id === state.user.id);
@@ -724,6 +833,25 @@ function googleButton(label = 'المتابعة باستخدام Google') {
     <span class="google-g" aria-hidden="true">G</span><span>${busy ? 'جاري إكمال تسجيل الدخول…' : label}</span></button>
     ${busy ? '<button type="button" class="btn ghost wide" data-action="google-cancel">إلغاء المحاولة</button>' : ''}`;
 }
+function inAppBrowserName() {
+  const ua = navigator.userAgent || '';
+  if (/WhatsApp/i.test(ua)) return 'واتساب';
+  if (/Instagram/i.test(ua)) return 'إنستجرام';
+  if (/FBAN|FBAV|FB_IAB|FB4A|FBIOS|Messenger/i.test(ua)) return 'فيسبوك أو ماسنجر';
+  if (/Line\//i.test(ua)) return 'LINE';
+  if (/Twitter/i.test(ua)) return 'إكس';
+  return '';
+}
+function webviewWarning() {
+  const source = inAppBrowserName();
+  if (!source || isNativeApp()) return '';
+  const browser = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ? 'Safari' : 'Chrome';
+  return `<section class="webview-warning" role="alert">
+    <b>افتح انجوبيا في ${browser} قبل تسجيل Google</b>
+    <p>أنت داخل متصفح ${source}، وتسجيل Google قد لا يكتمل داخل التطبيقات. انسخ الرابط وافتحه في ${browser}، ثم اختر عميل أو كابتن وكمل بـGoogle.</p>
+    <button type="button" class="btn light wide" data-action="copy-site-link">نسخ رابط انجوبيا</button>
+  </section>`;
+}
 function authView() {
   const legal = state.registerRole === 'captain'
     ? '<a href="/captain-guide" data-view="captainGuide">دليل الكباتن</a>'
@@ -733,6 +861,9 @@ function authView() {
       <h1 id="auth-title">${state.pendingCreate ? 'خطوة أخيرة لطلبك' : 'أهلًا بيك في انجوبيا'}</h1>
       <p>اختار هتستخدمها إزاي، وكمل بحساب Google.</p>
     </div>
+    ${webviewWarning()}
+    ${state.googleAuthError ? `<section class="webview-warning" role="alert"><b>الدخول لسه ما كملش</b><p>${esc(state.googleAuthError)}</p></section>` : ''}
+    ${['returning','exchanging'].includes(state.googleAuthState) ? '<p class="one-line" role="status">رجعت من Google، بنكمل دخولك لحسابك…</p>' : ''}
     ${roleChoice()}
     ${googleButton()}
     <p class="auth-legal">بالمتابعة أنت موافق على ${legal} و<a href="/privacy" data-view="privacy">سياسة الخصوصية</a>.</p>
@@ -1386,6 +1517,8 @@ function profileView() {
       ${menuRow('privacy', 'shield', 'سياسة الخصوصية')}
       ${menuRow('customerTerms', 'orders', 'بنود العملاء')}
       ${menuRow('captainGuide', 'box', 'دليل الكباتن')}
+      ${menuRow('trust', 'shield', 'الثقة والترتيب', 'إزاي بتتحسب والشكاوى')}
+      ${menuRow('accountDeletion', 'user', 'حذف الحساب', 'الخطوات وما يبقى من السجلات')}
     </section>
     ${state.user.role === 'customer' ? `<section class="form-card"><h2>عناوين محفوظة</h2>
       ${state.savedAddresses.length ? state.savedAddresses.map((address) => `<div class="admin-line saved-address-line"><span><b>${esc(address.label)}${address.isDefault ? ' · الأساسي' : ''}</b><small>${esc(addressKindLabel(address.kind))} · ${esc(address.address)}${address.lat !== null && address.lat !== undefined ? ` · دبوس ${address.pinConfirmed ? 'مؤكد' : 'غير مؤكد'}` : ''}${address.notes ? ` · ${esc(address.notes)}` : ''}</small></span><span class="actions">${address.isDefault ? '' : `<button class="btn light small-btn" data-action="default-address" data-id="${esc(address.id)}">اجعله أساسيًا</button>`}<button class="btn danger small-btn" data-action="delete-address" data-id="${esc(address.id)}">حذف</button></span></div>`).join('') : '<p class="one-line">احفظ البيت أو الشغل عشان تختاره بسرعة في أي طلب.</p>'}
@@ -1510,6 +1643,8 @@ function legalShell(title, body) {
       <a href="/privacy" data-view="privacy"${current('privacy')}>سياسة الخصوصية</a>
       <a href="/customer-terms" data-view="customerTerms"${current('customerTerms')}>بنود العملاء</a>
       <a href="/captain-guide" data-view="captainGuide"${current('captainGuide')}>دليل الكباتن</a>
+      <a href="/trust" data-view="trust"${current('trust')}>الثقة والترتيب</a>
+      <a href="/account-deletion" data-view="accountDeletion"${current('accountDeletion')}>حذف الحساب</a>
     </nav>
   </article>`;
 }
@@ -1658,6 +1793,44 @@ function captainGuideView() {
     `);
 }
 
+function trustView() {
+  return legalShell('الثقة والترتيب في انجوبيا', `
+    <p>الثقة تساعد العميل والكابتن يختاروا بوضوح، لكنها ليست وعدًا بنتيجة ولا بديلًا عن مراجعة تفاصيل الطلب والعرض قبل القبول.</p>
+    <div class="trust-public-grid">
+      <section><h2>حساب جديد</h2><p>يظهر الحساب «جديد» وبلا نقاط حتى يكمل 3 طلبات حقيقية. لا نمنح نقاط بداية وهمية.</p></section>
+      <section><h2>إزاي بتتحسب؟</h2><p>من الطلبات المكتملة فعلًا، والتقييم بعد الاكتمال، والإلغاء الذاتي، والالتزام بالوقت والمراحل، والتحقق من الهوية والهاتف، وعمر الحساب، والوقائع المثبتة بعد مراجعة الإدارة.</p></section>
+      <section><h2>الترتيب</h2><p>أهلية ترتيب أفضل الكباتن تبدأ عند 50 طلبًا مكتملًا موثقًا. شراء نقاط التفاوض لا يرفع الثقة ولا الترتيب ولا الشارات.</p></section>
+      <section><h2>منع التلاعب</h2><p>التقييم مرة واحدة بعد اكتمال الطلب، ويقل وزن تكرار الطلبات والتقييمات مع نفس الطرف بعد حد معين. لا تظهر بيانات التحقق الخاصة في بطاقة الثقة.</p></section>
+      <section><h2>الشكاوى والوقائع</h2><p>فتح شكوى وحده لا يخفض الثقة. تراجع الإدارة الطلب والمراحل والفاتورة والموافقات، ولا تؤثر الواقعة إلا إذا ثبتت. الهدف التشغيلي للرد أو الحسم خلال ${state.config?.complaintSlaHours || 72} ساعة، وقد تحتاج الوقائع المعقدة مراجعة إضافية.</p></section>
+      <section><h2>المتابعة والقيود</h2><p>الواقعة المثبتة قد تؤدي لمتابعة مؤقتة وقيد متناسب، مثل حد لقيمة المشتريات أو إيقاف مؤقت للطلبات في الوقائع الخطيرة كالسرقة أو الاحتيال أو السلامة. سبب المتابعة التفصيلي يظهر لصاحب الحساب والإدارة فقط.</p></section>
+    </div>
+    <h2>حذف الحساب والبيانات</h2>
+    <p>يمكنك تنزيل بياناتك وطلب حذف حسابك من داخل الحساب بعد تسجيل الدخول. شرح الخطوات وما قد يبقى من سجلات الطلبات والمال والتدقيق موجود في <a href="/account-deletion" data-view="accountDeletion">صفحة حذف الحساب</a>.</p>
+    <p>راجع أيضًا <a href="/privacy" data-view="privacy">سياسة الخصوصية</a> و<a href="/customer-terms" data-view="customerTerms">بنود العملاء</a> و<a href="/captain-guide" data-view="captainGuide">دليل الكباتن</a>.</p>
+  `);
+}
+function accountDeletionView() {
+  const canDeleteHere = ['customer', 'captain'].includes(state.user?.role);
+  return legalShell('حذف حساب انجوبيا', `
+    <p>هذه الصفحة تشرح حذف الحساب للجميع. تنفيذ الحذف نفسه يتم من داخل حسابك بعد تسجيل الدخول، حتى لا يحذف أي شخص حساب غيره.</p>
+    <h2>خطوات الحذف</h2>
+    <ol>
+      <li>سجّل الدخول بحساب Google المرتبط بانجوبيا.</li>
+      <li>افتح «حسابي»، ثم «بياناتي والخصوصية».</li>
+      <li>يمكنك أولًا تنزيل نسخة JSON من بياناتك.</li>
+      <li>افتح «حذف الحساب»، واكتب «حذف حسابي» للتأكيد، ثم اضغط «حذف حسابي نهائيًا».</li>
+    </ol>
+    ${canDeleteHere ? '<button type="button" class="btn wide" data-view="profile">افتح حذف الحساب من حسابي</button>' : '<button type="button" class="btn wide" data-view="auth">سجّل الدخول لحذف حسابك</button>'}
+    <h2>متى يتأجل الحذف؟</h2>
+    <p>لا يتم الحذف أثناء طلب نشط أو نزاع مفتوح، حتى تنتهي حقوق العميل والكابتن في الطلب. بعد إغلاق الطلب أو النزاع يمكنك إعادة طلب الحذف.</p>
+    <h2>ما الذي يُحذف أو يُخفى؟</h2>
+    <p>تُحذف جلسات الدخول والعناوين والركاب المحفوظون وصور مستندات التحقق والإشعارات، وتُخفى بيانات هويتك من الحساب. صور مستندات الكابتن لا تدخل أصلًا في ملف تنزيل البيانات، وتظهر بياناتها الوصفية فقط.</p>
+    <h2>ما الذي قد يبقى؟</h2>
+    <p>قد تبقى سجلات الطلبات والمال والتدقيق والموافقات والوقائع المثبتة للمدة اللازمة قانونًا أو محاسبيًا، أو لحماية حقوق أطراف الطلب ومنع الاحتيال وتسوية النزاعات. لا يعني بقاء هذه السجلات أن الحساب ما زال قابلًا لتسجيل الدخول.</p>
+    <p>لمزيد من التفاصيل راجع <a href="/privacy" data-view="privacy">سياسة الخصوصية</a> و<a href="/trust" data-view="trust">الثقة والترتيب</a> و<a href="/customer-terms" data-view="customerTerms">بنود العملاء</a> و<a href="/captain-guide" data-view="captainGuide">دليل الكباتن</a>.</p>
+  `);
+}
+
 function focusSelector(el) {
   if (!el || el === document.body) return '';
   const keys = ['action','view','registerRole','captainPreference','passengerPreset','passengerGender','vehicleType','ordersFilter','orderType','fareValue','fareOther'];
@@ -1676,11 +1849,12 @@ function render(preserveFocus = true) {
   const views = {
     home: homeView, auth: authView, create: createOrderView, orders: ordersView,
     points: pointsView, rankings: rankingsView, profile: profileView, admin: adminView,
-    privacy: privacyView, customerTerms: customerTermsView, captainGuide: captainGuideView,
+    privacy: privacyView, customerTerms: customerTermsView, captainGuide: captainGuideView, trust: trustView, accountDeletion: accountDeletionView,
   };
   try {
     app.innerHTML = shell((views[state.view] || homeView)());
-  } catch {
+  } catch (error) {
+    console.error('Ingobia render failed', error);
     try { app.innerHTML = bootFallback(); } catch { /* static index fallback remains visible */ }
     return;
   }
@@ -1762,6 +1936,11 @@ document.addEventListener('invalid', (event) => {
   showFieldError(field, message);
 }, true);
 document.addEventListener('input', (event) => {
+  if (event.target.id === 'home-query') {
+    state.homeQuery = event.target.value;
+    const clear = event.target.form?.querySelector('[data-action="clear-home-search"]');
+    if (clear) clear.hidden = !event.target.value;
+  }
   if (event.target.classList && event.target.classList.contains('field-invalid')) clearFieldError(event.target);
   if (event.target.closest('#order-form')) {
     if (['pickupAddress','dropoffAddress'].includes(event.target.name)) {
@@ -1899,6 +2078,23 @@ document.addEventListener('click', async (event) => {
       }
       render(false); return;
     }
+    if (action === 'clear-home-search') {
+      state.homeQuery = '';
+      const input = document.getElementById('home-query');
+      if (input) { input.value = ''; input.focus(); }
+      button.hidden = true; return;
+    }
+    if (action === 'dismiss-update') {
+      state.updateDismissedVersion = Number(button.dataset.version || 0);
+      safeStorageSet('ingobia_update_dismissed_version', String(state.updateDismissedVersion));
+      render(false); return;
+    }
+    if (action === 'copy-site-link') {
+      const url = 'https://ingobia.pages.dev/';
+      try { await navigator.clipboard.writeText(url); toast('اتنسخ رابط انجوبيا. الصقه في المتصفح'); }
+      catch { window.prompt('انسخ رابط انجوبيا وافتحه في المتصفح', url); }
+      return;
+    }
     if (action === 'dismiss-install') {
       state.installDismissed = true; safeStorageSet('ingobia_install_dismissed', '1'); render(false); return;
     }
@@ -1949,13 +2145,13 @@ document.addEventListener('click', async (event) => {
       toast('اتنسخ كود الدعوة'); return;
     }
     if (action === 'google-cancel') {
-      clearGooglePending(); state.googleAttemptId = null; state.googleAuthState = 'failed'; render();
+      clearGooglePending(); state.googleAttemptId = null; state.googleAuthState = 'failed'; state.googleAuthError = 'ألغيت محاولة الدخول. تقدر تجرب تاني.'; setView('auth');
       toast('ألغيت محاولة الدخول. تقدر تجرب تاني.');
       return;
     }
     if (action === 'google-sign-in') {
       if (['starting', 'redirecting', 'returning', 'exchanging', 'done'].includes(state.googleAuthState)) return;
-      state.googleAuthState = 'starting';
+      state.googleAuthState = 'starting'; state.googleAuthError = '';
       button.disabled = true; button.setAttribute('aria-busy', 'true');
       try {
         if (!window.ingobiaGoogleSignIn) {
@@ -1978,13 +2174,13 @@ document.addEventListener('click', async (event) => {
           writeGooglePending({ ...pending, stage: 'redirecting' });
           return;
         }
-        clearGooglePending();
         await finishGoogleSignIn(idToken, pending);
       } catch (error) {
         clearGooglePending();
         state.googleAuthState = 'failed';
-        render();
-        toast(googleErrorMessage(error));
+        state.googleAuthError = googleErrorMessage(error);
+        setView('auth');
+        toast(state.googleAuthError);
       } finally {
         if (state.googleAuthState === 'failed' || state.googleAuthState === 'idle') {
           button.disabled = false; button.removeAttribute('aria-busy');
@@ -2133,7 +2329,10 @@ document.addEventListener('submit', async (event) => {
   try {
     if (submitButton) submitButton.disabled = true;
     if (form.id === 'home-search') {
-      startCreate({ type: 'purchase', details: String(data.query || '').trim() });
+      const query = String(data.query || '').trim();
+      state.homeQuery = query;
+      if (!query) { toast('اكتب عايز إيه الأول'); document.getElementById('home-query')?.focus(); return; }
+      startCreate({ type: 'purchase', details: query });
       return;
     }
     if (form.id === 'location-form') {

@@ -63,12 +63,12 @@ current device: install/upgrade, Google sign-in, location denial/allow,
 invoice photo, offline draft, reconnect, push (once implemented), order
 negotiation, وصلني safety rules, logout/session expiry, and Arabic RTL.
 
-## Free direct-download debug APK (no Play fee)
+## Free direct-download release APK (no Play fee)
 
 The repository now contains a real Capacitor 8 Android project (`android/`),
-package `com.captainingobia.app`, minSdk 24, compile/target SDK 36. This is
-for direct testing/distribution outside Google Play; it is **not** a Play
-release build and must not be described as one.
+package `com.captainingobia.app`, minSdk 24, compile/target SDK 36. The
+direct-download APK is a release-signed build for distribution outside Google
+Play; it is **not** a Play release build and must not be described as one.
 
 Prerequisites: Node 22+, JDK 21, and Android command-line tools. In this
 workspace the SDK can live at `~/workspace/.android-sdk` with
@@ -82,24 +82,31 @@ npm run android:apk
 `scripts/build-android-apk.sh` accepts SDK licences, installs platform-tools,
 Android 36 platform and build-tools 36.0.0, runs `npm run build:web` so the
 APK shell loads the same hashed minified assets as Pages, syncs `public/`, runs
-`./gradlew assembleDebug`, copies the signed debug APK to
+`./gradlew assembleRelease`, copies the release-signed APK to
 `public/download/captain-ingobia.apk` (and `docs/download/`), writes its
-SHA-256, and verifies it with `apksigner` and `aapt`. The script temporarily
-moves any previous public APK out before Capacitor sync so an old APK is
-never bundled inside the next one.
+SHA-256, and verifies it with `apksigner` and `aapt`, refusing an
+`Android Debug` certificate. The script temporarily moves any previous public
+APK out before Capacitor sync so an old APK is never bundled inside the next
+one.
+
+Release signing material stays outside Git in this workspace:
+`~/workspace/.android-cache/ingobia-release.keystore` (alias
+`captain-ingobia`, DN `CN=Captain Ingobia`) and
+`~/workspace/.android-cache/ingobia-release-credentials.txt` (`chmod 600`).
+Gradle reads `INGOBIA_RELEASE_KEYSTORE`,
+`INGOBIA_RELEASE_STORE_PASSWORD`, `INGOBIA_RELEASE_KEY_ALIAS`, and
+`INGOBIA_RELEASE_KEY_PASSWORD` from the environment, or the same names from
+that credentials file (override its path with
+`INGOBIA_RELEASE_CREDENTIALS_FILE`). Back up the keystore and credentials
+encrypted; losing them prevents signed updates. Never commit or print them.
 
 Users install it from the website download button, open the downloaded file,
-and allow installs from their browser/file manager when Android asks. Keep
-the PWA/web version available for iPhone and for anyone who does not want a
-direct APK. A debug APK is signed with the local debug key; changing that key
-later requires uninstall/reinstall for testers, so every direct-download
-build must reuse the same debug keystore kept outside Git (in this workspace:
-`~/workspace/.android-cache/ingobia-debug.keystore`, certificate SHA-1
-`AC:F0:7E:A1:77:DD:6E:91:2C:B1:B1:E0:BC:02:01:23:B6:F7:2F:B9` — use this
-fingerprint when registering the Android app in Firebase). Back that keystore
-up encrypted. Before public scale, create a real release keystore outside
-Git, back it up encrypted, build a signed release APK/AAB, and keep
-versionCode increasing.
+and allow installs from their browser/file manager when Android asks. Anyone
+who installed an earlier debug-signed Captain Ingobia APK must uninstall that
+old app first, because Android will not upgrade across signing certificates;
+then install the release APK. Keep the PWA/web version available for iPhone
+and for anyone who does not want a direct APK, and keep `versionCode`
+increasing for every release build.
 
 ## Notifications in the APK
 
@@ -125,11 +132,12 @@ until the steps below finish and a real device receives a test notification.
    **Your apps** → **Add app** → Android.
 2. Android package name: **`com.captainingobia.app`**. App nickname can be
    `Captain Ingobia Android`.
-3. Debug signing certificate SHA-1 (required for the current direct APK and
-   future native Google sign-in):
-   `AC:F0:7E:A1:77:DD:6E:91:2C:B1:B1:E0:BC:02:01:23:B6:F7:2F:B9`.
-   Add the release-key SHA-1/SHA-256 later as additional fingerprints; do not
-   replace the debug fingerprint while direct debug APKs are distributed.
+3. Register both signing fingerprints in Firebase: the old debug SHA-1
+   `AC:F0:7E:A1:77:DD:6E:91:2C:B1:B1:E0:BC:02:01:23:B6:F7:2F:B9` for any
+   remaining debug installs, and the release certificate SHA-1/SHA-256 from
+   `apksigner verify --print-certs` for the current direct APK and future
+   native Google sign-in. Add release fingerprints; do not replace the debug
+   fingerprint while debug installs may still exist.
 4. Download the generated **`google-services.json`** from that Android app.
    Verify locally, without printing secrets, that its project number is
    `790278270089`, project ID is `captain-ingobia`, and its Android client
@@ -144,7 +152,8 @@ until the steps below finish and a real device receives a test notification.
    `android/app/build.gradle`, then rebuild with `npm run android:apk`.
    Confirm the build log no longer says the Google Services plugin was not
    applied, verify the APK with the script's `apksigner`/`aapt` output, and
-   install it over the previous APK on a real Android phone.
+   test it on a real Android phone. Release builds upgrade earlier release
+   builds; a phone with the old debug-signed APK must uninstall it first.
 7. In Firebase Project settings → **Cloud Messaging**, confirm
    **Firebase Cloud Messaging API (V1)** is enabled for `captain-ingobia`.
 8. Create a dedicated sender service account in Google Cloud project

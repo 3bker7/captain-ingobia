@@ -1,0 +1,84 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.join(__dirname, '..');
+const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+const app = read('public/app.js');
+const css = read('public/styles.css');
+const index = read('public/index.html');
+const redirects = read('public/_redirects');
+const sw = read('public/sw.js');
+const gradle = read('android/app/build.gradle');
+
+test('review3 font is one consistently loaded Arabic family', () => {
+  assert.match(index, /family=IBM\+Plex\+Sans\+Arabic:wght@400;700&display=swap/);
+  assert.doesNotMatch(index, /media="print"/);
+  assert.doesNotMatch(`${index}\n${css}\n${app}`, /Readex Pro|Noto Sans Arabic|Almarai/);
+  assert.match(css, /body\{[^}]*font-family:"IBM Plex Sans Arabic"/);
+  assert.match(css, /body\{background:radial-gradient[^}]*font-family:"IBM Plex Sans Arabic"/);
+});
+
+test('review3 trust and account deletion are public shareable routes', () => {
+  for (const [route, view, fn] of [
+    ['/trust', 'trust', 'trustView'],
+    ['/account-deletion', 'accountDeletion', 'accountDeletionView'],
+  ]) {
+    assert.ok(app.includes(`'${route}': '${view}'`), `missing initial route ${route}`);
+    assert.ok(app.includes(`${view}: '${route}'`), `missing view route ${route}`);
+    assert.ok(app.includes(`function ${fn}()`));
+    assert.ok(redirects.includes(`${route} /index.html 200`));
+    assert.ok(sw.includes(`'${route}'`));
+  }
+  for (const copy of ['الثقة والترتيب في انجوبيا', '3 طلبات حقيقية', '50 طلبًا مكتملًا', 'شراء نقاط التفاوض لا يرفع', 'فتح شكوى وحده لا يخفض الثقة', 'حذف حساب انجوبيا', 'تنفيذ الحذف نفسه يتم من داخل حسابك', 'طلب نشط أو نزاع مفتوح']) {
+    assert.ok(app.includes(copy), `missing ${copy}`);
+  }
+  assert.match(app, /data-view="trust"/);
+  assert.match(app, /data-view="accountDeletion"/);
+  assert.match(app, /href="\/privacy"[^>]*>سياسة الخصوصية/);
+  assert.match(app, /href="\/customer-terms"[^>]*>بنود العملاء/);
+  assert.match(app, /href="\/captain-guide"[^>]*>دليل الكباتن/);
+});
+
+test('review3 home search prefills اشتريلي and can be cleared', () => {
+  assert.match(app, /id="home-query"[^>]*value="\$\{esc\(state\.homeQuery\)\}"/);
+  assert.match(app, /data-action="clear-home-search"[^>]*aria-label="مسح البحث"/);
+  assert.match(app, /event\.target\.id === 'home-query'/);
+  assert.match(app, /clear\.hidden = !event\.target\.value/);
+  assert.match(app, /startCreate\(\{ type: 'purchase', details: query \}\)/);
+  assert.match(app, /enterkeyhint="go"/);
+});
+
+test('review3 APK card and native update check are distinct and versioned', () => {
+  assert.match(app, /function apkHomeCard\(\)/);
+  assert.match(app, /تنزيل مباشر APK، منفصل عن تثبيت الموقع كتطبيق ويب/);
+  assert.match(app, /ملف APK مخصص لأندرويد فقط/);
+  assert.match(app, /if \(isNativeApp\(\) \|\| isStandaloneApp\(\)\) return '';/);
+  assert.match(app, /const BUNDLED_ANDROID_VERSION_CODE = 3;/);
+  assert.match(app, /const BUNDLED_ANDROID_VERSION_NAME = '1\.2';/);
+  assert.match(gradle, /versionCode 3/);
+  assert.match(gradle, /versionName "1\.2"/);
+  assert.match(app, /state\.config\?\.androidApp/);
+  assert.match(app, /latestCode <= BUNDLED_ANDROID_VERSION_CODE/);
+  assert.match(app, /data-action="dismiss-update"/);
+  for (const file of ['src/server.js', 'worker/src/index.js']) {
+    const source = read(file);
+    assert.match(source, /androidApp/);
+    assert.match(source, /ANDROID_LATEST_VERSION_CODE/);
+    assert.match(source, /captain-ingobia\.apk/);
+  }
+});
+
+test('review3 in-app browsers warn before Google without adding OTP', () => {
+  for (const marker of ['WhatsApp', 'Instagram', 'FBAN|FBAV|FB_IAB', 'Messenger']) {
+    assert.ok(app.includes(marker), `missing webview marker ${marker}`);
+  }
+  assert.match(app, /افتح انجوبيا في \$\{browser\} قبل تسجيل Google/);
+  assert.match(app, /data-action="copy-site-link"/);
+  assert.match(app, /navigator\.clipboard\.writeText\(url\)/);
+  assert.match(app, /\$\{webviewWarning\(\)\}[\s\S]*\$\{roleChoice\(\)\}[\s\S]*\$\{googleButton\(\)\}/);
+  assert.doesNotMatch(app, /رمز التحقق|one-time|OTP|phone-otp/i);
+});

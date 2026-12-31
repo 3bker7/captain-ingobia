@@ -16,6 +16,11 @@ const id = (prefix) => `${prefix}_${crypto.randomUUID()}`;
 const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
 const APP_VERSION = process.env.APP_VERSION || require('../package.json').version || '0.1.0';
 const BUILD_SHA = process.env.BUILD_SHA || process.env.GIT_SHA || process.env.CF_PAGES_COMMIT_SHA || null;
+const androidAppConfig = () => ({
+  latestVersionCode: Number(process.env.ANDROID_LATEST_VERSION_CODE || 3),
+  latestVersionName: process.env.ANDROID_LATEST_VERSION_NAME || '1.2',
+  downloadUrl: process.env.ANDROID_DOWNLOAD_URL || 'https://ingobia.pages.dev/download/captain-ingobia.apk',
+});
 const RATE_LIMITS = {
   register: { limit: 30, windowMs: 15 * 60 * 1000 },
   login: { limit: 20, windowMs: 15 * 60 * 1000 },
@@ -889,7 +894,7 @@ function createApp(options = {}) {
     }
     if (method === 'GET' && pathname === '/api/config') {
       return sendJson(res, 200, {
-        appName: 'انجوبيا', version: APP_VERSION, build: BUILD_SHA, minCaptainFare: domain.MIN_CAPTAIN_FARE,
+        appName: 'انجوبيا', version: APP_VERSION, build: BUILD_SHA, androidApp: androidAppConfig(), minCaptainFare: domain.MIN_CAPTAIN_FARE,
         freeNegotiationsPerDay: domain.FREE_NEGOTIATIONS_PER_DAY,
         extraNegotiationPrice: domain.EXTRA_NEGOTIATION_PRICE,
         feeTiers: feeTiers(), feeAbove200Configured: feeTiers().some((t) => t.minFare > 200 || t.maxFare === null || t.maxFare > 200),

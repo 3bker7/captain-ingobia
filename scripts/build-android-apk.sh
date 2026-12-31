@@ -77,15 +77,33 @@ npm run build:web
 npx cap sync android
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/local.properties
 
+RELEASE_KEYSTORE="${INGOBIA_RELEASE_KEYSTORE:-$HOME/workspace/.android-cache/ingobia-release.keystore}"
+RELEASE_CREDENTIALS="${INGOBIA_RELEASE_CREDENTIALS_FILE:-$HOME/workspace/.android-cache/ingobia-release-credentials.txt}"
+if [ ! -f "$RELEASE_KEYSTORE" ]; then
+  echo "Release keystore not found outside Git: $RELEASE_KEYSTORE" >&2
+  exit 1
+fi
+if [ -z "${INGOBIA_RELEASE_STORE_PASSWORD:-}" ] && [ ! -f "$RELEASE_CREDENTIALS" ]; then
+  echo "Release signing credentials not found. Set INGOBIA_RELEASE_* env vars or create $RELEASE_CREDENTIALS (chmod 600)." >&2
+  exit 1
+fi
+
 cd android
+GRADLE_ARGS=(--no-daemon)
+if [ "${INGOBIA_GRADLE_OFFLINE:-}" = "1" ]; then
+  GRADLE_ARGS+=(--offline)
+  if [ -f "$HOME/workspace/.android-cache/local-repo.init.gradle" ]; then
+    GRADLE_ARGS+=(-I "$HOME/workspace/.android-cache/local-repo.init.gradle")
+  fi
+fi
 if [ -x "$HOME/workspace/.android-tools/gradle-8.14.3/bin/gradle" ]; then
-  "$HOME/workspace/.android-tools/gradle-8.14.3/bin/gradle" --no-daemon assembleDebug
+  "$HOME/workspace/.android-tools/gradle-8.14.3/bin/gradle" "${GRADLE_ARGS[@]}" assembleRelease
 else
-  ./gradlew --no-daemon assembleDebug
+  ./gradlew "${GRADLE_ARGS[@]}" assembleRelease
 fi
 cd "$ROOT"
 
-SOURCE_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+SOURCE_APK="android/app/build/outputs/apk/release/app-release.apk"
 test -s "$SOURCE_APK"
 mkdir -p public/download docs/download
 cp "$SOURCE_APK" "$APK_PUBLIC"
@@ -95,5 +113,10 @@ trap - ERR
 
 sha256sum "$APK_PUBLIC" | tee public/download/captain-ingobia.apk.sha256
 ls -lh "$APK_PUBLIC"
-"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK_PUBLIC"
+SIGNER_OUTPUT="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK_PUBLIC")"
+printf '%s\n' "$SIGNER_OUTPUT"
+if printf '%s' "$SIGNER_OUTPUT" | grep -qi 'Android Debug'; then
+  echo "Refusing debug-signed APK for release download" >&2
+  exit 1
+fi
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK_PUBLIC" | head -5

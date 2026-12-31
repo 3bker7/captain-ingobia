@@ -6,7 +6,7 @@
 
 - `GET /api/health` — حالة API وقاعدة البيانات والإصدار و`requestId`؛ يرجع `503` عند تعذر قاعدة البيانات.
 - `GET /api/version` — نفس بيانات الإصدار/الصحة لفحوص النشر والمراقبة.
-- `GET /api/config` — حدود الأجرة والنقاط وشرائح الرسوم وحالة مزودي الخرائط/الدفع/الإشعارات دون أسرار، و`trust` بحدود الثقة (`newUserCompletedOrders: 3`, `limitedPurchaseEgp: 500`, `purchasedPointsExcluded: true`).
+- `GET /api/config` — حدود الأجرة والنقاط وشرائح الرسوم وحالة مزودي الخرائط/الدفع/الإشعارات دون أسرار، و`androidApp` بأحدث `latestVersionCode/latestVersionName/downloadUrl` لتنبيه تحديث APK، و`trust` بحدود الثقة (`newUserCompletedOrders: 3`, `limitedPurchaseEgp: 500`, `purchasedPointsExcluded: true`).
 - `GET /api/rankings/captains` — أفضل 100 بعد 50 طلبًا مكتملًا؛ كل صف يشمل `trust` والشارات دون بريد/هاتف/كود دعوة/إعفاءات.
 - `GET /api/rankings/customers` — بعد 3 طلبات مكتملة ونقاط ثقة فعلية؛ نفس حماية الخصوصية.
 
