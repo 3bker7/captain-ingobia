@@ -80,7 +80,8 @@ npm run android:apk
 ```
 
 `scripts/build-android-apk.sh` accepts SDK licences, installs platform-tools,
-Android 36 platform and build-tools 36.0.0, syncs `public/`, runs
+Android 36 platform and build-tools 36.0.0, runs `npm run build:web` so the
+APK shell loads the same hashed minified assets as Pages, syncs `public/`, runs
 `./gradlew assembleDebug`, copies the signed debug APK to
 `public/download/captain-ingobia.apk` (and `docs/download/`), writes its
 SHA-256, and verifies it with `apksigner` and `aapt`. The script temporarily

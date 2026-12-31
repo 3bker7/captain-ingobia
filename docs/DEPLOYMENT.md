@@ -103,6 +103,8 @@ Cloudflare Git integration: the `captain-ingobia` repository must remain selecte
 After adding the repository to the Cloudflare GitHub app, the next push to `main` starts the first automatic Worker build.
 Worker build settings must use root directory `worker`, install command `npm install`, and deploy command `npm run deploy` (or `npx wrangler deploy`). Wrangler is declared in `worker/package.json`; do not build the Worker from the repository root, whose `wrangler.toml` is the Pages configuration.
 
+Pages serves `public/` directly. Readable `public/app.js`/`public/styles.css` remain the edited sources, but `public/index.html` and the service worker load only content-hashed minified copies from `public/assets/` (immutable cache headers, no source maps). After editing either source run `npm run build:web`; `npm run check:web` (also in `npm run check` and tests) fails if the committed optimized assets, HTML references, or SW precache are stale. Commit the generated asset with the source change so the existing Pages Git deployment needs no build command.
+
 
 ## المراقبة والصحة
 

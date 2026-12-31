@@ -73,6 +73,7 @@ restore_previous() {
 }
 trap restore_previous ERR
 
+npm run build:web
 npx cap sync android
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/local.properties
 

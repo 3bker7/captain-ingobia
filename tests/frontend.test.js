@@ -91,7 +91,7 @@ test('design tokens, touch targets, safe area, and cache version are present', (
   assert.match(css, /min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.match(sw, /ingobia-v17/);
+  assert.match(sw, /ingobia-v18-[a-f0-9]{8}/);
 });
 
 test('passenger ride is a primary service with 3-step creation and safety copy', () => {
@@ -110,7 +110,7 @@ test('theme toggle: system default, persistence, pre-paint, meta and color-schem
   assert.match(index, /localStorage\.getItem\('ingobia_theme'\)/);
   assert.match(index, /prefers-color-scheme: dark/);
   assert.match(index, /document\.documentElement\.dataset\.theme/);
-  assert.ok(index.indexOf('ingobia_theme') < index.indexOf('/styles.css'), 'pre-paint script must run before CSS');
+  assert.ok(index.indexOf('ingobia_theme') < index.indexOf('/assets/styles.'), 'pre-paint script must run before CSS');
   assert.match(app, /data-action="toggle-theme"/);
   assert.match(app, /تفعيل الوضع الليلي/);
   assert.match(app, /تفعيل الوضع النهاري/);
@@ -374,7 +374,7 @@ test('startup performance: lazy Firebase, non-blocking font, idle rankings/SW, p
   assert.match(index, /id="font-css"[^>]*media="print"/);
   assert.match(index, /IBM\+Plex\+Sans\+Arabic:wght@400;700&display=swap/);
   assert.doesNotMatch(index, /Almarai/);
-  assert.match(index, /rel="preload" href="\/app\.js" as="script"/);
+  assert.match(index, /rel="preload" href="\/assets\/app\.[a-f0-9]{12}\.min\.js" as="script"/);
   assert.match(index, /rel="preconnect" href="https:\/\/captain-ingobia-api\.a7med3bker\.workers\.dev"/);
   // Native bridge is not downloaded on web.
   assert.doesNotMatch(index, /<script src="\/native-notifications\.js"/);
