@@ -30,7 +30,9 @@ test('review3 trust and account deletion are public shareable routes', () => {
     assert.ok(app.includes(`'${route}': '${view}'`), `missing initial route ${route}`);
     assert.ok(app.includes(`${view}: '${route}'`), `missing view route ${route}`);
     assert.ok(app.includes(`function ${fn}()`));
-    assert.ok(redirects.includes(`${route} /index.html 200`));
+    assert.ok(redirects.includes(`${route} ${route}/index.html 200`), `missing direct shell rewrite ${route}`);
+    assert.ok(redirects.includes(`${route}/ ${route}/index.html 200`), `missing trailing-slash shell rewrite ${route}`);
+    assert.equal(read(`public${route}/index.html`), index, `${route} shell must match generated root shell`);
     assert.ok(sw.includes(`'${route}'`));
   }
   for (const copy of ['الثقة والترتيب في انجوبيا', '3 طلبات حقيقية', '50 طلبًا مكتملًا', 'شراء نقاط التفاوض لا يرفع', 'فتح شكوى وحده لا يخفض الثقة', 'حذف حساب انجوبيا', 'تنفيذ الحذف نفسه يتم من داخل حسابك', 'طلب نشط أو نزاع مفتوح']) {
@@ -81,4 +83,65 @@ test('review3 in-app browsers warn before Google without adding OTP', () => {
   assert.match(app, /navigator\.clipboard\.writeText\(url\)/);
   assert.match(app, /\$\{webviewWarning\(\)\}[\s\S]*\$\{roleChoice\(\)\}[\s\S]*\$\{googleButton\(\)\}/);
   assert.doesNotMatch(app, /رمز التحقق|one-time|OTP|phone-otp/i);
+});
+
+
+test('direct load, refresh, and shared trailing-slash public routes render their page, not home', async () => {
+  const vm = require('node:vm');
+  const runAt = async (pathname) => {
+    const appEl = { innerHTML: '', classList: { add() {}, remove() {} }, style: {}, dataset: {}, focus() {} };
+    const toastEl = { textContent: '', classList: { add() {}, remove() {} } };
+    const storage = { getItem: () => null, setItem() {}, removeItem() {} };
+    const document = {
+      getElementById: (id) => (id === 'app' ? appEl : id === 'toast' ? toastEl : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      documentElement: { dataset: { theme: 'light' }, style: {} },
+      activeElement: null,
+      body: {},
+      hidden: false,
+    };
+    const location = { pathname, search: '', hostname: 'ingobia.pages.dev', protocol: 'https:', href: `https://ingobia.pages.dev${pathname}`, reload() {} };
+    const window = {
+      location,
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      addEventListener() {},
+      scrollTo() {},
+      CAPTAIN_INGOBIA_API_BASE: 'https://api.example',
+    };
+    const fetch = async (url) => ({
+      ok: true,
+      status: 200,
+      headers: { get: (name) => name.toLowerCase() === 'content-type' ? 'application/json' : null },
+      json: async () => url.endsWith('/api/config') ? { feeTiers: [] } : { captains: [] },
+    });
+    const context = {
+      console, document, window, location,
+      navigator: { onLine: true, userAgent: 'Android Mobile', maxTouchPoints: 5 },
+      localStorage: storage, sessionStorage: storage,
+      history: { pushState() {}, replaceState() {} }, fetch,
+      URL, URLSearchParams, FormData: class {}, CSS: { escape: (value) => String(value) },
+      crypto: require('node:crypto').webcrypto, AbortController,
+      setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, confirm: () => false,
+    };
+    context.globalThis = context;
+    vm.runInNewContext(app, context, { filename: 'app.js' });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return appEl.innerHTML;
+  };
+
+  for (const pathname of ['/trust', '/trust/', '/trust/index.html']) {
+    const html = await runAt(pathname);
+    assert.match(html, /الثقة والترتيب في انجوبيا/, pathname);
+    assert.doesNotMatch(html, /عايز إيه النهارده؟/, pathname);
+  }
+  for (const pathname of ['/account-deletion', '/account-deletion/', '/account-deletion/index.html']) {
+    const html = await runAt(pathname);
+    assert.match(html, /حذف حساب انجوبيا/, pathname);
+    assert.doesNotMatch(html, /عايز إيه النهارده؟/, pathname);
+  }
+  assert.match(app, /function routeViewFromPath/);
+  assert.match(app, /view: routeViewFromPath\(\)/);
+  assert.match(app, /state\.view = routeViewFromPath\(\) \|\| 'home'/);
 });

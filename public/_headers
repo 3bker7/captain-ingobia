@@ -12,6 +12,24 @@
 /index.html
   Cache-Control: no-cache
 
+/trust
+  Cache-Control: no-cache
+
+/trust/
+  Cache-Control: no-cache
+
+/trust/index.html
+  Cache-Control: no-cache
+
+/account-deletion
+  Cache-Control: no-cache
+
+/account-deletion/
+  Cache-Control: no-cache
+
+/account-deletion/index.html
+  Cache-Control: no-cache
+
 /sw.js
   Cache-Control: no-cache
   Service-Worker-Allowed: /

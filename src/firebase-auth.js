@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 
 const FIREBASE_JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 let jwksCache = { keys: null, expiresAt: 0 };
+let jwksInFlight = null;
 
 function authError(message = 'تعذر التحقق من حساب Google') {
   const error = new Error(message);
@@ -15,24 +16,26 @@ function decodeJson(segment) {
   try { return JSON.parse(Buffer.from(segment, 'base64url').toString('utf8')); }
   catch { throw authError(); }
 }
-async function fetchJwks(fetchImpl = fetch) {
-  if (jwksCache.keys && Date.now() < jwksCache.expiresAt) return jwksCache.keys;
-  let response; let body;
-  try {
-    response = await fetchImpl(FIREBASE_JWKS_URL, { headers: { Accept: 'application/json' } });
-    if (!response.ok) throw new Error('jwks_http_error');
-    body = await response.json();
-  } catch {
-    const error = authError('تعذر التحقق من حساب Google الآن');
-    error.status = 503; error.code = 'google_backend_unavailable'; throw error;
-  }
-  if (!Array.isArray(body.keys)) {
-    const error = authError('تعذر التحقق من حساب Google الآن');
-    error.status = 503; error.code = 'google_backend_unavailable'; throw error;
-  }
-  const maxAge = Number(String(response.headers.get('cache-control') || '').match(/max-age=(\d+)/)?.[1] || 3600);
-  jwksCache = { keys: body.keys, expiresAt: Date.now() + Math.max(60, maxAge) * 1000 };
-  return body.keys;
+async function fetchJwks(fetchImpl = fetch, { force = false } = {}) {
+  if (!force && jwksCache.keys && Date.now() < jwksCache.expiresAt) return jwksCache.keys;
+  if (jwksInFlight) return jwksInFlight;
+  jwksInFlight = (async () => {
+    let response; let body;
+    try {
+      response = await fetchImpl(FIREBASE_JWKS_URL, { headers: { Accept: 'application/json' } });
+      if (!response.ok) throw new Error('jwks_http_error');
+      body = await response.json();
+      if (!Array.isArray(body.keys)) throw new Error('jwks_invalid');
+    } catch {
+      if (jwksCache.keys) return jwksCache.keys;
+      const error = authError('تعذر التحقق من حساب Google الآن');
+      error.status = 503; error.code = 'google_backend_unavailable'; throw error;
+    }
+    const maxAge = Number(String(response.headers.get('cache-control') || '').match(/max-age=(\d+)/)?.[1] || 3600);
+    jwksCache = { keys: body.keys, expiresAt: Date.now() + Math.max(60, maxAge) * 1000 };
+    return body.keys;
+  })().finally(() => { jwksInFlight = null; });
+  return jwksInFlight;
 }
 
 async function verifyFirebaseGoogleIdToken(idToken, options = {}) {
@@ -53,8 +56,9 @@ async function verifyFirebaseGoogleIdToken(idToken, options = {}) {
   if (provider !== 'google.com') throw authError();
   const email = String(payload.email || '').trim().toLowerCase();
   if (!email || payload.email_verified !== true) throw authError('يلزم بريد Google موثّق');
-  const keys = options.jwks || await fetchJwks(options.fetchImpl);
-  const jwk = keys.find((key) => key.kid === header.kid && key.kty === 'RSA');
+  let keys = options.jwks || await fetchJwks(options.fetchImpl);
+  let jwk = keys.find((key) => key.kid === header.kid && key.kty === 'RSA');
+  if (!jwk && !options.jwks) { keys = await fetchJwks(options.fetchImpl, { force: true }); jwk = keys.find((key) => key.kid === header.kid && key.kty === 'RSA'); }
   if (!jwk) throw authError();
   let valid = false;
   try {

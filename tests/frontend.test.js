@@ -61,7 +61,7 @@ test('Google sign-in uses Firebase popup with redirect fallback and backend exch
   assert.match(googleAuth, /max-width: 768px/);
   assert.match(googleAuth, /navigator\.maxTouchPoints/);
   assert.match(googleAuth, /getRedirectResult/);
-  assert.match(googleAuth, /getIdToken\(true\)/);
+  assert.match(googleAuth, /getIdToken\(false\)/);
   assert.match(app, /\/api\/auth\/google/);
   assert.match(app, /pendingCreate = false; state\.createStep = 3/);
   assert.match(index, /google-auth\.js/);
@@ -216,7 +216,7 @@ test('Google auth is a single-attempt state machine with no automatic loop', () 
   assert.match(app, /localStorage, sessionStorage/);
   assert.match(app, /failGoogleReturn/);
   assert.match(app, /Backend success is the commit point/);
-  assert.match(app, /try \{ await loadOrders\(\); \} catch/);
+  assert.match(app, /loadOrders\(\)\.then\(\(\) => render\(false\)\)\.catch/);
   assert.match(googleAuth, /preferRedirect/);
   assert.match(googleAuth, /pointer: coarse/);
   assert.match(googleAuth, /authStateReady/);
@@ -391,7 +391,7 @@ test('startup performance: lazy Firebase, consistent swap font, idle rankings/SW
   assert.doesNotMatch(boot, /await loadRankings\(\)/);
   assert.match(boot, /whenIdle\(\(\) => \{\s*navigator\.serviceWorker\.register/);
   // Signed-in data loads in parallel, not sequentially.
-  const loadOrders = app.slice(app.indexOf('async function loadOrders()'), app.indexOf('async function loadRankings()'));
+  const loadOrders = app.slice(app.indexOf('async function loadOrdersOnce()'), app.indexOf('async function loadRankings()'));
   assert.match(loadOrders, /Promise\.all\(\[\s*api\('\/api\/orders\/mine'\)/);
   // SW: stale-while-revalidate static, timed navigation fallback, no APK/API.
   const swText = fs.readFileSync(path.join(root, 'public/sw.js'), 'utf8');

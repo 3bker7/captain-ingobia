@@ -17,11 +17,16 @@ const emptyDraft = () => ({
   details: '', quantity: '', notes: '', purchaseEstimate: '', proposedFare: '50', promisedMinutes: '',
   passengerCount: '1', vehiclePreference: 'standard', vehicleType: 'taxi', preferredCaptainGender: 'any', stops: '', passengerGender:'', passengerRelationship:'', passengerName:'', passengerPhone:'', savedPassengerId:'', savePassenger:'', recipientName:'', recipientPhone:'',
 });
+const PUBLIC_ROUTE_VIEWS = { '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide', '/trust': 'trust', '/account-deletion': 'accountDeletion' };
+function routeViewFromPath(pathname = location.pathname) {
+  const normalized = String(pathname || '/').replace(/\/index\.html$/i, '').replace(/\.html$/i, '').replace(/\/+$/, '') || '/';
+  return PUBLIC_ROUTE_VIEWS[normalized] || null;
+}
 const state = {
   token: safeStorageGet('ingobia_token') || '',
   apiBase: window.CAPTAIN_INGOBIA_API_BASE || '', // api-config.js is authoritative; stale overrides are cleared there
   user: null, points: null, notifications: [], unreadNotifications: 0, config: null,
-  view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide', '/trust': 'trust', '/account-deletion': 'accountDeletion' })[location.pathname] || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
+  view: routeViewFromPath() || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
   registerRole: 'customer', captainDocuments: [], captainDocumentUploadsEnabled: false, myComplaints: [], adminDocumentPreview: null,
   myOrders: [], openOrders: [], savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: [], admin: null, places: [], placesAttribution: '', geoStatus: {}, addressPin: null,
   createStep: 1, draft: { ...emptyDraft(), ...(savedDraft || {}), ...({ purchase: { type: 'purchase' }, ride: { type: 'ride', purchaseEstimate: '0' } }[new URLSearchParams(location.search).get('service')] || {}) },
@@ -145,6 +150,7 @@ function friendlyErrorMessage(error, fallback = 'حصلت مشكلة. جرّب �
   }
   return safeUserMessage(error?.message, fallback);
 }
+function perfMark(name) { try { performance.mark(`ingobia:${name}`); } catch { /* timing only */ } }
 function toast(message) {
   const el = document.getElementById('toast');
   el.textContent = safeUserMessage(message, 'حصلت مشكلة. جرّب تاني.'); el.classList.add('show');
@@ -207,7 +213,7 @@ function setView(view) {
   else document.getElementById('main-content')?.focus({ preventScroll: true });
 }
 window.addEventListener('popstate', () => {
-  state.view = ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide', '/trust': 'trust', '/account-deletion': 'accountDeletion' })[location.pathname] || 'home';
+  state.view = routeViewFromPath() || 'home';
   render();
 });
 function saveDraft() { safeStorageSet('ingobia_order_draft', JSON.stringify(state.draft)); }
@@ -327,10 +333,13 @@ async function finishGoogleSignIn(idToken, options = {}) {
   const role = options.role || state.registerRole || 'customer';
   let result;
   try {
+    perfMark('google-exchange-start');
     result = await api('/api/auth/google', {
       method: 'POST',
       body: { idToken, role },
+      timeoutMs: 15000,
     });
+    perfMark('google-exchange-end');
     if (!result?.token || !result?.user?.id || !result?.user?.role) {
       const error = new Error('تعذر إكمال الدخول دلوقتي. جرّب تاني بعد لحظات.');
       error.code = 'google_backend_unavailable';
@@ -352,7 +361,7 @@ async function finishGoogleSignIn(idToken, options = {}) {
     state.googleAuthError = 'دخلت حسابك، لكن المتصفح مانع حفظ الجلسة بعد إعادة الفتح.';
   }
   clearGooglePending();
-  try { await loadOrders(); } catch { /* refresh interval will retry data, not auth */ }
+  perfMark('google-signed-in-render');
   if (state.pendingCreate && result.user.role === 'customer' && !profileIncomplete(result.user)) {
     state.pendingCreate = false; state.createStep = 3; setView('create');
   } else {
@@ -362,6 +371,9 @@ async function finishGoogleSignIn(idToken, options = {}) {
     setView('profile');
   }
   toast(`أهلًا ${result.user.name}، أنت داخل حسابك`);
+  // Orders are not part of sign-in completion. Load them behind the already
+  // visible account screen instead of making Google return wait for them.
+  loadOrders().then(() => render(false)).catch(() => {});
 }
 function consumeGoogleRedirect() {
   if (googleRedirectConsumePromise) return googleRedirectConsumePromise;
@@ -381,8 +393,9 @@ function consumeGoogleRedirect() {
     state.googleAuthState = 'returning';
     state.view = 'auth';
     render(false);
-    for (let i = 0; i < 50 && !window.ingobiaGoogleRedirectToken; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
+    window.ingobiaGooglePreload?.();
+    for (let i = 0; i < 100 && !window.ingobiaGoogleRedirectToken; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
     }
     if (!window.ingobiaGoogleRedirectToken) {
       failGoogleReturn('تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني بعد لحظات.');
@@ -446,11 +459,14 @@ async function boot() {
     }, 3000);
   }
   try {
-    // A pending Google redirect return outranks every other boot request.
-    if (readGooglePending()) await consumeGoogleRedirect();
-    // Config and session are independent: one round-trip of latency, not two.
+    perfMark('boot-start');
+    // Returning state is already rendered above. Start Firebase consumption
+    // and config in parallel; neither waits for the other.
+    const googleReturn = readGooglePending() ? consumeGoogleRedirect() : Promise.resolve();
+    const configPromise = api('/api/config');
+    await googleReturn;
     const [configResult, meResult] = await Promise.allSettled([
-      api('/api/config'),
+      configPromise,
       state.token && state.googleAuthState !== 'done' ? loadMe() : Promise.resolve(),
     ]);
     if (configResult.status === 'fulfilled') state.config = configResult.value;
@@ -483,7 +499,13 @@ async function loadMe() {
   }
   state.user = data.user; state.points = data.points; state.notifications = data.notifications || []; state.unreadNotifications = data.unreadNotifications ?? state.notifications.filter((n) => !n.is_read).length;
 }
-async function loadOrders() {
+let loadOrdersInFlight = null;
+function loadOrders() {
+  if (loadOrdersInFlight) return loadOrdersInFlight;
+  loadOrdersInFlight = loadOrdersOnce().finally(() => { loadOrdersInFlight = null; });
+  return loadOrdersInFlight;
+}
+async function loadOrdersOnce() {
   // All role data is independent of the orders list; fetch in parallel so a
   // signed-in boot costs one latency round instead of up to six sequential.
   const customerExtras = state.user?.role === 'customer'
@@ -828,6 +850,7 @@ function roleChoice() {
     </div>`;
 }
 function googleButton(label = 'المتابعة باستخدام Google') {
+  if (typeof window !== 'undefined') setTimeout(() => window.ingobiaGooglePreload?.(), 0);
   const busy = ['starting', 'redirecting', 'returning', 'exchanging'].includes(state.googleAuthState);
   return `<button type="button" class="google-btn" data-action="google-sign-in" ${busy ? 'disabled aria-busy="true"' : ''}>
     <span class="google-g" aria-hidden="true">G</span><span>${busy ? 'جاري إكمال تسجيل الدخول…' : label}</span></button>
@@ -2464,4 +2487,11 @@ document.addEventListener('submit', async (event) => {
   finally { if (submitButton) submitButton.disabled = false; }
 });
 
+// Warm Firebase on intent only: auth screen idle, pointerdown, or focus.
+document.addEventListener('pointerdown', (event) => {
+  if (event.target.closest?.('[data-action="google-sign-in"]')) window.ingobiaGooglePreload?.();
+}, { passive: true });
+document.addEventListener('focusin', (event) => {
+  if (event.target.closest?.('[data-action="google-sign-in"]')) window.ingobiaGooglePreload?.();
+});
 boot();

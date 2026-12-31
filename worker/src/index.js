@@ -365,6 +365,8 @@ export async function verifyPassword(password, stored) {
 
 export const FIREBASE_JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 let firebaseJwksCache = { keys: null, expiresAt: 0 };
+let firebaseJwksInFlight = null;
+const firebaseKeyCache = new Map();
 function googleAuthError(message = 'تعذر التحقق من حساب Google') {
   const error = httpError(401, message);
   error.code = 'invalid_google_token';
@@ -380,24 +382,28 @@ function base64UrlToBytes(value) {
   const padded = value.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(value.length / 4) * 4, '=');
   return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
 }
-async function fetchFirebaseJwks(fetchImpl = fetch) {
-  if (firebaseJwksCache.keys && Date.now() < firebaseJwksCache.expiresAt) return firebaseJwksCache.keys;
-  let response; let body;
-  try {
-    response = await fetchImpl(FIREBASE_JWKS_URL, { headers: { Accept: 'application/json' } });
-    if (!response.ok) throw new Error('jwks_http_error');
-    body = await response.json();
-  } catch {
-    const error = googleAuthError('تعذر التحقق من حساب Google الآن');
-    error.status = 503; error.code = 'google_backend_unavailable'; throw error;
-  }
-  if (!Array.isArray(body.keys)) {
-    const error = googleAuthError('تعذر التحقق من حساب Google الآن');
-    error.status = 503; error.code = 'google_backend_unavailable'; throw error;
-  }
-  const maxAge = Number(String(response.headers.get('cache-control') || '').match(/max-age=(\d+)/)?.[1] || 3600);
-  firebaseJwksCache = { keys: body.keys, expiresAt: Date.now() + Math.max(60, maxAge) * 1000 };
-  return body.keys;
+async function fetchFirebaseJwks(fetchImpl = fetch, { force = false } = {}) {
+  if (!force && firebaseJwksCache.keys && Date.now() < firebaseJwksCache.expiresAt) return firebaseJwksCache.keys;
+  if (firebaseJwksInFlight) return firebaseJwksInFlight;
+  firebaseJwksInFlight = (async () => {
+    let response; let body;
+    try {
+      response = await fetchImpl(FIREBASE_JWKS_URL, { headers: { Accept: 'application/json' } });
+      if (!response.ok) throw new Error('jwks_http_error');
+      body = await response.json();
+      if (!Array.isArray(body.keys)) throw new Error('jwks_invalid');
+    } catch {
+      // Stale Google signing keys are safer than failing every sign-in during
+      // a transient JWKS outage; signature/claims are still fully verified.
+      if (firebaseJwksCache.keys) return firebaseJwksCache.keys;
+      const error = googleAuthError('تعذر التحقق من حساب Google الآن');
+      error.status = 503; error.code = 'google_backend_unavailable'; throw error;
+    }
+    const maxAge = Number(String(response.headers.get('cache-control') || '').match(/max-age=(\d+)/)?.[1] || 3600);
+    firebaseJwksCache = { keys: body.keys, expiresAt: Date.now() + Math.max(60, maxAge) * 1000 };
+    return body.keys;
+  })().finally(() => { firebaseJwksInFlight = null; });
+  return firebaseJwksInFlight;
 }
 export async function verifyFirebaseGoogleIdToken(idToken, options = {}) {
   const projectId = options.projectId || 'captain-ingobia';
@@ -416,14 +422,24 @@ export async function verifyFirebaseGoogleIdToken(idToken, options = {}) {
   if (payload.firebase?.sign_in_provider !== 'google.com') throw googleAuthError();
   const email = String(payload.email || '').trim().toLowerCase();
   if (!email || payload.email_verified !== true) throw googleAuthError('يلزم بريد Google موثّق');
-  const keys = options.jwks || await fetchFirebaseJwks(options.fetchImpl);
-  const jwk = keys.find((key) => key.kid === header.kid && key.kty === 'RSA');
+  let keys = options.jwks || await fetchFirebaseJwks(options.fetchImpl);
+  let jwk = keys.find((key) => key.kid === header.kid && key.kty === 'RSA');
+  if (!jwk && !options.jwks) {
+    // Key rotation: refresh once instead of rejecting a valid new token.
+    keys = await fetchFirebaseJwks(options.fetchImpl, { force: true });
+    jwk = keys.find((key) => key.kid === header.kid && key.kty === 'RSA');
+  }
   if (!jwk) throw googleAuthError();
   let valid = false;
   try {
-    const publicKey = await crypto.subtle.importKey(
-      'jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'],
-    );
+    let publicKey = firebaseKeyCache.get(header.kid);
+    if (!publicKey) {
+      publicKey = await crypto.subtle.importKey(
+        'jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'],
+      );
+      if (firebaseKeyCache.size > 8) firebaseKeyCache.clear();
+      firebaseKeyCache.set(header.kid, publicKey);
+    }
     valid = await crypto.subtle.verify(
       'RSASSA-PKCS1-v1_5', publicKey, base64UrlToBytes(parts[2]),
       encoder.encode(`${parts[0]}.${parts[1]}`),
@@ -732,64 +748,66 @@ class Db {
 }
 const changesOf = (result) => Number(result?.meta?.changes ?? result?.changes ?? 0);
 
-async function ensureSeedData(db, env) {
+async function ensureSeedDataOnce(db, env) {
   const tiers = [
     ['tier_default_30_49', 30, 49, 0],
     ['tier_default_50_100', 50, 100, 10],
     ['tier_default_101_200', 101, 200, 15],
   ];
-  await db.run(`CREATE TABLE IF NOT EXISTS auth_identities (
+  const schemaStatements = [];
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS auth_identities (
     provider TEXT NOT NULL, subject TEXT NOT NULL,
     user_id TEXT NOT NULL REFERENCES users(id), email TEXT NOT NULL,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     PRIMARY KEY(provider, subject), UNIQUE(provider, user_id)
-  )`);
-  await db.run(`CREATE TABLE IF NOT EXISTS safety_violations (
+  )`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS safety_violations (
     id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id), order_id TEXT REFERENCES orders(id),
     type TEXT NOT NULL, reason TEXT NOT NULL, suspended_until TEXT NOT NULL, created_at TEXT NOT NULL
-  )`);
-  await db.run(`CREATE TABLE IF NOT EXISTS provider_events (
+  )`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS provider_events (
     id TEXT PRIMARY KEY, provider TEXT NOT NULL, event_id TEXT NOT NULL,
     event_type TEXT NOT NULL, entity_type TEXT, entity_id TEXT,
     payload_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'received',
-    received_at TEXT NOT NULL, processed_at TEXT, UNIQUE(provider,event_id))`);
-  await db.run(`CREATE TABLE IF NOT EXISTS phone_verification_challenges (
+    received_at TEXT NOT NULL, processed_at TEXT, UNIQUE(provider,event_id))`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS phone_verification_challenges (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
     phone_e164 TEXT NOT NULL, phone_hash TEXT NOT NULL, code_hash TEXT,
     provider TEXT, provider_message_id TEXT, status TEXT NOT NULL DEFAULT 'pending_provider',
     attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5,
-    expires_at TEXT NOT NULL, verified_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
-  await db.run(`CREATE TABLE IF NOT EXISTS push_devices (
+    expires_at TEXT NOT NULL, verified_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS push_devices (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
     provider TEXT NOT NULL DEFAULT 'fcm', platform TEXT NOT NULL,
     token TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'active',
-    last_seen_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
-  await db.run(`CREATE TABLE IF NOT EXISTS notification_deliveries (
+    last_seen_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS notification_deliveries (
     id TEXT PRIMARY KEY, notification_id TEXT NOT NULL REFERENCES notifications(id),
     user_id TEXT NOT NULL REFERENCES users(id), device_id TEXT REFERENCES push_devices(id),
     channel TEXT NOT NULL DEFAULT 'fcm', status TEXT NOT NULL DEFAULT 'pending_provider',
     provider_message_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, last_error TEXT,
-    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(notification_id,device_id,channel))`);
-  await db.run(`CREATE TABLE IF NOT EXISTS trust_incidents (
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(notification_id,device_id,channel))`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS trust_incidents (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), reporter_id TEXT REFERENCES users(id),
     order_id TEXT REFERENCES orders(id), complaint_id TEXT UNIQUE REFERENCES complaints(id),
     type TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'minor', status TEXT NOT NULL DEFAULT 'reported',
     details TEXT NOT NULL, evidence_note TEXT, review_note TEXT, reviewed_by TEXT, reviewed_at TEXT,
     probation_until TEXT, restriction TEXT NOT NULL DEFAULT 'none', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-  )`);
-  await db.run(`CREATE TABLE IF NOT EXISTS saved_addresses (
+  )`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS saved_addresses (
     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id),
     label TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'other', address TEXT NOT NULL,
     lat REAL, lng REAL, pin_confirmed INTEGER NOT NULL DEFAULT 0, notes TEXT,
     is_default INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-  )`);
-  await db.run(`CREATE TABLE IF NOT EXISTS consent_records (id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),document TEXT NOT NULL,version TEXT NOT NULL,source TEXT NOT NULL,accepted_at TEXT NOT NULL,UNIQUE(user_id,document,version))`);
-  await db.run(`CREATE TABLE IF NOT EXISTS captain_documents (id TEXT PRIMARY KEY,captain_id TEXT NOT NULL REFERENCES users(id),document_type TEXT NOT NULL,file_name TEXT,mime_type TEXT NOT NULL,size_bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,data_url TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',review_note TEXT,reviewed_by TEXT,reviewed_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)`);
-  await db.run(`CREATE TABLE IF NOT EXISTS saved_passengers (
+  )`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS consent_records (id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),document TEXT NOT NULL,version TEXT NOT NULL,source TEXT NOT NULL,accepted_at TEXT NOT NULL,UNIQUE(user_id,document,version))`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS captain_documents (id TEXT PRIMARY KEY,captain_id TEXT NOT NULL REFERENCES users(id),document_type TEXT NOT NULL,file_name TEXT,mime_type TEXT NOT NULL,size_bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,data_url TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',review_note TEXT,reviewed_by TEXT,reviewed_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS saved_passengers (
     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
     relationship TEXT NOT NULL, gender TEXT NOT NULL, phone TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-  )`);
-  for (const [table, column, definition] of [
+  )`, []]);
+  await db.batch(schemaStatements);
+  const columnDefinitions = [
     ['users', 'gender', 'TEXT'], ['users', 'order_suspended_until', 'TEXT'],
     ['users', 'suspension_reason', 'TEXT'], ['users','phone_verified_at','TEXT'],
     ['users','phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"],
@@ -803,12 +821,17 @@ async function ensureSeedData(db, env) {
     ['users','verification_reviewed_at','TEXT'], ['users','verification_reviewed_by','TEXT'],
     ['notifications','read_at','TEXT'], ['complaints','resolution_note','TEXT'],
     ['complaints','resolution_outcome','TEXT'], ['complaints','resolved_by','TEXT'], ['complaints','resolved_at','TEXT'], ['complaints','sla_due_at','TEXT'], ['complaints','first_response_at','TEXT'], ['users','deleted_at','TEXT'], ['users','trust_probation_until','TEXT'], ['users','trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['users','trust_restriction_reason','TEXT'], ['users','multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['users','granted_roles','TEXT'], ['users','active_role','TEXT'],
-  ]) {
-    const columns = await db.all(`PRAGMA table_info(${table})`);
-    if (!columns.some((c) => c.name === column)) {
-      await db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-    }
-  }
+  ];
+  const existingColumns = new Set((await db.all(`SELECT 'users' tbl,name FROM pragma_table_info('users')
+    UNION ALL SELECT 'orders',name FROM pragma_table_info('orders')
+    UNION ALL SELECT 'point_purchases',name FROM pragma_table_info('point_purchases')
+    UNION ALL SELECT 'notifications',name FROM pragma_table_info('notifications')
+    UNION ALL SELECT 'complaints',name FROM pragma_table_info('complaints')`))
+    .map((c) => `${c.tbl}.${c.name}`));
+  const alterStatements = columnDefinitions
+    .filter(([table, column]) => !existingColumns.has(`${table}.${column}`))
+    .map(([table, column, definition]) => [`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`, []]);
+  if (alterStatements.length) await db.batch(alterStatements);
   await db.batch([
     ['CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)', []],
     ['CREATE INDEX IF NOT EXISTS idx_audit_entity_created ON audit_log(entity, entity_id, created_at DESC)', []],
@@ -865,6 +888,23 @@ async function ensureSeedData(db, env) {
     }
   }
 
+}
+
+// Schema/seed checks are isolate-level initialization, not per-request work.
+// Repeating ~100 D1 statements on every API call made Google exchange take
+// tens of seconds on a slow D1 link. Memoize per D1 binding; a failed init
+// is evicted so the next request can recover.
+const seedDataPromises = new WeakMap();
+function ensureSeedData(db, env) {
+  const binding = db.binding || db;
+  let byConfig = seedDataPromises.get(binding);
+  if (!byConfig) { byConfig = new Map(); seedDataPromises.set(binding, byConfig); }
+  const key = `${env.ADMIN_EMAIL || ''}|${env.ADMIN_PASSWORD ? 'configured' : ''}`;
+  if (!byConfig.has(key)) {
+    const promise = ensureSeedDataOnce(db, env).catch((error) => { byConfig.delete(key); throw error; });
+    byConfig.set(key, promise);
+  }
+  return byConfig.get(key);
 }
 
 function corsHeaders(request, env = {}) {
@@ -1040,27 +1080,34 @@ class ApiContext {
     }
     return this._feeTiers;
   }
-  async userStats(userId, role = null) {
-    const account = await this.db.one('SELECT * FROM users WHERE id=?', userId) || {};
+  async userStats(userId, role = null, accountRow = null) {
+    const account = accountRow || await this.db.one('SELECT * FROM users WHERE id=?', userId) || {};
     const effectiveRole = role || account.role || 'customer';
-    const [completed, customerCompleted, assigned, createdOrders, selfCancelled, lateCancelled, counterpartyRows, ratingRows, proven, incidentRows, pending, timed, stageTransitions] = await Promise.all([
-      this.db.one("SELECT COUNT(*) c FROM orders WHERE captain_id=? AND status='completed'", userId),
-      this.db.one("SELECT COUNT(*) c FROM orders WHERE customer_id=? AND status='completed'", userId),
-      this.db.one('SELECT COUNT(*) c FROM orders WHERE captain_id=?', userId),
-      this.db.one('SELECT COUNT(*) c FROM orders WHERE customer_id=?', userId),
-      this.db.one("SELECT COUNT(*) c FROM orders WHERE cancelled_by=? AND status='cancelled'", userId),
-      this.db.one("SELECT COUNT(*) c FROM orders WHERE cancelled_by=? AND status='cancelled' AND captain_id IS NOT NULL", userId),
+    const [core, counterpartyRows, ratingRows, incidentRows, timed] = await Promise.all([
+      this.db.one(`SELECT
+        (SELECT COUNT(*) FROM orders WHERE captain_id=? AND status='completed') completed,
+        (SELECT COUNT(*) FROM orders WHERE customer_id=? AND status='completed') customer_completed,
+        (SELECT COUNT(*) FROM orders WHERE captain_id=?) assigned,
+        (SELECT COUNT(*) FROM orders WHERE customer_id=?) created_orders,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=? AND status='cancelled') self_cancelled,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=? AND status='cancelled' AND captain_id IS NOT NULL) late_cancelled,
+        (SELECT COUNT(*) FROM complaints WHERE against_id=? AND status='proven') proven_complaints,
+        (SELECT COUNT(*) FROM trust_incidents WHERE user_id=? AND status IN ('reported','under_review')) pending_incidents,
+        (SELECT COUNT(*) FROM audit_log WHERE actor_id=? AND entity='order' AND action LIKE 'status:%') stage_transitions`,
+      userId, userId, userId, userId, userId, userId, userId, userId, userId),
       effectiveRole === 'captain'
         ? this.db.all("SELECT customer_id counterparty, COUNT(*) c FROM orders WHERE captain_id=? AND status='completed' GROUP BY customer_id", userId)
         : this.db.all("SELECT captain_id counterparty, COUNT(*) c FROM orders WHERE customer_id=? AND status='completed' AND captain_id IS NOT NULL GROUP BY captain_id", userId),
       this.db.all('SELECT rater_id, COUNT(*) c, SUM(stars) total FROM ratings WHERE ratee_id=? GROUP BY rater_id', userId),
-      this.db.one("SELECT COUNT(*) c FROM complaints WHERE against_id=? AND status='proven'", userId),
       this.db.all("SELECT severity, COUNT(*) c FROM trust_incidents WHERE user_id=? AND status='proven' GROUP BY severity", userId),
-      this.db.one("SELECT COUNT(*) c FROM trust_incidents WHERE user_id=? AND status IN ('reported','under_review')", userId),
       effectiveRole === 'captain' ? this.db.all(`SELECT promised_minutes, created_at, completed_at FROM orders
         WHERE captain_id=? AND status='completed' AND promised_minutes IS NOT NULL AND completed_at IS NOT NULL`, userId) : [],
-      effectiveRole === 'captain' ? this.db.one("SELECT COUNT(*) c FROM audit_log WHERE actor_id=? AND entity='order' AND action LIKE 'status:%'", userId) : { c: 0 },
     ]);
+    const completed = { c: core.completed }; const customerCompleted = { c: core.customer_completed };
+    const assigned = { c: core.assigned }; const createdOrders = { c: core.created_orders };
+    const selfCancelled = { c: core.self_cancelled }; const lateCancelled = { c: core.late_cancelled };
+    const proven = { c: core.proven_complaints }; const pending = { c: core.pending_incidents };
+    const stageTransitions = { c: effectiveRole === 'captain' ? core.stage_transitions : 0 };
     const roleCompletedOrders = effectiveRole === 'captain' ? completed.c : customerCompleted.c;
     const effectiveCompletedOrders = counterpartyRows.reduce((sum, row) => sum + Math.min(row.c, 3) + Math.max(0, row.c - 3) * 0.25, 0);
     const ratingsCount = ratingRows.reduce((sum, row) => sum + row.c, 0);
@@ -1280,7 +1327,11 @@ class ApiContext {
     const activeRole = effectiveRole(user);
     const granted = grantedRoles(user);
     const statsRole = options.roleOverride || (['customer','captain'].includes(activeRole) ? activeRole : (['customer','captain'].includes(accountBaseRole) ? accountBaseRole : 'customer'));
-    const stats = await this.userStats(user.id, statsRole);
+    const [stats, authIdentity, consent] = await Promise.all([
+      this.userStats(user.id, statsRole, user),
+      this.db.one('SELECT provider FROM auth_identities WHERE user_id=?', user.id),
+      this.consentState({ ...user, role: activeRole }),
+    ]);
     const trust = this.trustForUser({ ...user, role: statsRole }, stats, options.includeTrustReason === true);
     return {
       id: user.id, role: options.roleOverride || activeRole, baseRole: accountBaseRole, activeRole,
@@ -1290,15 +1341,13 @@ class ApiContext {
       phoneVerified: Boolean(user.phone_verified_at),
       phoneVerificationStatus: user.phone_verification_status || 'unverified',
       phoneVerifiedAt: user.phone_verified_at || null,
-      authProvider: (await this.db.one(
-        'SELECT provider FROM auth_identities WHERE user_id=?', user.id,
-      ))?.provider || 'password',
+      authProvider: authIdentity?.provider || 'password',
       email: user.email,
       status: user.status, verificationStatus: user.verification_status, verificationNote: user.verification_note || null, verificationDocumentReference: user.verification_document_reference || null, verificationReviewedAt: user.verification_reviewed_at || null,
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
       gender: user.gender || null, needsGender: !this.validGender(user.gender),
       orderSuspension: this.orderSuspension(user),
-      referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders, consent: await this.consentState({ ...user, role: activeRole }), captainDocumentUploadsEnabled: this.captainDocumentUploadsEnabled(),
+      referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders, consent, captainDocumentUploadsEnabled: this.captainDocumentUploadsEnabled(),
       createdAt: user.created_at, stats, trust,
       rankingScore: statsRole === 'captain' ? captainScore(stats) : trust.score,
       rankingEligible: statsRole === 'captain' && stats.completedOrders >= RANKING_MIN_COMPLETED,
@@ -1432,24 +1481,27 @@ class ApiContext {
   async authenticate() {
     const token = bearerToken(this.request) || cookieValue(this.request, 'ingobia_session');
     if (!token) return null;
-    const session = await this.db.one(
-      'SELECT * FROM sessions WHERE token_hash=? AND expires_at>?', await sha256Hex(token), nowIso(),
+    const sessionUser = await this.db.one(
+      `SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
+       WHERE s.token_hash=? AND s.expires_at>?`, await sha256Hex(token), nowIso(),
     );
-    this.user = session ? withEffectiveRole(await this.db.one('SELECT * FROM users WHERE id=?', session.user_id)) : null;
+    this.user = sessionUser ? withEffectiveRole(sessionUser) : null;
     return this.user;
   }
   async sendAuth(rawUser, status) {
     const user = withEffectiveRole(rawUser);
     const token = base64Url(crypto.getRandomValues(new Uint8Array(32)));
     const expires = new Date(Date.now() + SESSION_TTL_MS).toISOString();
-    await this.db.run(
-      'INSERT INTO sessions VALUES(?,?,?,?)', await sha256Hex(token), user.id, expires, nowIso(),
-    );
+    const [publicUser, points] = await Promise.all([
+      this.publicUser(user),
+      user.role === 'captain' ? this.pointState(user.id) : null,
+      this.db.run('INSERT INTO sessions VALUES(?,?,?,?)', await sha256Hex(token), user.id, expires, nowIso()),
+    ]);
     const secure = new URL(this.request.url).protocol === 'https:' ? '; Secure' : '';
     return json(this.request, status, {
-      user: await this.publicUser(user),
+      user: publicUser,
       token,
-      points: user.role === 'captain' ? await this.pointState(user.id) : null,
+      points,
     }, {
       'Set-Cookie': `ingobia_session=${token}; HttpOnly; Path=/; Max-Age=${SESSION_TTL_MS / 1000}; SameSite=Lax${secure}`,
     });
@@ -1632,7 +1684,15 @@ export async function handleRequest(request, env = {}) {
       fetchImpl: env.FIREBASE_JWKS_FETCH || undefined,
     });
     const linked = await ctx.db.one(
-      'SELECT * FROM auth_identities WHERE provider=? AND subject=?', 'google', identity.subject,
+      `SELECT a.*, u.id AS linked_user_id, u.role, u.name, u.phone, u.email AS user_email,
+              u.password_hash, u.status, u.verification_status, u.vehicle_type, u.vehicle_plate,
+              u.gender, u.referral_code, u.referred_by, u.fee_exempt_orders, u.created_at AS user_created_at,
+              u.order_suspended_until, u.suspension_reason, u.phone_verified_at, u.phone_verification_status,
+              u.verification_document_reference, u.verification_note, u.verification_reviewed_at,
+              u.verification_reviewed_by, u.deleted_at, u.trust_probation_until, u.trust_restriction,
+              u.trust_restriction_reason, u.multi_role_enabled, u.granted_roles, u.active_role
+       FROM auth_identities a LEFT JOIN users u ON u.id=a.user_id
+       WHERE a.provider=? AND a.subject=?`, 'google', identity.subject,
     );
     if (user) {
       if (linked && linked.user_id !== user.id) throw httpError(409, 'حساب Google مرتبط بحساب آخر', 'google_identity_conflict');
@@ -1655,12 +1715,30 @@ export async function handleRequest(request, env = {}) {
       return ctx.sendAuth(await ctx.db.one('SELECT * FROM users WHERE id=?', user.id), 200);
     }
     if (linked) {
-      const found = await ctx.db.one('SELECT * FROM users WHERE id=?', linked.user_id);
-      if (!found || found.status !== 'active') throw httpError(403, 'الحساب موقوف', 'google_account_suspended');
-      await ctx.db.run(
-        'UPDATE auth_identities SET email=?, updated_at=? WHERE provider=? AND subject=?',
-        identity.email, nowIso(), 'google', identity.subject,
-      );
+      if (!linked.linked_user_id || linked.status !== 'active') throw httpError(403, 'الحساب موقوف', 'google_account_suspended');
+      const found = {
+        id: linked.linked_user_id, role: linked.role, name: linked.name, phone: linked.phone,
+        email: linked.user_email, password_hash: linked.password_hash, status: linked.status,
+        verification_status: linked.verification_status, vehicle_type: linked.vehicle_type,
+        vehicle_plate: linked.vehicle_plate, gender: linked.gender, referral_code: linked.referral_code,
+        referred_by: linked.referred_by, fee_exempt_orders: linked.fee_exempt_orders,
+        created_at: linked.user_created_at, order_suspended_until: linked.order_suspended_until,
+        suspension_reason: linked.suspension_reason, phone_verified_at: linked.phone_verified_at,
+        phone_verification_status: linked.phone_verification_status,
+        verification_document_reference: linked.verification_document_reference,
+        verification_note: linked.verification_note, verification_reviewed_at: linked.verification_reviewed_at,
+        verification_reviewed_by: linked.verification_reviewed_by, deleted_at: linked.deleted_at,
+        trust_probation_until: linked.trust_probation_until, trust_restriction: linked.trust_restriction,
+        trust_restriction_reason: linked.trust_restriction_reason,
+        multi_role_enabled: linked.multi_role_enabled, granted_roles: linked.granted_roles,
+        active_role: linked.active_role,
+      };
+      if (linked.email !== identity.email) {
+        await ctx.db.run(
+          'UPDATE auth_identities SET email=?, updated_at=? WHERE provider=? AND subject=?',
+          identity.email, nowIso(), 'google', identity.subject,
+        );
+      }
       return ctx.sendAuth(found, 200);
     }
     if (await ctx.db.one('SELECT id FROM users WHERE email=?', identity.email)) {

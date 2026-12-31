@@ -1,5 +1,7 @@
 /privacy /index.html 200
 /customer-terms /index.html 200
 /captain-guide /index.html 200
-/trust /index.html 200
-/account-deletion /index.html 200
+/trust /trust/index.html 200
+/trust/ /trust/index.html 200
+/account-deletion /account-deletion/index.html 200
+/account-deletion/ /account-deletion/index.html 200

@@ -143,6 +143,10 @@ for (const code of build.files.values()) {
 
 const indexPath = path.join(publicDir, 'index.html');
 const swPath = path.join(publicDir, 'sw.js');
+// Physical shells make direct load/refresh/share of these public routes
+// independent of Pages SPA rewrite/canonicalisation behaviour. They are
+// exact copies of the generated root shell, so hashed assets cannot drift.
+const routeShellPaths = ['trust', 'account-deletion'].map((route) => path.join(publicDir, route, 'index.html'));
 const indexExpected = expectedIndex(fs.readFileSync(indexPath, 'utf8'), build);
 const swExpected = expectedServiceWorker(fs.readFileSync(swPath, 'utf8'), build);
 const expectedNames = [...build.files.keys()].sort();
@@ -151,6 +155,11 @@ if (checkOnly) {
   const problems = [];
   if (fs.readFileSync(indexPath, 'utf8') !== indexExpected) problems.push('public/index.html does not reference the current optimized assets; run npm run build:web');
   if (fs.readFileSync(swPath, 'utf8') !== swExpected) problems.push('public/sw.js cache/precache does not match the current optimized assets; run npm run build:web');
+  for (const routeShellPath of routeShellPaths) {
+    if (!fs.existsSync(routeShellPath) || fs.readFileSync(routeShellPath, 'utf8') !== indexExpected) {
+      problems.push(`${path.relative(root, routeShellPath)} is missing or stale; run npm run build:web`);
+    }
+  }
   const actualNames = generatedAssetNames();
   if (JSON.stringify(actualNames) !== JSON.stringify(expectedNames)) {
     problems.push(`public/assets generated files are stale: expected ${expectedNames.join(', ')}, found ${actualNames.join(', ') || 'none'}`);
@@ -180,6 +189,10 @@ if (checkOnly) {
     if (!build.files.has(name)) fs.rmSync(path.join(assetsDir, name));
   }
   fs.writeFileSync(indexPath, indexExpected);
+  for (const routeShellPath of routeShellPaths) {
+    fs.mkdirSync(path.dirname(routeShellPath), { recursive: true });
+    fs.writeFileSync(routeShellPath, indexExpected);
+  }
   fs.writeFileSync(swPath, swExpected);
   report(build);
 }
