@@ -11,3 +11,4 @@ Rule (احمد, 2026-12-31): team members also write code; بيرو inspects it,
 | 2026-12-31 | DeepSeek | Coupon logic | DeepSeek chat | pending | pending | none |
 
 No merge without literal text/code and passing tests. No duplication of already implemented work.
+| 2026-12-31 | Instinct + Gemini/Flow | UX zip captain-ingobia-ux-d97a28bc.zip | docs/team-code-registry/incoming/captain-ingobia-ux-d97a28bc.zip | inspected in sandbox (48/48 acceptance), sound parts integrated locally, no push | tests/instinct-ux.test.js | Rejected: rank levels promising priority/fee exemptions, duplicate coupon logic, fake onboarding/captain data, theme key mismatch |

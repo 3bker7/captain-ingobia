@@ -894,8 +894,12 @@ function authView() {
     ${roleChoice()}
     ${googleButton()}
     <p class="auth-legal">بالمتابعة أنت موافق على ${legal} و<a href="/privacy" data-view="privacy">سياسة الخصوصية</a>.</p>
-    <p class="auth-returning">الدخول بـGoogle آمن، ومش هنشوف كلمة مرورك.</p>
-    <p class="auth-returning">عندك حساب؟ اختر نفس نوع الحساب وكمل.</p>
+    <p class="auth-returning">الدخول بـGoogle آمن، ومش هنشوف كلمة مرورك. عندك حساب؟ اختر نفس نوع الحساب وكمل.</p>
+    <ul class="auth-benefits" aria-label="مزايا انجوبيا">
+      <li>${icon('shield')}<span>أنت تختار الكابتن</span></li>
+      <li>${icon('wallet')}<span>أجرة واضحة منك</span></li>
+      <li>${icon('check')}<span>إلغاء قبل القبول</span></li>
+    </ul>
   </section>`;
 }
 
@@ -1062,32 +1066,38 @@ function createOrderView() {
       </section>
       <section class="form-card step-panel ${step === 3 ? '' : 'hidden'}" data-step="3">
         ${isRide ? `
-        ${reviewSummary(d)}
+        <div class="step-group"><h2 class="step-group-title"><span>1</span> الملخص</h2>${reviewSummary(d)}</div>
+        <div class="step-group"><h2 class="step-group-title"><span>2</span> الأجرة</h2>
         <div class="total-box"><span>أجرة وصلني المقترحة</span><b id="order-total">${egp(fare)}</b></div>
         <div class="assure">${icon('shield')}<span>الأجرة التي تحددها هي التي تدفعها. لا رسوم إضافية على العميل.</span></div>
-        <p class="one-line">راجع رقم لوحة السيارة واسم الكابتن قبل الركوب.</p>
+        <p class="one-line">راجع رقم لوحة السيارة واسم الكابتن قبل الركوب.</p></div>
+        <div class="step-group"><h2 class="step-group-title"><span>3</span> مين ينفّذ</h2>
         ${captainPreferenceChoice(d)}
-        ${phoneField}`
+        ${phoneField}</div>`
         : `
-        ${reviewSummary(d)}
+        <div class="step-group"><h2 class="step-group-title"><span>1</span> المبلغ</h2>
         <label for="purchase-estimate">${d.type === 'purchase' ? 'قيمة المشتريات المتوقعة' : 'قيمة الشحنة المتوقعة'} <small>(ج.م)</small></label>
         <input id="purchase-estimate" name="purchaseEstimate" type="number" min="0" step="0.01" required value="${esc(d.purchaseEstimate)}" placeholder="مثال: 200" inputmode="decimal" aria-describedby="purchase-estimate-hint">
         <p class="one-line" id="purchase-estimate-hint">اكتب القيمة المتوقعة؛ لو مفيش قيمة للحاجة اكتب 0 بنفسك.</p>
         ${fareField}
         <div class="total-box"><span>الإجمالي التقديري</span><b id="order-total">${hasPurchaseEstimate ? egp(purchase + fare) : 'لسه ناقص قيمة الحاجة'}</b></div>
         <p class="one-line" id="total-note">${hasPurchaseEstimate ? 'قيمة الحاجة + أجرة الكابتن.' : 'الإجمالي هيظهر بعد ما تكتب قيمة الحاجة.'}</p>
-        <div class="assure">${icon('shield')}<span>الأجرة التي تحددها هي التي تدفعها. الرسوم على الكابتن فقط، وتُحسب بعد اكتمال الطلب.</span></div>
+        <div class="assure">${icon('shield')}<span>الأجرة التي تحددها هي التي تدفعها. الرسوم على الكابتن فقط، وتُحسب بعد اكتمال الطلب.</span></div></div>
+        <div class="step-group"><h2 class="step-group-title"><span>2</span> مين ينفّذ</h2>
         ${captainPreferenceChoice(d)}
-        ${phoneField}
+        ${phoneField}</div>
+        <div class="step-group"><h2 class="step-group-title"><span>3</span> الملخص</h2>
+        ${reviewSummary(d)}
         <details class="more-details"><summary>وقت الوصول المتوقع (اختياري)</summary>
           <label for="promised-minutes">بالدقائق <small>(اختياري)</small></label>
           <input id="promised-minutes" name="promisedMinutes" type="number" min="1" value="${esc(d.promisedMinutes)}" inputmode="numeric">
-        </details>`}
+        </details></div>`}
       </section>
       <div class="sticky-actions">
+        ${step === 3 ? `<div class="sticky-total"><small>${isRide ? 'أجرة وصلني' : 'الإجمالي التقديري'}</small><b id="sticky-total">${isRide ? egp(fare) : hasPurchaseEstimate ? egp(purchase + fare) : 'لسه ناقص قيمة الحاجة'}</b></div>` : ''}
         ${step > 1 ? '<button type="button" class="btn light" data-action="create-prev">رجوع</button>' : ''}
         ${step < 3 ? '<button type="button" class="btn grow" data-action="create-next">كمّل</button>'
-          : `<button class="btn grow" type="submit">${state.user ? (isRide ? 'ابعت للكباتن' : 'ابعت للكباتن') : 'سجّل وابعت'}</button>`}
+          : `<button class="btn grow" type="submit">${state.user ? 'ابعت للكباتن' : 'سجّل وابعت'}</button>`}
       </div>
     </form>
   </section>`;
@@ -2139,6 +2149,8 @@ document.addEventListener('input', (event) => {
     const total = document.getElementById('order-total');
     const hint = document.getElementById('fare-hint');
     if (total) total.textContent = state.draft.type === 'ride' ? egp(fare) : hasPurchaseEstimate ? egp(purchase + fare) : 'لسه ناقص قيمة الحاجة';
+    const stickyTotal = document.getElementById('sticky-total');
+    if (stickyTotal) stickyTotal.textContent = state.draft.type === 'ride' ? egp(fare) : hasPurchaseEstimate ? egp(purchase + fare) : 'لسه ناقص قيمة الحاجة';
     const note = document.getElementById('total-note');
     if (note && state.draft.type !== 'ride') note.textContent = hasPurchaseEstimate ? 'قيمة الحاجة + أجرة الكابتن.' : 'الإجمالي هيظهر بعد ما تكتب قيمة الحاجة.';
     if (hint) hint.textContent = fare < 30 ? 'أقل أجرة 30 ج.' : state.draft.type === 'ride' ? 'الكابتن يقبل أجرتك أو يفاوض، وأنت تختار.' : 'تمن الحاجة لوحده، وأجرة الكابتن لوحدها.';

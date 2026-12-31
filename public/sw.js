@@ -1,8 +1,8 @@
-const CACHE = 'ingobia-v18-001b9b59';
+const CACHE = 'ingobia-v18-59f511e7';
 // Critical shell only. Legal routes are precached as index copies; icons and
 // the native bridge are runtime-cached on first real use instead of competing
 // with first load on slow mobile data.
-const SHELL = ['/', '/index.html', '/assets/styles.acf76b5a229f.min.css', '/assets/app.982a60129eb2.min.js', '/api-config.js', '/firebase-config.js', '/google-auth.js', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/account-deletion', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg'];
+const SHELL = ['/', '/index.html', '/assets/styles.8fca8235645a.min.css', '/assets/app.9f416095cced.min.js', '/api-config.js', '/firebase-config.js', '/google-auth.js', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/account-deletion', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg'];
 const NAVIGATION_TIMEOUT_MS = 2500;
 
 self.addEventListener('install', (event) => {
