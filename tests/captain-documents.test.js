@@ -179,7 +179,7 @@ test('Worker captain documents parity, self-review block, quota and rate limit',
   // Grant the captain admin too: even then they cannot view/review/verify self.
   let result = await setup.req(`/api/admin/users/${captain.user.id}/multi-role`, {
     method: 'POST', token: setup.admin.token,
-    body: { roles: ['customer','captain','admin','support','developer'] },
+    body: { roles: ['customer','captain','admin'], expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() },
   });
   assert.equal(result.status, 200, JSON.stringify(result.data));
   result = await setup.req('/api/me/active-role', { method: 'POST', token: captain.token, body: { role: 'captain' } });

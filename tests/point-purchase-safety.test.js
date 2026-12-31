@@ -57,7 +57,7 @@ test('Node purchase safety: required idempotency/reference, self-review, active 
 
   // Multi-role owner cannot manually confirm their own captain purchase.
   await req(`/api/admin/users/${captain.user.id}/multi-role`, {
-    method: 'POST', token: admin.token, body: { roles: ['customer', 'captain', 'admin', 'support', 'developer'] },
+    method: 'POST', token: admin.token, body: { roles: ['customer', 'captain', 'admin'], expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() },
   });
   captain.token = (await req('/api/me/active-role', { method: 'POST', token: captain.token, body: { role: 'admin' } })).data.token;
   const self = await req(`/api/admin/point-purchases/${purchase.data.purchase.id}/confirm`, {

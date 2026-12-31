@@ -92,9 +92,15 @@ public class SecureSessionPlugin extends Plugin {
             call.resolve(result);
         } catch (Exception error) {
             // Corrupt entry or a Keystore key invalidated by a lock-screen
-            // change: drop it and report empty so the app falls back to a
-            // fresh sign-in instead of looping on an unreadable token.
-            prefs().edit().remove(key).apply();
+            // change: drop it synchronously and report empty so the app
+            // falls back to a fresh sign-in instead of looping on an
+            // unreadable token. If even the cleanup cannot be written,
+            // reject instead of pretending the entry is gone; the JS side
+            // treats a failed get as empty either way.
+            if (!prefs().edit().remove(key).commit()) {
+                call.reject("secure store cleanup failed");
+                return;
+            }
             result.put("value", "");
             call.resolve(result);
         }
@@ -109,7 +115,15 @@ public class SecureSessionPlugin extends Plugin {
             return;
         }
         try {
-            prefs().edit().putString(key, encrypt(value)).apply();
+            // commit() writes synchronously and reports whether the value
+            // actually reached disk. apply() would resolve immediately and
+            // could lose a rotated refresh token if the app is killed
+            // before the async write lands, leaving the revoked old token
+            // in place. Resolve only after the write is confirmed.
+            if (!prefs().edit().putString(key, encrypt(value)).commit()) {
+                call.reject("secure store write failed");
+                return;
+            }
             call.resolve();
         } catch (Exception error) {
             call.reject("secure store write failed");
@@ -119,8 +133,15 @@ public class SecureSessionPlugin extends Plugin {
     @PluginMethod
     public void remove(PluginCall call) {
         String key = call.getString("key");
-        if (key != null) {
-            prefs().edit().remove(key).apply();
+        if (key == null) {
+            call.reject("key is required");
+            return;
+        }
+        // Synchronous commit, same as set(): a logout/revocation must not
+        // report success while the credential is still on disk.
+        if (!prefs().edit().remove(key).commit()) {
+            call.reject("secure store remove failed");
+            return;
         }
         call.resolve();
     }

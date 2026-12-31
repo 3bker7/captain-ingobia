@@ -37,8 +37,14 @@ test('Node multi-role: grant, switch, captain wallet/verification, support/devel
   assert.equal(denied.status, 403);
   assert.equal(denied.data.code, 'role_switch_not_granted');
 
+  const developer = await req('/api/auth/register', { method: 'POST', body: {
+    role: 'customer', name: 'مطور', phone: '01099990011', password: 'password123', gender: 'male',
+  } });
+  server.db.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=NULL, active_role='developer' WHERE id=?")
+    .run(JSON.stringify(['customer', 'developer']), developer.data.user.id);
+  const developerLogin = await req('/api/auth/login', { method: 'POST', body: { identifier: '01099990011', password: 'password123' } });
   const grant = await req(`/api/admin/users/${owner.data.user.id}/multi-role`, {
-    method: 'POST', token: admin.data.token, body: { roles: ALL_ROLES },
+    method: 'POST', token: developerLogin.data.token, body: { roles: ALL_ROLES, expiresAt: null },
   });
   assert.equal(grant.status, 200, JSON.stringify(grant.data));
   assert.equal(grant.data.user.baseRole, 'customer');
@@ -148,6 +154,7 @@ function createFakeD1() {
     return statement;
   }
   return {
+    sqlite,
     prepare,
     async batch(statements) {
       sqlite.exec('BEGIN IMMEDIATE');
@@ -165,7 +172,8 @@ function createFakeD1() {
 
 test('Worker multi-role parity: denied switch, captain wallet, support/developer limits, persistence', async () => {
   const worker = await import('../worker/src/index.js');
-  const env = { DB: createFakeD1(), ADMIN_EMAIL: 'admin@multi.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1' };
+  const db = createFakeD1();
+  const env = { DB: db, ADMIN_EMAIL: 'admin@multi.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1' };
   async function wreq(pathname, { method = 'GET', token, body, raw = false } = {}) {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
       method,
@@ -187,8 +195,14 @@ test('Worker multi-role parity: denied switch, captain wallet, support/developer
   const denied = await wreq('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'developer' } });
   assert.equal(denied.status, 403);
   assert.equal(denied.data.code, 'role_switch_not_granted');
+  const developer = await wreq('/api/auth/register', { method: 'POST', body: {
+    role: 'customer', name: 'مطور', phone: '01099990012', password: 'password123', gender: 'male',
+  } });
+  db.sqlite.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=NULL, active_role='developer' WHERE id=?")
+    .run(JSON.stringify(['customer', 'developer']), developer.data.user.id);
+  const developerLogin = await wreq('/api/auth/login', { method: 'POST', body: { identifier: '01099990012', password: 'password123' } });
   const grant = await wreq(`/api/admin/users/${owner.data.user.id}/multi-role`, {
-    method: 'POST', token: admin.data.token, body: { roles: ALL_ROLES },
+    method: 'POST', token: developerLogin.data.token, body: { roles: ALL_ROLES, expiresAt: null },
   });
   assert.equal(grant.status, 200, JSON.stringify(grant.data));
   assert.equal(grant.data.user.baseRole, 'customer');

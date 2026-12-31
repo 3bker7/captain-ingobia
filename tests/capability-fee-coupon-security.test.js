@@ -74,13 +74,14 @@ for (const kind of ['node', 'worker']) {
     const customer = await s.register();
     const staff = await s.register();
     let r = await s.req(`/api/admin/power/users/${staff.user.id}/action`, { method: 'POST', token: s.admin.token,
-      body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم' } });
+      body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم', expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     const support = (await s.req('/api/auth/login', { method: 'POST', body: { identifier: staff.phone, password: 'password123' } })).data;
     assert.equal(support.user.role, 'support');
 
     // Developer token from the bootstrap admin account.
-    await s.req(`/api/admin/users/${s.admin.user.id}/multi-role`, { method: 'POST', token: s.admin.token, body: { roles: ['admin', 'developer'] } });
+    s.sqlite.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=NULL, active_role='admin' WHERE id=?")
+      .run(JSON.stringify(['admin', 'developer']), s.admin.user.id);
     const dev = (await s.req('/api/me/active-role', { method: 'POST', token: s.admin.token, body: { role: 'developer' } })).data;
     const admin = (await s.req('/api/auth/login', { method: 'POST',
       body: kind === 'node' ? { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' } : { identifier: 'admin@security.test', password: 'admin-password-123' } })).data;

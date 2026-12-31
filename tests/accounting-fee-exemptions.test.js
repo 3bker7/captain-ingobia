@@ -134,7 +134,7 @@ for (const kind of ['node', 'worker']) {
     // Support discount: >50 rejected, note mandatory, 50% once + idempotent retry.
     const staff = await s.register('customer');
     await s.req(`/api/admin/power/users/${staff.user.id}/action`, { method: 'POST', token: s.admin.token,
-      body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم' } });
+      body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم', expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } });
     const support = (await s.req('/api/auth/login', { method: 'POST',
       body: { identifier: staff.user.phone, password: 'password123' } })).data;
     assert.ok(!support.user.capabilities.includes('coupons.manage'), 'support coupons remain forbidden');

@@ -67,7 +67,11 @@ test('Node: origin guard, per-session role, rotation, idle/absolute expiry, revo
   const preflight = await fetch(`${'http://127.0.0.1:' + server.address().port}/api/orders`, { method: 'OPTIONS', headers: { Origin: 'https://evil.example' } });
   assert.equal(preflight.status, 403);
 
-  await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { roles: ALL_ROLES } });
+  const developer = await register('01088880011');
+  server.db.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=NULL, active_role='developer' WHERE id=?")
+    .run(JSON.stringify(['customer', 'developer']), developer.data.user.id);
+  const developerLogin = (await req('/api/auth/login', { method: 'POST', body: { identifier: '01088880011', password: 'password123' } })).data;
+  await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: developerLogin.token, body: { roles: ALL_ROLES, expiresAt: null } });
   // Second session (another device) for the same account.
   const second = await req('/api/auth/login', { method: 'POST', body: { identifier: '01088880001', password: 'password123' } });
   assert.equal(second.status, 200, JSON.stringify(second.data));
@@ -107,7 +111,7 @@ test('Node: origin guard, per-session role, rotation, idle/absolute expiry, revo
   assert.ok(Date.parse(slid.expires_at) > Date.now() + 29 * 86400000, 'idle window slid to ~30d');
 
   // Role revocation kills all sessions of the target.
-  await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { enabled: false } });
+  await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: developerLogin.token, body: { enabled: false } });
   assert.equal((await req('/api/me', { token: switched.data.token })).status, 401);
   assert.equal((await req('/api/me', { token: fourth.data.token })).status, 401);
 
@@ -161,7 +165,11 @@ test('Worker parity: __Host- cookie on HTTPS, origin guard, rotation, per-sessio
   const viaCookie = await req('/api/me', { headers: { Cookie: cookie.split(';')[0] } });
   assert.equal(viaCookie.status, 200, JSON.stringify(viaCookie.data));
 
-  await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { roles: ALL_ROLES } });
+  const developer = await req('/api/auth/register', { method: 'POST', body: { role: 'customer', name: 'مطور', phone: '01088880012', password: 'password123', gender: 'male' } });
+  db.sqlite.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=NULL, active_role='developer' WHERE id=?")
+    .run(JSON.stringify(['customer', 'developer']), developer.data.user.id);
+  const developerLogin = (await req('/api/auth/login', { method: 'POST', body: { identifier: '01088880012', password: 'password123' } })).data;
+  await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: developerLogin.token, body: { roles: ALL_ROLES, expiresAt: null } });
   const second = await req('/api/auth/login', { method: 'POST', body: { identifier: '01088880003', password: 'password123' } });
   const switched = await req('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'support' } });
   assert.equal(switched.status, 200, JSON.stringify(switched.data));
@@ -182,6 +190,6 @@ test('Worker parity: __Host- cookie on HTTPS, origin guard, rotation, per-sessio
   assert.equal((await req('/api/me', { token: revived.data.token })).status, 200);
 
   // Suspension revokes the remaining session.
-  await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { enabled: false } });
+  await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: developerLogin.token, body: { enabled: false } });
   assert.equal((await req('/api/me', { token: switched.data.token })).status, 401, 'role revoke kills sessions');
 });

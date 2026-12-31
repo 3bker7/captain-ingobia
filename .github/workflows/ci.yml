@@ -14,5 +14,7 @@ jobs:
           cache: npm
       - name: Install dependencies (esbuild is required by performance-build)
         run: npm ci
+      - name: Clean stale hashed assets (manifest publishing cannot delete old pairs)
+        run: npm run build:web
       - run: npm run check
       - run: npm test

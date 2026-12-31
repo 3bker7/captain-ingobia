@@ -23,6 +23,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Clean stale hashed assets (manifest publishing cannot delete old pairs)
+        run: npm run build:web
       - run: npm run check
       - run: npm test
   deploy:
@@ -68,6 +70,13 @@ jobs:
           done
           echo "::error::Worker readiness/config failed after deploy; Pages deploy is gated and will not run"
           exit 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Rebuild web assets so stale hashed pairs are not deployed
+        run: npm run build:web
       - name: Deploy static PWA to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
         with:

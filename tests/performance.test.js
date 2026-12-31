@@ -261,13 +261,15 @@ test('frontend: page-scoped polling, hidden stop, no overlap, skeleton, no-rende
   assert.match(app, /\/api\/support\/threads\?limit=50/);
   assert.match(app, /\?after=\$\{encodeURIComponent\(state\.supportMessagesCursor\)\}/);
   assert.match(app, /data-action="load-more"/);
-  // Admin dashboard is page-scoped, not fetched on every poll.
-  assert.match(app, /PRIVILEGED_ROLES\.includes\(state\.user\?\.role\) && \['home', 'admin'\]\.includes\(view\)/);
+  // Admin dashboard is section-scoped (home stats / overview / users /
+  // orders), never the full payload on every poll.
+  assert.match(app, /PRIVILEGED_ROLES\.includes\(state\.user\?\.role\) && adminSection/);
+  assert.match(app, /\/api\/admin\/dashboard\?section=\$\{adminSection\}/);
   const server = fs.readFileSync(path.join(root, 'src/server.js'), 'utf8');
   const worker = fs.readFileSync(path.join(root, 'worker/src/index.js'), 'utf8');
   for (const source of [server, worker]) {
     assert.doesNotMatch(source, /SELECT gender FROM users WHERE id=\?/, 'gender N+1 removed');
     assert.match(source, /JOIN users customer ON customer\.id=o\.customer_id/);
-    assert.match(source, /LEFT JOIN users owner ON owner\.id=t\.user_id/);
+    assert.match(source, /LEFT JOIN users owner ON owner\.id=page\.user_id/);
   }
 });

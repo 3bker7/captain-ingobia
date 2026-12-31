@@ -31,7 +31,7 @@ async function nodeSetup(t) {
   };
   const makeSupport = async (user) => {
     const r = await req(`/api/admin/power/users/${user.user.id}/action`, { method: 'POST', token: admin.token,
-      body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم' } });
+      body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم', expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     return (await req('/api/auth/login', { method: 'POST', body: { identifier: user.phone, password: 'password123' } })).data;
   };
@@ -162,7 +162,7 @@ test('Worker support chat parity: barrier, atomic message, length, closed/intern
   };
   const makeSupport = async (user) => {
     assert.equal((await req(`/api/admin/power/users/${user.user.id}/action`, { method: 'POST', token: admin.token,
-      body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم' } })).status, 200);
+      body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم', expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } })).status, 200);
     return (await req('/api/auth/login', { method: 'POST', body: { identifier: user.phone, password: 'password123' } })).data;
   };
   const customer = await register();
@@ -284,7 +284,7 @@ test('Worker PII/delete parity: ordinary support hides userId+verification, dele
     assert.equal(r.status, 201, JSON.stringify(r.data)); return { ...r.data, phone }; };
   const makeSupport = async (user) => {
     assert.equal((await req(`/api/admin/power/users/${user.user.id}/action`, { method: 'POST', token: admin.token,
-      body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم' } })).status, 200);
+      body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم', expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } })).status, 200);
     return { ...(await req('/api/auth/login', { method: 'POST', body: { identifier: user.phone, password: 'password123' } })).data, phone: user.phone };
   };
   const customer = await register(); const supportA = await makeSupport(await register());

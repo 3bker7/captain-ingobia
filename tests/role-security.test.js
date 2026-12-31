@@ -9,13 +9,14 @@ const root = path.join(__dirname, '..');
 const ALL = ['customer', 'captain', 'admin', 'support', 'developer'];
 const PII = /01055550001|secret-recipient|secret-passenger|recipientPhone|passengerPhone|invoiceData/;
 
-async function scenario(req, adminCreds) {
+async function scenario(req, adminCreds, sqlite) {
   const admin = await req('/api/auth/login', { method: 'POST', body: adminCreds });
   assert.equal(admin.status, 200, JSON.stringify(admin.data));
   const customer = await req('/api/auth/register', { method: 'POST', body: { role: 'customer', name: 'عميل', phone: '01055550001', email: 'cust-role@example.test', password: 'password123', gender: 'female' } });
   const staff = await req('/api/auth/register', { method: 'POST', body: { role: 'customer', name: 'موظف', phone: '01055550002', email: 'staff-role@example.test', password: 'password123', gender: 'male' } });
   assert.equal(customer.status, 201); assert.equal(staff.status, 201);
-  await req(`/api/admin/users/${staff.data.user.id}/multi-role`, { method: 'POST', token: admin.data.token, body: { roles: ALL } });
+  sqlite.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=NULL, active_role='customer' WHERE id=?")
+    .run(JSON.stringify(ALL), staff.data.user.id);
   const order = await req('/api/orders', { method: 'POST', token: customer.data.token, body: { type: 'purchase', placeName: 'محل', pickupAddress: 'أ', dropoffAddress: 'ب', details: 'غرض', purchaseEstimate: 100, proposedFare: 50, recipientName: 'secret-recipient', recipientPhone: '01055550009' } });
   assert.equal(order.status, 201, JSON.stringify(order.data));
   const complaint = await req(`/api/orders/${order.data.order.id}/complaint`, { method: 'POST', token: customer.data.token, body: { category: 'dispute', details: 'نزاع يحتاج مراجعة' } });
@@ -77,7 +78,7 @@ test('Node role security: support scoped + minimal DTO, developer full power, ad
     const res = await fetch(`${base}${pathname}`, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, data: raw ? await res.text() : await res.json() };
   };
-  await scenario(req, { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' });
+  await scenario(req, { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' }, server.db);
 });
 
 function fakeD1() {
@@ -94,17 +95,18 @@ function fakeD1() {
     };
     return st;
   };
-  return { prepare, async batch(sts) { sqlite.exec('BEGIN IMMEDIATE'); try { const out = sts.map((s) => s._runSync()); sqlite.exec('COMMIT'); return out; } catch (e) { sqlite.exec('ROLLBACK'); throw e; } } };
+  return { sqlite, prepare, async batch(sts) { sqlite.exec('BEGIN IMMEDIATE'); try { const out = sts.map((s) => s._runSync()); sqlite.exec('COMMIT'); return out; } catch (e) { sqlite.exec('ROLLBACK'); throw e; } } };
 }
 
 test('Worker role security parity', async () => {
   const worker = await import('../worker/src/index.js');
-  const env = { DB: fakeD1(), ADMIN_EMAIL: 'admin@role.test', ADMIN_PASSWORD: 'admin-password-123' };
+  const db = fakeD1();
+  const env = { DB: db, ADMIN_EMAIL: 'admin@role.test', ADMIN_PASSWORD: 'admin-password-123' };
   const req = async (pathname, { method = 'GET', token, body, raw = false } = {}) => {
     const res = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, { method, headers: { 'Content-Type': 'application/json', Origin: 'https://ingobia.pages.dev', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined }), env);
     return { status: res.status, data: raw ? await res.text() : await res.json() };
   };
-  await scenario(req, { identifier: 'admin@role.test', password: 'admin-password-123' });
+  await scenario(req, { identifier: 'admin@role.test', password: 'admin-password-123' }, db.sqlite);
 });
 
 test('role security UI + migration present', () => {

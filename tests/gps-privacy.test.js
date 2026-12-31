@@ -74,7 +74,7 @@ test('Node GPS privacy: exact address/coords/accuracy only owner, orders.view, s
   assert.match(adminView.data.order.dropoffAddress, /شارع البيت/);
   const staff = await register();
   await req(`/api/admin/power/users/${staff.user.id}/action`, { method: 'POST', token: admin.token,
-    body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم' } });
+    body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم', expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } });
   const support = (await req('/api/auth/login', { method: 'POST', body: { identifier: staff.phone, password: 'password123' } })).data;
   assert.equal((await req(`/api/orders/${order.id}`, { token: support.token })).status, 403);
   // Even where support reaches orderView (dashboard with accounting.view),

@@ -23,14 +23,15 @@ async function setupNode(t) {
     const r = await req('/api/auth/register', { method: 'POST', body: { role, name: role, phone, password: 'password123', gender: 'male', vehicleType: 'taxi' } });
     assert.equal(r.status, 201, JSON.stringify(r.data)); return r.data;
   };
-  return { req, admin: admin.data, register };
+  return { server, req, admin: admin.data, register };
 }
 
 test('Node coupons: admin/developer CRUD only, support denied, redeem limits and rewards', async (t) => {
-  const { req, admin, register } = await setupNode(t);
+  const { server, req, admin, register } = await setupNode(t);
   const owner = await register('customer', '01077770001');
   const captain = await register('captain', '01077770002');
-  await req(`/api/admin/users/${owner.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { roles: ALL_ROLES } });
+  server.db.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=NULL, active_role='customer' WHERE id=?")
+    .run(JSON.stringify(ALL_ROLES), owner.user.id);
   await approveCaptainDocuments(req, captain.token, admin.token);
   await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: admin.token, body: {} });
 
@@ -104,7 +105,7 @@ function createFakeD1() {
     };
     return statement;
   }
-  return { prepare, async batch(statements) {
+  return { sqlite, prepare, async batch(statements) {
     sqlite.exec('BEGIN IMMEDIATE');
     try { const results = statements.map((s) => s._runSync()); sqlite.exec('COMMIT'); return results; }
     catch (e) { sqlite.exec('ROLLBACK'); throw e; }
@@ -113,7 +114,8 @@ function createFakeD1() {
 
 test('Worker coupons parity: developer CRUD, support denied, atomic redeem and fee exemption', async () => {
   const worker = await import('../worker/src/index.js');
-  const env = { DB: createFakeD1(), ADMIN_EMAIL: 'admin@coupon.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1' };
+  const db = createFakeD1();
+  const env = { DB: db, ADMIN_EMAIL: 'admin@coupon.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1' };
   const wreq = async (pathname, { method = 'GET', token, body } = {}) => {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
       method, headers: { 'Content-Type': 'application/json', Origin: 'https://ingobia.pages.dev', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -124,7 +126,8 @@ test('Worker coupons parity: developer CRUD, support denied, atomic redeem and f
   const admin = await wreq('/api/auth/login', { method: 'POST', body: { identifier: 'admin@coupon.test', password: 'admin-password-123' } });
   const owner = await wreq('/api/auth/register', { method: 'POST', body: { role: 'customer', name: 'owner', phone: '01077770003', password: 'password123', gender: 'male' } });
   const captain = await wreq('/api/auth/register', { method: 'POST', body: { role: 'captain', name: 'captain', phone: '01077770004', password: 'password123', gender: 'male', vehicleType: 'taxi' } });
-  await wreq(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: admin.data.token, body: { roles: ALL_ROLES } });
+  db.sqlite.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=NULL, active_role='customer' WHERE id=?")
+    .run(JSON.stringify(ALL_ROLES), owner.data.user.id);
 
   owner.data.token = (await wreq('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'support' } })).data.token;
   assert.equal((await wreq('/api/admin/coupons', { method: 'POST', token: owner.data.token, body: { code: 'NOPE1', title: 'لا', audience: 'both', rewardType: 'fare_credit', amount: 1 } })).status, 403);

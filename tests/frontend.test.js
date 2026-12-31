@@ -399,3 +399,135 @@ test('startup performance: lazy Firebase, consistent swap font, idle rankings/SW
   assert.match(swText, /NAVIGATION_TIMEOUT_MS = 2500/);
   assert.match(swText, /startsWith\('\/download\/'\)/);
 });
+
+test('support for customer/captain is one message box first, details folded, no search or status filter', () => {
+  const view = app.slice(app.indexOf('function supportView()'), app.indexOf('/* ----- Privileged power area ----- */'));
+  // Composer before previous conversations for non-staff.
+  assert.ok(view.indexOf('supportNewThreadHtml()') < view.indexOf('supportInboxHtml()', view.indexOf('Customer/captain')),
+    'message box must come before previous conversations');
+  const composer = app.slice(app.indexOf('function supportNewThreadHtml()'), app.indexOf('function supportMessageHtml'));
+  assert.match(composer, /اكتب مشكلتك/);
+  assert.match(composer, /ابعت لخدمة العملاء/);
+  assert.match(composer, /<details class="more-details support-more"/);
+  assert.match(composer, /تفاصيل اختيارية/);
+  // Only the message is required; subject/category/order are optional.
+  assert.match(composer, /id="support-new-body"[^>]*required[^>]*maxlength="4000"/);
+  assert.doesNotMatch(composer, /id="support-new-subject"[^>]*required/);
+  assert.match(composer, /id="support-new-subject"[^>]*maxlength="140"/);
+  assert.ok(composer.indexOf('support-new-body') < composer.indexOf('support-new-subject'),
+    'message box before optional subject');
+  // Common-problem chips fill only, never auto-send.
+  assert.match(composer, /data-action="support-quick"/);
+  const quick = app.slice(app.indexOf("action === 'support-quick'"), app.indexOf("action === 'open-support-thread'"));
+  assert.doesNotMatch(quick, /api\(|requestSubmit|\.submit\(/);
+  assert.match(quick, /!body\.value\.trim\(\)/, 'typed text is never overwritten');
+  // No search/status filter for non-staff; staff keep both as chips.
+  const inbox = app.slice(app.indexOf('function supportInboxHtml'), app.indexOf('function supportNewThreadHtml'));
+  assert.match(inbox, /const filters = staff \?/);
+  assert.match(inbox, /محادثاتك السابقة/);
+  assert.doesNotMatch(app, /support-status-filter/);
+  assert.match(inbox, /data-action="support-status-chip" data-status="all"[^>]*>الكل</);
+  for (const label of ['مفتوحة', 'بانتظار الرد', 'مع موظف', 'بانتظار العميل', 'بانتظار الفريق', 'اتحلت', 'مقفولة']) {
+    assert.ok(app.includes(label), `missing staff status chip label ${label}`);
+  }
+  assert.match(css, /\.support-status-chips,\.support-quick-chips\{[^}]*overflow-x:auto/);
+  assert.match(css, /\.support-chip\.active\{/);
+  // Filtering itself is staff-only even if state survives a role switch.
+  const filtered = app.slice(app.indexOf('function filteredSupportThreads()'), app.indexOf('function supportThreadListHtml'));
+  assert.match(filtered, /const staff = isSupportStaff\(\)/);
+  assert.match(filtered, /if \(staff && state\.supportStatusFilter/);
+});
+
+test('support composer derives subject, saves draft per account, and cannot double-send', () => {
+  assert.match(app, /function supportSubjectFromBody\(body\)/);
+  assert.match(app, /subject: state\.supportNewDraft\.subject \|\| supportSubjectFromBody\(bodyText\)/);
+  assert.match(app, /رسالة لخدمة العملاء/);
+  assert.match(app, /ingobia_support_new_draft/);
+  assert.match(app, /function saveSupportNewDraft\(\)/);
+  assert.match(app, /function clearSupportNewDraft\(\)/);
+  // Draft cleared on send success and on every session end.
+  assert.match(app, /clearSupportNewDraft\(\);\s*\n\s*await loadSupportThreads/);
+  const clear = app.slice(app.indexOf('function clearSessionLocal()'), app.indexOf('const AUTH_RESPONSE_PATH'));
+  assert.match(clear, /safeStorageRemove\(SUPPORT_NEW_DRAFT_KEY\)/);
+  assert.match(clear, /state\.supportNewDraft = emptySupportNewDraft\(\)/);
+  // Double-send guard + sending label, draft kept on failure.
+  assert.match(app, /if \(state\.supportNewSending\) return;/);
+  assert.match(app, /بنبعت…/);
+  assert.match(app, /مسودتك بتتحفظ على جهازك لحد ما تبعت/);
+});
+
+test('permissions are a plain three-step mobile flow with pending save and rollback', () => {
+  const flow = app.slice(app.indexOf('function powerCapabilitiesHtml()'), app.indexOf('async function saveCapabilityPending()'));
+  for (const copy of ['الصلاحيات لمين؟', 'المدة والسبب', 'شغّل أو اقفل', 'دور كامل', 'حساب واحد',
+    'يوم', 'أسبوع', 'شهر', '90 يوم']) {
+    assert.ok(flow.includes(copy), `missing capability flow copy ${copy}`);
+  }
+  assert.doesNotMatch(flow, /<select id="power-subject/);
+  assert.match(flow, /admin-account-card/);
+  assert.match(flow, /data-action="capability-duration"/);
+  const matrix = app.slice(app.indexOf('function capabilityMatrixHtml()'), app.indexOf('function capabilitySaveBarHtml()'));
+  assert.match(matrix, /صلاحية شغالة/);
+  assert.match(matrix, /data-action="capability-filter"/);
+  assert.match(matrix, /<details class="capability-group"/);
+  assert.match(matrix, /capability-tech/);
+  assert.match(matrix, /item\.effect/);
+  assert.match(matrix, /أساسية للدور|item\.source/);
+  assert.match(app, /CAPABILITY_EFFECTS/);
+  assert.match(app, /ممنوعة عن خدمة العملاء/);
+  assert.match(app, /capability-save-bar/);
+  assert.match(app, /تغيير لسه ما اتحفظش/);
+  const save = app.slice(app.indexOf('async function saveCapabilityPending()'), app.indexOf('function accountingData()'));
+  assert.match(save, /for \(const change of changes\)/);
+  assert.match(save, /rollbackFailed/);
+  assert.match(save, /تراجع تلقائي بعد فشل حفظ الصلاحيات/);
+  assert.match(save, /ما اتحفظش الكل/);
+  assert.ok(save.indexOf("toast('اتحفظت الصلاحيات')") < save.indexOf('rollbackFailed'), 'success toast only on full success path');
+  // Toggle only stages a change; it never calls the API directly.
+  const toggle = app.slice(app.indexOf("classList?.contains('capability-toggle')"), app.indexOf("const savedSel"));
+  assert.match(toggle, /powerCapabilityPending/);
+  assert.doesNotMatch(toggle, /api\(/);
+});
+
+test('admin action search and captain fees are findable in plain Arabic', () => {
+  for (const copy of ['عايز تعمل إيه؟', 'رسوم الكابتن', 'إعفاء أو خصم لكابتن',
+    'إلغاء أو تعديل إعفاء', 'تعديل رسوم طلب', 'كشف حساب كابتن', 'حظر أو إغلاق حساب',
+    'صلاحيات الفريق', 'الكوبونات']) assert.ok(app.includes(copy), `missing action ${copy}`);
+  assert.match(app, /function normalizeAdminSearch/);
+  assert.match(app, /keywords:'رسوم كابتن/);
+  assert.match(app, /data-action="admin-action-open"/);
+  assert.match(app, /captainFeeButtonsHtml/);
+  for (const label of ['رسوم الكابتن', 'إعفاء / خصم', 'إلغاء إعفاء', 'كشف الحساب']) {
+    assert.ok(app.includes(label), `missing captain button ${label}`);
+  }
+  const fees = app.slice(app.indexOf('function powerExemptionsHtml()'), app.indexOf('async function refreshCaptainFeeData()'));
+  for (const copy of ['اختر الكابتن', 'إعفاءات', 'الحالية', 'تعديل', 'إلغاء الإعفاء',
+    'إعفاء أو خصم جديد', 'عدد طلبات', 'مدة كاملة', 'نسبة خصم', 'مبلغ خصم',
+    'النتيجة قبل التنفيذ', 'تعديل رسوم طلب معين', 'السجل المالي القديم ما بيتمسحش']) {
+    assert.ok(fees.includes(copy), `missing captain fee copy ${copy}`);
+  }
+  assert.doesNotMatch(fees, /id="fee-adjustment-order"|رقم الطلب/);
+  assert.match(fees, /captain-order-list/);
+  assert.match(fees, /data-action="captain-order-fee-select"/);
+  assert.match(fees, /خدمة العملاء ما تديش إعفاء عام/);
+  assert.match(fees, /لحد 50٪ بملاحظة للمدير/);
+  assert.match(app, /executeCaptainFeeGrant/);
+  assert.match(app, /استبدال بإعفاء جديد/);
+  assert.match(app, /الجديد والقديم ممكن يكونوا شغالين معًا/);
+  assert.match(app, /power\/accounting\$\{state\.accountingUserId \? `\?userId=/);
+});
+
+test('admin/support/accounting/account layouts are dynamic on small phones', () => {
+  assert.match(css, /overflow-x:clip/);
+  assert.match(css, /min-height:100dvh/);
+  assert.match(css, /clamp\(10px,4vw,16px\)/);
+  assert.match(css, /env\(safe-area-inset-bottom,0px\)/);
+  assert.match(css, /\.capability-save-bar\{[^}]*bottom:calc\(76px \+ env\(safe-area-inset-bottom,0px\)\)/);
+  assert.match(css, /@media\(max-width:640px\)\{[\s\S]*\.two-cols,\.admin-form\{grid-template-columns:minmax\(0,1fr\)\}/);
+  assert.match(css, /@media\(max-width:640px\)\{[\s\S]*\.table-scroll td:before\{content:attr\(data-label\)/);
+  assert.match(css, /@media\(max-width:430px\)\{[\s\S]*\.admin-choice-grid\{grid-template-columns:minmax\(0,1fr\)\}/);
+  assert.match(css, /@media\(max-width:360px\)/);
+  assert.match(css, /\.admin-chip\{[^}]*min-height:48px|\.btn,\.ghost,\.admin-chip,\.support-chip\{min-height:48px\}/);
+  for (const label of ['الوقت', 'النوع', 'المبلغ', 'الاسم', 'الدور', 'الهاتف', 'الحالة', 'الإجراء']) {
+    assert.ok(app.includes(`data-label="${label}"`), `missing table card label ${label}`);
+  }
+});

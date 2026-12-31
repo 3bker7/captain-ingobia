@@ -66,7 +66,7 @@ test('Node capabilities, support chat, user mode/ban, fee exemption, accounting'
     body: { action: 'mode', roles: ['customer', 'support', 'developer'], activeRole: 'developer', reason: 'تعيين فريق' } });
   assert.equal(r.status, 403, 'admin cannot grant developer mode');
   r = await req(`/api/admin/power/users/${staff.user.id}/action`, { method: 'POST', token: admin.token,
-    body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم' } });
+    body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم', expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const staffLogin = (await req('/api/auth/login', { method: 'POST', body: { identifier: '01077770003', password: 'password123' } })).data;
   assert.equal(staffLogin.user.role, 'support');
@@ -88,7 +88,8 @@ test('Node capabilities, support chat, user mode/ban, fee exemption, accounting'
   assert.equal((await req(`/api/support/threads/${tid}/status`, { method: 'POST', token: staffLogin.token, body: { status: 'closed' } })).status, 200);
 
   // Developer grants accounting.view to support role, immediate effect.
-  await req(`/api/admin/users/${admin.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { roles: ['admin', 'developer'] } });
+  server.db.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=NULL, active_role='admin' WHERE id=?")
+    .run(JSON.stringify(['admin', 'developer']), admin.user.id);
   const devSwitch = await req('/api/me/active-role', { method: 'POST', token: admin.token, body: { role: 'developer' } });
   const dev = devSwitch.data;
   r = await req('/api/admin/power/capabilities', { method: 'POST', token: dev.token,
@@ -171,7 +172,7 @@ test('Node support power: proactive contact, ban, fee discount 50% cap + manager
   const customer = await register('01077770011');
   const staff = await register('01077770012');
   await req(`/api/admin/power/users/${staff.user.id}/action`, { method: 'POST', token: admin.token,
-    body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم' } });
+    body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم', expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } });
   const support = (await req('/api/auth/login', { method: 'POST', body: { identifier: '01077770012', password: 'password123' } })).data;
   assert.ok(support.user.capabilities.includes('support.contact'));
   assert.ok(support.user.capabilities.includes('users.ban'));

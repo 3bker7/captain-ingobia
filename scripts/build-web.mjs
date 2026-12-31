@@ -111,10 +111,17 @@ function expectedServiceWorker(sw, build) {
   return next;
 }
 
+// Every generated-looking file in public/assets/ is build output: the
+// current hashed pair plus any stale hashed pair, source map, or temp
+// file left by an earlier build/publish. Build mode deletes all but
+// the current pair; --check fails listing them. This matters because
+// manifest publishing only adds/updates files, so old hashed assets
+// accumulate in the repo and used to fail CI as "stale" forever.
 function generatedAssetNames() {
   if (!fs.existsSync(assetsDir)) return [];
   return fs.readdirSync(assetsDir)
-    .filter((name) => /^(?:app\.[a-f0-9]{12}\.min\.js|styles\.[a-f0-9]{12}\.min\.css)$/.test(name))
+    .filter((name) => /^(?:app\..+\.min\.js|styles\..+\.min\.css)(?:\.map)?$/.test(name)
+      || name.endsWith('.tmp'))
     .sort();
 }
 
@@ -162,7 +169,7 @@ if (checkOnly) {
   }
   const actualNames = generatedAssetNames();
   if (JSON.stringify(actualNames) !== JSON.stringify(expectedNames)) {
-    problems.push(`public/assets generated files are stale: expected ${expectedNames.join(', ')}, found ${actualNames.join(', ') || 'none'}`);
+    problems.push(`public/assets generated files are stale (old hashed assets accumulate when publishing only adds files): expected ${expectedNames.join(', ')}, found ${actualNames.join(', ') || 'none'}; run npm run build:web to clean them`);
   }
   for (const [name, code] of build.files) {
     const file = path.join(assetsDir, name);

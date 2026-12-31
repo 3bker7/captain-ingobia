@@ -139,7 +139,7 @@ test('Node reuse after grace revokes only the device session', async (t) => {
 });
 
 test('Node admin mode scope: no self-escalation, developer-only admin target, sessions revoked', async (t) => {
-  const { req, admin, register } = await nodeSetup(t);
+  const { server, req, admin, register } = await nodeSetup(t);
   const customer = await register('01066660007');
   const changed = await req(`/api/admin/power/users/${customer.data.user.id}/action`, { method: 'POST', token: admin.token,
     body: { action: 'mode', roles: ['customer', 'captain'], activeRole: 'captain', reason: 'تحويل لكابتن' } });
@@ -153,7 +153,8 @@ test('Node admin mode scope: no self-escalation, developer-only admin target, se
 
   // Admin cannot reshape an account that already holds developer mode.
   const staff = await register('01066660008');
-  await req(`/api/admin/users/${staff.data.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { roles: ['customer', 'developer'] } });
+  server.db.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=NULL, active_role='customer' WHERE id=?")
+    .run(JSON.stringify(['customer', 'developer']), staff.data.user.id);
   const demote = await req(`/api/admin/power/users/${staff.data.user.id}/action`, { method: 'POST', token: admin.token,
     body: { action: 'mode', roles: ['customer'], activeRole: 'customer', reason: 'محاولة تخفيض' } });
   assert.equal(demote.status, 403); assert.equal(demote.data.code, 'mode_admin_target_forbidden');
@@ -232,4 +233,31 @@ test('frontend + Android: no web localStorage refresh, Keystore plugin wired', (
   assert.match(plugin, /AES\/GCM\/NoPadding/);
   const main = fs.readFileSync(path.join(root, 'android/app/src/main/java/com/captainingobia/app/MainActivity.java'), 'utf8');
   assert.match(main, /registerPlugin\(SecureSessionPlugin\.class\)/);
+});
+
+test('Android session save: synchronous commit, awaited once, failure surfaced', () => {
+  const plugin = fs.readFileSync(path.join(root, 'android/app/src/main/java/com/captainingobia/app/SecureSessionPlugin.java'), 'utf8');
+  // No fire-and-forget apply(): success is reported only after commit()
+  // confirms the write reached disk, for set, remove and corrupt cleanup.
+  assert.doesNotMatch(plugin, /\.apply\(\)/, 'no async apply() in SecureSessionPlugin');
+  assert.match(plugin, /if \(!prefs\(\)\.edit\(\)\.putString\(key, encrypt\(value\)\)\.commit\(\)\) \{\s*call\.reject\("secure store write failed"\);/);
+  assert.match(plugin, /if \(!prefs\(\)\.edit\(\)\.remove\(key\)\.commit\(\)\) \{\s*call\.reject\("secure store remove failed"\);/);
+  assert.match(plugin, /if \(!prefs\(\)\.edit\(\)\.remove\(key\)\.commit\(\)\) \{\s*call\.reject\("secure store cleanup failed"\);/);
+
+  const app = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+  // persistAuthTokens awaits the Keystore write and folds its result into
+  // the returned persisted flag instead of firing and forgetting.
+  assert.match(app, /async function persistAuthTokens\(data\)/);
+  assert.match(app, /const stored = await secureStoreSet\(REFRESH_TOKEN_KEY, state\.refreshToken\);\s*if \(stored\) safeStorageRemove\(REFRESH_TOKEN_KEY\);\s*persisted = stored && persisted;/);
+  assert.doesNotMatch(app, /secureStoreSet\(REFRESH_TOKEN_KEY, state\.refreshToken\)\s*\.then\(/, 'no un-awaited Keystore write');
+  // Exactly one persistence per auth response: apiOnce awaits and records
+  // the outcome; adoptAuthResult reuses it instead of writing again.
+  assert.match(app, /data\.sessionPersisted = await persistAuthTokens\(data\);/);
+  assert.match(app, /async function adoptAuthResult\(result\) \{\s*\/\/ apiOnce already persisted[\s\S]*?typeof result\?\.sessionPersisted === 'boolean'\s*\? result\.sessionPersisted\s*: await persistAuthTokens\(result\);/);
+  // Sign-in, refresh and role switch all await adoption before success.
+  assert.ok((app.match(/await adoptAuthResult\(/g) || []).length >= 3, 'auth/refresh/role-switch await persist');
+  // Keystore failure is surfaced on each path, never silent false success.
+  assert.match(app, /تعذر حفظ الجلسة على الجهاز؛ ممكن تحتاج تسجل دخولك تاني بعد قفل التطبيق\./, 'refresh warns on persist failure');
+  assert.match(app, /دخلت حسابك، لكن تعذر حفظ الجلسة بعد إعادة الفتح\./, 'sign-in warns on persist failure');
+  assert.match(app, /اتبدل الوضع، لكن تعذر حفظ الجلسة بعد إعادة الفتح\./, 'role switch warns on persist failure');
 });
