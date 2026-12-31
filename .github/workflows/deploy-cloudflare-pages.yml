@@ -147,7 +147,7 @@ jobs:
       # only its SHA-256 + row counts are logged. A failed export, checksum,
       # or restore drill blocks the deploy (fail closed).
       - name: Backup gate - export D1 (ephemeral, never uploaded)
-        uses: cloudflare/wrangler-action@9681c2997648301493e78cacbfb790a9f19c833f # v3.9.0
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           wranglerVersion: '4.177.0'
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -168,7 +168,7 @@ jobs:
             echo "- Backup SHA-256: \`$(awk '{print $1}' .deploy-backup.sql.sha256)\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Verify D1 migrations state (read-only)
-        uses: cloudflare/wrangler-action@9681c2997648301493e78cacbfb790a9f19c833f # v3.9.0
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           wranglerVersion: '4.177.0'
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -176,7 +176,7 @@ jobs:
           workingDirectory: release/worker
           command: d1 migrations list captain-ingobia --remote
       - name: Deploy API Worker from tested artifact
-        uses: cloudflare/wrangler-action@9681c2997648301493e78cacbfb790a9f19c833f # v3.9.0
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           wranglerVersion: '4.177.0'
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -198,7 +198,7 @@ jobs:
           echo "::error::Worker readiness/config failed after deploy; Pages deploy is gated and Worker will be rolled back"
           exit 1
       - name: Deploy static PWA to Cloudflare Pages from tested artifact
-        uses: cloudflare/wrangler-action@9681c2997648301493e78cacbfb790a9f19c833f # v3.9.0
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           wranglerVersion: '4.177.0'
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
