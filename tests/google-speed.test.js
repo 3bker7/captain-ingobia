@@ -29,7 +29,8 @@ test('Firebase preloads on auth intent and avoids forced token refresh', () => {
 test('Worker seed initialization is memoized and batched, JWKS has stale fallback', () => {
   assert.match(workerSource, /seedDataPromises = new WeakMap/);
   assert.match(workerSource, /await db\.batch\(schemaStatements\)/);
-  assert.match(workerSource, /pragma_table_info\('users'\)[\s\S]*UNION ALL/);
+  assert.doesNotMatch(workerSource, /pragma_table_info\('users'\)[\s\S]{0,400}UNION ALL/, 'D1 rejects compound pragma SELECT');
+  assert.match(workerSource, /for \(const table of \['users','orders'/);
   assert.match(workerSource, /firebaseJwksInFlight/);
   assert.match(workerSource, /if \(firebaseJwksCache\.keys\) return firebaseJwksCache\.keys/);
 });

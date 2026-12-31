@@ -1200,7 +1200,15 @@ function createApp(options = {}) {
       customer: customer ? { id: customer.id, name: customer.name, phone: viewer && (viewer.id === customer.id || viewer.id === order.captain_id || viewer.role === 'admin') ? (String(customer.phone||'').startsWith('google:') ? '' : customer.phone) : undefined, stats: userStats(customer.id, 'customer'), trust: trustForUser(customer, userStats(customer.id, 'customer')), activityRank: domain.activityRank(userStats(customer.id, 'customer'), 'customer') } : null,
       captain: captain ? { id: captain.id, name: captain.name, phone: viewer && (viewer.id === captain.id || viewer.id === order.customer_id || viewer.role === 'admin') ? (String(captain.phone||'').startsWith('google:') ? '' : captain.phone) : undefined, vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, verificationStatus: captain.verification_status, stats: userStats(captain.id, 'captain'), trust: trustForUser(captain, userStats(captain.id, 'captain')), activityRank: domain.activityRank(userStats(captain.id, 'captain'), 'captain') } : null,
       placeName: order.place_name, pickupAddress: order.pickup_address, dropoffAddress: order.dropoff_address,
-      pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng,
+      ...(() => {
+        const activeCaptainStages = ['captain_selected','en_route_pickup','arrived_pickup','awaiting_price_approval','purchased_or_received','en_route_customer','delivered'];
+        const exact = Boolean(viewer && (viewer.id === order.customer_id || viewer.role === 'admin'
+          || (viewer.id === order.captain_id && activeCaptainStages.includes(order.status))));
+        const mask = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 100) / 100);
+        return exact
+          ? { pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng, coordinatesExact: true }
+          : { pickupLat: mask(order.pickup_lat), pickupLng: mask(order.pickup_lng), dropoffLat: mask(order.dropoff_lat), dropoffLng: mask(order.dropoff_lng), coordinatesExact: false };
+      })(),
       pickupPinConfirmed: Boolean(order.pickup_pin_confirmed), dropoffPinConfirmed: Boolean(order.dropoff_pin_confirmed),
       distanceKm, distanceKind: distanceKm === null ? null : 'straight_line_estimate',
       distanceLabel: distanceKm === null ? null : 'مسافة مستقيمة تقريبية، ليست مسافة الطريق أو وقت الوصول', details: order.details, quantity: order.quantity, notes: order.notes,
@@ -1522,18 +1530,34 @@ function createApp(options = {}) {
     let body = rawBody.trim() ? parseJsonBody(rawBody) : {};
     const user = authenticate(req);
 
-    if (method === 'GET' && (pathname === '/api/health' || pathname === '/api/version')) {
+    if (method === 'GET' && (pathname === '/api/health' || pathname === '/api/version' || pathname === '/api/readiness')) {
       const started = Date.now();
       let database = 'ok';
       try { one('SELECT 1 AS ok'); } catch { database = 'error'; }
+      let schema = 'ok';
+      if (pathname === '/api/readiness' && database === 'ok') {
+        try {
+          for (const table of ['capability_grants','support_threads','support_messages','fee_exemptions','system_settings','rate_limit_counters']) {
+            if (!one("SELECT name FROM sqlite_master WHERE type='table' AND name=?", table)) { schema = 'missing'; break; }
+          }
+          if (schema === 'ok') {
+            const sessionCols = new Set(all("SELECT name FROM pragma_table_info('sessions')").map((r) => r.name));
+            const userCols = new Set(all("SELECT name FROM pragma_table_info('users')").map((r) => r.name));
+            if (!['active_role','last_seen_at','refresh_hash','prev_refresh_hash','refresh_expires_at','device_label','revoked_at'].every((c) => sessionCols.has(c))
+              || !['ban_until','ban_reason','closed_at','force_profile_completion'].every((c) => userCols.has(c))) schema = 'missing';
+          }
+        } catch { schema = 'error'; }
+      }
+      const ready = database === 'ok' && schema === 'ok';
       const payload = {
-        ok: database === 'ok', status: database === 'ok' ? 'ok' : 'degraded',
+        ok: ready, status: ready ? 'ok' : 'degraded',
+        ...(pathname === '/api/readiness' ? { schema, deliveryCodeConfigured: deliveryCodeConfigured() } : {}),
         app: 'انجوبيا', version: APP_VERSION, build: BUILD_SHA,
         environment: process.env.NODE_ENV || 'development',
         database, databaseLatencyMs: Date.now() - started,
         time: nowIso(), timezone: 'Africa/Cairo', requestId: req.requestId,
       };
-      return sendJson(res, database === 'ok' ? 200 : 503, payload);
+      return sendJson(res, ready ? 200 : 503, payload);
     }
     if (method === 'GET' && pathname === '/api/config') {
       return sendJson(res, 200, {

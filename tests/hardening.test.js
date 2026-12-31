@@ -159,6 +159,12 @@ test('Worker health/version, headers, CORS, weak-admin rejection, and audit', as
   }), strongEnv);
   assert.equal(version.status, 200);
   assert.equal(version.headers.get('access-control-allow-origin'), 'https://ingobia.pages.dev');
+  // Health/version are liveness only and must not run schema ensure/admin
+  // bootstrap (that coupling caused the live 500); config triggers ensure.
+  const config = await worker.default.fetch(new Request('https://api.example.test/api/config', {
+    headers: { Origin: 'https://ingobia.pages.dev' },
+  }), strongEnv);
+  assert.equal(config.status, 200);
   assert.equal(strongDb.sqlite.prepare(
     "SELECT COUNT(*) c FROM audit_log WHERE action='admin_bootstrapped'",
   ).get().c, 1);

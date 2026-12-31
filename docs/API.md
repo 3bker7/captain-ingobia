@@ -4,6 +4,7 @@
 
 ## عام
 
+- `GET /api/readiness` — جاهزية قاعدة البيانات ومخطط 0019 و`deliveryCodeConfigured` كقيمة منطقية فقط؛ `503` عند نقص المخطط.
 - `GET /api/health` — حالة API وقاعدة البيانات والإصدار و`requestId`؛ يرجع `503` عند تعذر قاعدة البيانات.
 - `GET /api/version` — نفس بيانات الإصدار/الصحة لفحوص النشر والمراقبة.
 - `GET /api/config` — حدود الأجرة والنقاط وشرائح الرسوم وحالة مزودي الخرائط/الدفع/الإشعارات دون أسرار، و`androidApp` بأحدث `latestVersionCode/latestVersionName/downloadUrl` لتنبيه تحديث APK، و`trust` بحدود الثقة (`newUserCompletedOrders: 3`, `limitedPurchaseEgp: 500`, `purchasedPointsExcluded: true`)، و`deliveryCodeConfigured` (boolean فقط، دون قيمة السر).

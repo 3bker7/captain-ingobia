@@ -966,7 +966,14 @@ async function ensureSeedDataOnce(db, env) {
   schemaStatements.push([`CREATE TABLE IF NOT EXISTS support_messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, sender_id TEXT NOT NULL, sender_role TEXT NOT NULL, body TEXT NOT NULL, is_internal INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`, []]);
   schemaStatements.push([`CREATE TABLE IF NOT EXISTS fee_exemptions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, orders_total INTEGER NOT NULL DEFAULT 0, orders_remaining INTEGER NOT NULL DEFAULT 0, starts_at TEXT, expires_at TEXT, status TEXT NOT NULL DEFAULT 'active', reason TEXT NOT NULL, created_by TEXT, revoked_by TEXT, revoked_at TEXT, idempotency_key TEXT UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`, []]);
   schemaStatements.push([`CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_by TEXT, updated_at TEXT NOT NULL)`, []]);
-  await db.batch(schemaStatements);
+  try { await db.batch(schemaStatements); } catch (error) {
+    // D1 batch is atomic: one incompatible statement must not prevent the
+    // rest of runtime schema ensure (0019 tables) from being created.
+    console.error(JSON.stringify({ level: 'error', event: 'schema_ensure_batch_failed', error: String(error?.message || error).slice(0, 200) }));
+    for (const [sql, params] of schemaStatements) {
+      try { await db.run(sql, ...params); } catch (e) { console.error(JSON.stringify({ level: 'error', event: 'schema_ensure_statement_failed', error: String(e?.message || e).slice(0, 200) })); }
+    }
+  }
   const columnDefinitions = [
     ['users', 'gender', 'TEXT'], ['users', 'order_suspended_until', 'TEXT'],
     ['users', 'suspension_reason', 'TEXT'], ['users','phone_verified_at','TEXT'],
@@ -987,23 +994,35 @@ async function ensureSeedDataOnce(db, env) {
     ['captain_documents','image_width','INTEGER'], ['captain_documents','image_height','INTEGER'],
     ['sessions','active_role','TEXT'], ['sessions','last_seen_at','TEXT'], ['sessions','refresh_hash','TEXT'], ['sessions','prev_refresh_hash','TEXT'], ['sessions','refresh_expires_at','TEXT'], ['sessions','device_label','TEXT'], ['sessions','revoked_at','TEXT'], ['users','ban_until','TEXT'], ['users','ban_reason','TEXT'], ['users','closed_at','TEXT'], ['users','force_profile_completion',"INTEGER NOT NULL DEFAULT 0"],
   ];
-  const existingColumns = new Set((await db.all(`SELECT 'users' tbl,name FROM pragma_table_info('users')
-    UNION ALL SELECT 'orders',name FROM pragma_table_info('orders')
-    UNION ALL SELECT 'point_purchases',name FROM pragma_table_info('point_purchases')
-    UNION ALL SELECT 'notifications',name FROM pragma_table_info('notifications')
-    UNION ALL SELECT 'complaints',name FROM pragma_table_info('complaints')
-    UNION ALL SELECT 'coupon_redemptions',name FROM pragma_table_info('coupon_redemptions')
-    UNION ALL SELECT 'captain_documents',name FROM pragma_table_info('captain_documents')
-    UNION ALL SELECT 'sessions',name FROM pragma_table_info('sessions')`))
-    .map((c) => `${c.tbl}.${c.name}`));
+  // D1 rejects the previous 8-term compound SELECT ("too many terms in
+  // compound SELECT"), which made ensureSeedData throw before ALTERs and
+  // turned every API route (including health/config) into a 500 after
+  // 69c01fd. Query each table separately; never UNION pragma_table_info.
+  const existingColumns = new Set();
+  for (const table of ['users','orders','point_purchases','notifications','complaints','coupon_redemptions','captain_documents','sessions']) {
+    const rows = await db.all(`SELECT name FROM pragma_table_info('${table}')`);
+    for (const row of rows) existingColumns.add(`${table}.${row.name}`);
+  }
   const alterStatements = columnDefinitions
     .filter(([table, column]) => !existingColumns.has(`${table}.${column}`))
     .map(([table, column, definition]) => [`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`, []]);
-  if (alterStatements.length) await db.batch(alterStatements);
+  if (alterStatements.length) {
+    try { await db.batch(alterStatements); }
+    catch (batchError) {
+      // Atomic batch rolled back; apply individually so one bad/duplicate
+      // column cannot block the remaining 0017/0019 columns.
+      for (const [sql, params] of alterStatements) {
+        try { await db.run(sql, ...params); }
+        catch (error) {
+          if (!/duplicate column/i.test(String(error?.message || error))) throw error;
+        }
+      }
+    }
+  }
   await db.run(`UPDATE sessions SET last_seen_at=COALESCE(last_seen_at,created_at),
     refresh_expires_at=COALESCE(refresh_expires_at,?) WHERE refresh_expires_at IS NULL OR last_seen_at IS NULL`,
     new Date(Date.now() + REFRESH_ABSOLUTE_MS).toISOString());
-  await db.batch([
+  const indexStatements = [
     ['CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)', []],
     ['CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id,last_seen_at DESC)', []],
     ['CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_refresh ON sessions(refresh_hash) WHERE refresh_hash IS NOT NULL', []],
@@ -1033,7 +1052,19 @@ async function ensureSeedDataOnce(db, env) {
     ['CREATE INDEX IF NOT EXISTS idx_ratings_ratee_rater ON ratings(ratee_id,rater_id)', []],
     ['CREATE INDEX IF NOT EXISTS idx_orders_cancelled_by ON orders(cancelled_by,status)', []],
     ['CREATE INDEX IF NOT EXISTS idx_users_multi_role ON users(multi_role_enabled, active_role)', []], ['CREATE UNIQUE INDEX IF NOT EXISTS idx_coupon_redemptions_idempotency ON coupon_redemptions(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL', []], ['CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_user ON coupon_redemptions(user_id, created_at DESC)', []], ['CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_coupon_user ON coupon_redemptions(coupon_id, user_id)', []], ['CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_codes_one_active ON delivery_confirmation_codes(order_id) WHERE status=\'active\'', []], ['CREATE INDEX IF NOT EXISTS idx_delivery_codes_order_created ON delivery_confirmation_codes(order_id, created_at DESC)', []],
-  ]);
+  ];
+
+  try { await db.batch(indexStatements); }
+  catch (batchError) {
+    for (const [sql, params] of indexStatements) {
+      try { await db.run(sql, ...params); }
+      catch (error) {
+        // A duplicate-data unique index must be visible in logs but must not
+        // take health/config/auth down for every user.
+        console.error(JSON.stringify({ level: 'error', event: 'schema_index_failed', error: String(error?.message || error).slice(0, 200) }));
+      }
+    }
+  }
   await db.batch(tiers.map(([id, min, max, fee]) => [
     `INSERT OR IGNORE INTO fee_tiers(id,min_fare,max_fare,fee,active,created_by,created_at)
      VALUES(?,?,?,?,1,'system',?)`,
@@ -2015,8 +2046,15 @@ class ApiContext {
         vehiclePlate: captain.vehicle_plate, verificationStatus: captain.verification_status, stats: captainStats, trust: this.trustForUser(captain, captainStats), activityRank: activityRank(captainStats, 'captain'),
       } : null,
       placeName: order.place_name, pickupAddress: order.pickup_address, dropoffAddress: order.dropoff_address,
-      pickupLat: order.pickup_lat, pickupLng: order.pickup_lng,
-      dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng,
+      ...(() => {
+        const activeCaptainStages = ['captain_selected','en_route_pickup','arrived_pickup','awaiting_price_approval','purchased_or_received','en_route_customer','delivered'];
+        const exact = Boolean(viewer && (viewer.id === order.customer_id || viewer.role === 'admin'
+          || (viewer.id === order.captain_id && activeCaptainStages.includes(order.status))));
+        const mask = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 100) / 100);
+        return exact
+          ? { pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng, coordinatesExact: true }
+          : { pickupLat: mask(order.pickup_lat), pickupLng: mask(order.pickup_lng), dropoffLat: mask(order.dropoff_lat), dropoffLng: mask(order.dropoff_lng), coordinatesExact: false };
+      })(),
       pickupPinConfirmed: Boolean(order.pickup_pin_confirmed), dropoffPinConfirmed: Boolean(order.dropoff_pin_confirmed),
       distanceKm: haversineKm(order.pickup_lat, order.pickup_lng, order.dropoff_lat, order.dropoff_lng),
       distanceKind: haversineKm(order.pickup_lat, order.pickup_lng, order.dropoff_lat, order.dropoff_lng) === null ? null : 'straight_line_estimate',
@@ -2472,25 +2510,40 @@ export async function handleRequest(request, env = {}) {
   }
 
   const ctx = new ApiContext(request, env);
+  if (method === 'GET' && (pathname === '/api/health' || pathname === '/api/version' || pathname === '/api/readiness')) {
+    const started = Date.now();
+    let database = 'ok'; let schema = 'ok';
+    try { await ctx.db.one('SELECT 1 AS ok'); } catch { database = 'error'; }
+    if (pathname === '/api/readiness' && database === 'ok') {
+      try {
+        for (const table of ['capability_grants','support_threads','support_messages','fee_exemptions','system_settings','rate_limit_counters']) {
+          const row = await ctx.db.one("SELECT name FROM sqlite_master WHERE type='table' AND name=?", table);
+          if (!row) { schema = 'missing'; break; }
+        }
+        if (schema === 'ok') {
+          const sessionCols = new Set((await ctx.db.all("SELECT name FROM pragma_table_info('sessions')")).map((r) => r.name));
+          const userCols = new Set((await ctx.db.all("SELECT name FROM pragma_table_info('users')")).map((r) => r.name));
+          if (!['active_role','last_seen_at','refresh_hash','prev_refresh_hash','refresh_expires_at','device_label','revoked_at'].every((c) => sessionCols.has(c))
+            || !['ban_until','ban_reason','closed_at','force_profile_completion'].every((c) => userCols.has(c))) schema = 'missing';
+        }
+      } catch { schema = 'error'; }
+    }
+    const ready = database === 'ok' && schema === 'ok';
+    return json(request, ready ? 200 : 503, {
+      ok: ready, status: ready ? 'ok' : 'degraded',
+      app: 'انجوبيا', version: env.APP_VERSION || APP_VERSION,
+      build: env.BUILD_SHA || env.GIT_SHA || null,
+      environment: env.ENVIRONMENT || 'production',
+      database, ...(pathname === '/api/readiness' ? { schema, deliveryCodeConfigured: ctx.deliveryCodeConfigured() } : {}),
+      databaseLatencyMs: Date.now() - started,
+      time: nowIso(), timezone: 'Africa/Cairo', requestId: requestIds.get(request),
+    }, {}, env);
+  }
   await ensureSeedData(ctx.db, ctx.env);
   const rawBody = ['POST', 'PUT', 'PATCH'].includes(method) ? await readRawBody(request) : '';
   let body = parseJsonBody(rawBody);
   await ctx.authenticate();
   const user = ctx.user;
-
-  if (method === 'GET' && (pathname === '/api/health' || pathname === '/api/version')) {
-    const started = Date.now();
-    let database = 'ok';
-    try { await ctx.db.one('SELECT 1 AS ok'); } catch { database = 'error'; }
-    return json(request, database === 'ok' ? 200 : 503, {
-      ok: database === 'ok', status: database === 'ok' ? 'ok' : 'degraded',
-      app: 'انجوبيا', version: env.APP_VERSION || APP_VERSION,
-      build: env.BUILD_SHA || env.GIT_SHA || null,
-      environment: env.ENVIRONMENT || 'production',
-      database, databaseLatencyMs: Date.now() - started,
-      time: nowIso(), timezone: 'Africa/Cairo', requestId: requestIds.get(request),
-    }, {}, env);
-  }
   if (method === 'GET' && pathname === '/api/config') {
     const tiers = await ctx.feeTiers();
     return json(request, 200, {

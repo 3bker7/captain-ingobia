@@ -230,7 +230,13 @@ function clearSessionLocal() {
   state.sessions = null; state.sessionsError = '';
   state.supportThreads = null; state.supportThread = null; state.supportMessages = []; state.supportCannedReplies = [];
   state.powerOverview = null; state.powerAccounting = null; state.powerSelectedUserId = '';
+  // GPS privacy: exact local location/draft coordinates never survive
+  // logout, revoked/expired refresh, ban or account deletion on a shared device.
+  state.location = null; state.addressPin = null; state.geoStatus = {};
+  state.savedAddresses = []; state.recentPlaces = []; state.savedPassengers = [];
+  state.draft = { ...state.draft, pickupLat: '', pickupLng: '', pickupAccuracy: '', pickupPinConfirmed: '', pickupSavedAddressId: '', dropoffLat: '', dropoffLng: '', dropoffAccuracy: '', dropoffPinConfirmed: '', dropoffSavedAddressId: '', passengerName: '', passengerPhone: '', recipientName: '', recipientPhone: '' };
   safeStorageRemove('ingobia_token'); safeStorageRemove(REFRESH_TOKEN_KEY); safeStorageRemove(PROFILE_CACHE_KEY);
+  safeStorageRemove('ingobia_location'); safeStorageRemove('ingobia_order_draft');
   window.ingobiaNativeNotifications?.forgetLocal?.();
   notifyAuthChanged();
 }
@@ -3073,7 +3079,7 @@ function idempotencyKey() {
   return globalThis.crypto?.randomUUID ? crypto.randomUUID() : `key-${Date.now()}-${Math.random()}`;
 }
 function setSavedLocation(label, lat = '', lng = '', pinConfirmed = false) {
-  state.location = { label, lat, lng, pinConfirmed };
+  state.location = { label, lat, lng, pinConfirmed, capturedAt: lat !== '' && lng !== '' ? Date.now() : null };
   safeStorageSet('ingobia_location', JSON.stringify(state.location));
   state.draft.dropoffAddress = label; state.draft.dropoffLat = lat; state.draft.dropoffLng = lng;
   state.draft.dropoffPinConfirmed = pinConfirmed ? 'true' : '';
@@ -3128,7 +3134,7 @@ async function reverseGeocode(prefix, lat, lng) {
   const input = document.getElementById(`${prefix}-address`);
   if (input && GPS_PLACEHOLDER.test(input.value)) input.value = address;
 }
-function geolocate(prefix) {
+function geolocate(prefix, retriedStale = false) {
   const manualTarget = prefix === 'home' ? document.getElementById('manual-location')
     : prefix === 'address' ? document.querySelector('#saved-address-form [name="address"]')
     : document.getElementById(`${prefix}-address`);
@@ -3140,11 +3146,14 @@ function geolocate(prefix) {
   state.geoStatus[prefix] = { kind: 'loading', message: 'بنحدد موقعك…' };
   render(false);
   navigator.geolocation.getCurrentPosition((position) => {
+    const ageMs = position.timestamp ? Date.now() - position.timestamp : 0;
+    if (ageMs > 60000 && !retriedStale) { geolocate(prefix, true); return; }
     const lat = position.coords.latitude; const lng = position.coords.longitude;
     const accuracy = Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : '';
     const accuracyText = accuracy ? ` دقة الموقع حوالي ${Math.round(accuracy)} متر.` : '';
     const lowAccuracy = accuracy !== '' && accuracy > 100;
-    const lowAccuracyText = lowAccuracy ? ' الدقة ضعيفة، راجع الدبوس/العنوان.' : '';
+    const staleText = ageMs > 60000 ? ' القراءة قديمة شوية، راجع الدبوس قبل التأكيد.' : '';
+    const lowAccuracyText = (lowAccuracy ? ' الدقة ضعيفة، راجع الدبوس/العنوان.' : '') + staleText;
     const geoKind = lowAccuracy ? 'warn' : 'success';
     if (prefix === 'home') {
       const previousLabel = document.getElementById('manual-location')?.value ?? state.location?.label ?? '';
@@ -3190,7 +3199,7 @@ function geolocate(prefix) {
       : prefix === 'address' ? document.querySelector('#saved-address-form [name="address"]')
       : document.getElementById(`${prefix}-address`);
     target?.focus();
-  }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
+  }, { enableHighAccuracy: true, timeout: 10000, maximumAge: retriedStale ? 0 : 30000 });
 }
 
 document.addEventListener('invalid', (event) => {
