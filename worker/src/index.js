@@ -1883,11 +1883,12 @@ class ApiContext {
     const activeRole = effectiveRole(user);
     const granted = grantedRoles(user);
     const statsRole = options.roleOverride || (['customer','captain'].includes(activeRole) ? activeRole : (['customer','captain'].includes(accountBaseRole) ? accountBaseRole : 'customer'));
-    const [stats, authIdentity, consent, capabilities] = await Promise.all([
+    const [stats, authIdentity, consent, capabilities, feeExemptOrders] = await Promise.all([
       this.userStats(user.id, statsRole, user),
       this.db.one('SELECT provider FROM auth_identities WHERE user_id=?', user.id),
       this.consentState({ ...user, role: activeRole }),
       this.capabilitiesFor({ ...user, role: activeRole }),
+      this.feeExemptOrdersTotal(user),
     ]);
     const trust = this.trustForUser({ ...user, role: statsRole }, stats, options.includeTrustReason === true);
     return {
@@ -1904,7 +1905,7 @@ class ApiContext {
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
       gender: user.gender || null, needsGender: !this.validGender(user.gender),
       orderSuspension: this.orderSuspension(user),
-      referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders, fareCreditBalance: user.fare_credit_balance || 0, consent, captainDocumentUploadsEnabled: this.captainDocumentUploadsEnabled(),
+      referralCode: user.referral_code, feeExemptOrders, fareCreditBalance: user.fare_credit_balance || 0, consent, captainDocumentUploadsEnabled: this.captainDocumentUploadsEnabled(),
       createdAt: user.created_at, stats, trust, activityRank: activityRank(stats, statsRole),
       rankingScore: statsRole === 'captain' ? captainScore(stats) : trust.score,
       rankingEligible: statsRole === 'captain' && (stats.effectiveCompletedOrders ?? stats.completedOrders) >= RANKING_MIN_COMPLETED,
@@ -1937,10 +1938,10 @@ class ApiContext {
   }
   async myCoupons(userId) {
     const [u, rows] = await Promise.all([
-      this.db.one('SELECT fare_credit_balance, fee_exempt_orders FROM users WHERE id=?', userId),
+      this.db.one('SELECT id, fare_credit_balance, fee_exempt_orders FROM users WHERE id=?', userId),
       this.db.all(`SELECT r.id,r.reward_type,r.amount,r.created_at,c.code,c.title FROM coupon_redemptions r JOIN coupons c ON c.id=r.coupon_id WHERE r.user_id=? ORDER BY r.created_at DESC LIMIT 100`, userId),
     ]);
-    return { fareCreditBalance: u?.fare_credit_balance || 0, feeExemptOrders: u?.fee_exempt_orders || 0,
+    return { fareCreditBalance: u?.fare_credit_balance || 0, feeExemptOrders: await this.feeExemptOrdersTotal(u),
       redemptions: rows.map((r) => ({ id:r.id, code:r.code, title:r.title, rewardType:r.reward_type, amount:r.amount, createdAt:r.created_at })) };
   }
   async pointState(captainId) {
@@ -2030,7 +2031,7 @@ class ApiContext {
     const balances = await this.db.one('SELECT fare_credit_balance,fee_exempt_orders FROM users WHERE id=?', user.id) || {};
     const wallet = await this.db.one('SELECT balance FROM point_wallets WHERE captain_id=?', user.id);
     return { exportedAt: nowIso(), account: await this.publicUser(user),
-      balances: { fareCreditBalance: balances.fare_credit_balance || 0, feeExemptOrders: balances.fee_exempt_orders || 0, negotiationPoints: wallet?.balance || 0 },
+      balances: { fareCreditBalance: balances.fare_credit_balance || 0, feeExemptOrders: await this.feeExemptOrdersTotal({ id: user.id, fee_exempt_orders: balances.fee_exempt_orders }), negotiationPoints: wallet?.balance || 0 },
       ...collections,
       exportMeta: { complete: true, truncated: false, pageSize: 1000,
         counts: Object.fromEntries(Object.entries(collections).map(([k, v]) => [k, v.length])),
@@ -2048,7 +2049,7 @@ class ApiContext {
       blockers.push({ code:'pending_point_purchase', message:'لا يمكن حذف الحساب أثناء وجود عملية شراء نقاط معلقة' });
     const balances = await this.db.one('SELECT fare_credit_balance,fee_exempt_orders FROM users WHERE id=?', user.id) || {};
     const wallet = await this.db.one('SELECT balance FROM point_wallets WHERE captain_id=?', user.id);
-    if (Number(balances.fare_credit_balance || 0) > 0 || Number(balances.fee_exempt_orders || 0) > 0 || Number(wallet?.balance || 0) > 0)
+    if (Number(balances.fare_credit_balance || 0) > 0 || await this.feeExemptOrdersTotal({ id: user.id, fee_exempt_orders: balances.fee_exempt_orders }) > 0 || Number(wallet?.balance || 0) > 0)
       blockers.push({ code:'positive_balance', message:'لا يمكن حذف الحساب ولديك رصيد أو نقاط أو إعفاءات متبقية؛ استخدمها أو تواصل مع الدعم' });
     return blockers;
   }
@@ -2164,6 +2165,19 @@ class ApiContext {
       unread: isOwner ? t.user_unread : t.staff_unread,
       closedAt: t.closed_at, createdAt: t.created_at, updatedAt: t.updated_at };
   }
+  // captain_net_fare is already fare minus the charged platform fee. The
+  // platform_fee and fee_exemption_applied rows are explanatory breakdowns of
+  // that same net amount, so counting them in a user balance/statement would
+  // deduct (or credit) the fee a second time.
+  ledgerBalanceSql() { return "type NOT IN ('platform_fee','fee_exemption_applied')"; }
+  async feeExemptOrdersTotal(user) {
+    if (!user) return 0;
+    const stamp = nowIso();
+    const granted = await this.db.one(`SELECT COALESCE(SUM(orders_remaining),0) total FROM fee_exemptions
+      WHERE user_id=? AND kind='orders' AND status='active' AND orders_remaining>0
+        AND (starts_at IS NULL OR starts_at<=?) AND (expires_at IS NULL OR expires_at>?)`, user.id, stamp, stamp);
+    return Number(user.fee_exempt_orders || 0) + Number(granted?.total || 0);
+  }
   async accountingSummary(from = null, to = null, userId = null) {
     const where = ['1=1']; const params = [];
     if (from) { where.push('created_at>=?'); params.push(from); }
@@ -2173,9 +2187,9 @@ class ApiContext {
     const byType = await this.db.all(`SELECT type, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} GROUP BY type ORDER BY type`, ...params);
     const get = (types) => byType.filter((r) => types.includes(r.type)).reduce((a, r) => a + Number(r.total || 0), 0);
     const [daily, monthly, balances, exemptions] = await Promise.all([
-      this.db.all(`SELECT substr(created_at,1,10) period, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} GROUP BY period ORDER BY period DESC LIMIT 62`, ...params),
-      this.db.all(`SELECT substr(created_at,1,7) period, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} GROUP BY period ORDER BY period DESC LIMIT 24`, ...params),
-      this.db.all(`SELECT user_id, COALESCE(SUM(amount),0) balance, COUNT(*) entries FROM ledger WHERE ${w} AND user_id IS NOT NULL GROUP BY user_id ORDER BY ABS(balance) DESC LIMIT 200`, ...params),
+      this.db.all(`SELECT substr(created_at,1,10) period, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} AND ${this.ledgerBalanceSql()} GROUP BY period ORDER BY period DESC LIMIT 62`, ...params),
+      this.db.all(`SELECT substr(created_at,1,7) period, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} AND ${this.ledgerBalanceSql()} GROUP BY period ORDER BY period DESC LIMIT 24`, ...params),
+      this.db.all(`SELECT user_id, COALESCE(SUM(amount),0) balance, COUNT(*) entries FROM ledger WHERE ${w} AND ${this.ledgerBalanceSql()} AND user_id IS NOT NULL GROUP BY user_id ORDER BY ABS(balance) DESC LIMIT 200`, ...params),
       this.db.one("SELECT COUNT(*) c FROM fee_exemptions WHERE status='active'"),
     ]);
     return { byType, daily, monthly, balances, platformFees: -get(['platform_fee']),
@@ -2183,7 +2197,7 @@ class ApiContext {
       fareCredits: -get(['coupon_fare_credit_applied']), pointPurchases: get(['negotiation_points_purchase']),
       pointRefunds: get(['negotiation_points_refund']),
       couponCosts: get(byType.map((r) => r.type).filter((t) => t.startsWith('coupon_'))),
-      exemptionsGranted: exemptions.c, totalLedger: byType.reduce((a, r) => a + Number(r.total || 0), 0) };
+      exemptionsGranted: exemptions.c, totalLedger: byType.filter((r) => !['platform_fee','fee_exemption_applied'].includes(r.type)).reduce((a, r) => a + Number(r.total || 0), 0) };
   }
   async issueSession(user, existing = null) {
     const token = base64Url(crypto.getRandomValues(new Uint8Array(32)));
@@ -4414,7 +4428,6 @@ export async function handleRequest(request, env = {}) {
           kind === 'orders' ? orders : 0, kind === 'orders' ? orders : 0, body.startsAt || null, expiresAt, reason, user.id, key, nowIso(), nowIso()]],
         ['INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', [newId('led'), target.id, null, 'fee_exemption_granted', 0, `fee_exemption:${exemptionId}`, JSON.stringify({ kind, amount, orders, expiresAt, reason }), nowIso()]],
       ];
-      if (kind === 'orders') statements.push(['UPDATE users SET fee_exempt_orders=fee_exempt_orders+? WHERE id=?', [orders, target.id]]);
       await ctx.db.batch(statements);
       await ctx.audit(user.id, 'fee_exemption', exemptionId, 'granted', { userId: target.id, kind, amount, orders, expiresAt, reason });
       await ctx.notify(target.id, 'إعفاء من رسوم المنصة', kind === 'orders' ? `حصلت على إعفاء رسوم ${orders} طلب.` : 'حصلت على إعفاء من رسوم المنصة لفترة محددة.');
@@ -4427,9 +4440,6 @@ export async function handleRequest(request, env = {}) {
       if (!grant) throw httpError(404, 'الإعفاء غير موجود');
       const reason = ctx.cleanReason(body);
       const statements = [["UPDATE fee_exemptions SET status='revoked', revoked_by=?, revoked_at=?, updated_at=? WHERE id=? AND status='active'", [user.id, nowIso(), nowIso(), grant.id]]];
-      if (grant.status === 'active' && grant.kind === 'orders' && grant.orders_remaining > 0) {
-        statements.push(['UPDATE users SET fee_exempt_orders=MAX(0,fee_exempt_orders-?) WHERE id=?', [grant.orders_remaining, grant.user_id]]);
-      }
       await ctx.db.batch(statements);
       await ctx.audit(user.id, 'fee_exemption', grant.id, 'revoked', { reason });
       return json(request, 200, { ok: true, exemption: await ctx.db.one('SELECT * FROM fee_exemptions WHERE id=?', grant.id) });
@@ -4521,8 +4531,12 @@ export async function handleRequest(request, env = {}) {
       const rows = await ctx.db.all(`SELECT * FROM ledger WHERE (? IS NULL OR user_id=?) AND (? IS NULL OR type=?)
         AND (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?) ORDER BY created_at DESC LIMIT 500`,
         userId, userId, type, type, url.searchParams.get('from'), url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('to'));
+      const statementBalance = userId ? (await ctx.db.one(`SELECT COALESCE(SUM(amount),0) balance FROM ledger
+        WHERE user_id=? AND ${ctx.ledgerBalanceSql()}
+          AND (? IS NULL OR type=?) AND (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?)`,
+        userId, type, type, url.searchParams.get('from'), url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('to'))).balance : 0;
       return json(request, 200, { summary: await ctx.accountingSummary(url.searchParams.get('from'), url.searchParams.get('to'), userId), ledger: rows,
-        statement: userId ? { user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', userId)), balance: rows.reduce((a, r) => a + Number(r.amount || 0), 0) } : null });
+        statement: userId ? { user: await ctx.publicUser(await ctx.db.one('SELECT * FROM users WHERE id=?', userId)), balance: statementBalance } : null });
     }
     if (method === 'GET' && pathname === '/api/admin/power/accounting/export.csv') {
       await ctx.requireCap('accounting.export');

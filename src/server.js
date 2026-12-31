@@ -1146,7 +1146,7 @@ function createApp(options = {}) {
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
       gender: user.gender || null, needsGender: !validGender(user.gender),
       orderSuspension: orderSuspension(user),
-      referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders, fareCreditBalance: user.fare_credit_balance || 0, consent: consentState({ ...user, role: activeRole }), captainDocumentUploadsEnabled: captainDocumentUploadsEnabled(),
+      referralCode: user.referral_code, feeExemptOrders: feeExemptOrdersTotal(user), fareCreditBalance: user.fare_credit_balance || 0, consent: consentState({ ...user, role: activeRole }), captainDocumentUploadsEnabled: captainDocumentUploadsEnabled(),
       createdAt: user.created_at, stats, trust, activityRank: domain.activityRank(stats, statsRole),
       rankingScore: statsRole === 'captain' ? domain.captainScore(stats) : trust.score,
       rankingEligible: statsRole === 'captain' && (stats.effectiveCompletedOrders ?? stats.completedOrders) >= domain.RANKING_MIN_COMPLETED,
@@ -1178,8 +1178,8 @@ function createApp(options = {}) {
     return { code, title, audience, rewardType, amount: rewardType === 'fare_credit' ? domain.money(amount) : amount, maxRedemptions: maxRedemptions === '' || maxRedemptions === null ? null : Number(maxRedemptions), perUserLimit, startsAt: startsAt || null, expiresAt: expiresAt || null, active };
   }
   function myCoupons(userId) {
-    const u = one('SELECT fare_credit_balance, fee_exempt_orders FROM users WHERE id=?', userId);
-    return { fareCreditBalance: u?.fare_credit_balance || 0, feeExemptOrders: u?.fee_exempt_orders || 0,
+    const u = one('SELECT id, fare_credit_balance, fee_exempt_orders FROM users WHERE id=?', userId);
+    return { fareCreditBalance: u?.fare_credit_balance || 0, feeExemptOrders: feeExemptOrdersTotal(u),
       redemptions: all(`SELECT r.id,r.reward_type,r.amount,r.created_at,c.code,c.title FROM coupon_redemptions r JOIN coupons c ON c.id=r.coupon_id WHERE r.user_id=? ORDER BY r.created_at DESC LIMIT 100`, userId)
         .map((r) => ({ id:r.id, code:r.code, title:r.title, rewardType:r.reward_type, amount:r.amount, createdAt:r.created_at })) };
   }
@@ -1293,6 +1293,20 @@ function createApp(options = {}) {
       unread: isOwner ? t.user_unread : t.staff_unread,
       closedAt: t.closed_at, createdAt: t.created_at, updatedAt: t.updated_at };
   }
+  // captain_net_fare is already fare minus the charged platform fee. The
+  // platform_fee and fee_exemption_applied rows are explanatory breakdowns of
+  // that same net amount, so counting them in a user balance/statement would
+  // deduct (or credit) the fee a second time.
+  const INFORMATIONAL_LEDGER_TYPES = ['platform_fee', 'fee_exemption_applied'];
+  const ledgerBalanceSql = `type NOT IN (${INFORMATIONAL_LEDGER_TYPES.map((t) => `'${t}'`).join(',')})`;
+  function feeExemptOrdersTotal(user) {
+    if (!user) return 0;
+    const stamp = nowIso();
+    const granted = one(`SELECT COALESCE(SUM(orders_remaining),0) total FROM fee_exemptions
+      WHERE user_id=? AND kind='orders' AND status='active' AND orders_remaining>0
+        AND (starts_at IS NULL OR starts_at<=?) AND (expires_at IS NULL OR expires_at>?)`, user.id, stamp, stamp);
+    return Number(user.fee_exempt_orders || 0) + Number(granted?.total || 0);
+  }
   function accountingSummary(from = null, to = null, userId = null) {
     const where = ['1=1']; const params = [];
     if (from) { where.push('created_at>=?'); params.push(from); }
@@ -1301,15 +1315,15 @@ function createApp(options = {}) {
     const w = where.join(' AND ');
     const byType = all(`SELECT type, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} GROUP BY type ORDER BY type`, ...params);
     const get = (types) => byType.filter((r) => types.includes(r.type)).reduce((a, r) => a + Number(r.total || 0), 0);
-    const day = all(`SELECT substr(created_at,1,10) period, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} GROUP BY period ORDER BY period DESC LIMIT 62`, ...params);
-    const month = all(`SELECT substr(created_at,1,7) period, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} GROUP BY period ORDER BY period DESC LIMIT 24`, ...params);
-    const balances = all(`SELECT user_id, COALESCE(SUM(amount),0) balance, COUNT(*) entries FROM ledger WHERE ${w} AND user_id IS NOT NULL GROUP BY user_id ORDER BY ABS(balance) DESC LIMIT 200`, ...params);
+    const day = all(`SELECT substr(created_at,1,10) period, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} AND ${ledgerBalanceSql} GROUP BY period ORDER BY period DESC LIMIT 62`, ...params);
+    const month = all(`SELECT substr(created_at,1,7) period, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} AND ${ledgerBalanceSql} GROUP BY period ORDER BY period DESC LIMIT 24`, ...params);
+    const balances = all(`SELECT user_id, COALESCE(SUM(amount),0) balance, COUNT(*) entries FROM ledger WHERE ${w} AND ${ledgerBalanceSql} AND user_id IS NOT NULL GROUP BY user_id ORDER BY ABS(balance) DESC LIMIT 200`, ...params);
     return { byType, daily: day, monthly: month, balances,
       platformFees: -get(['platform_fee']), feeAdjustments: get(['fee_waiver','fee_reduction','fee_refund','fee_adjustment']),
       fareCredits: -get(['coupon_fare_credit_applied']), pointPurchases: get(['negotiation_points_purchase']),
       pointRefunds: get(['negotiation_points_refund']), couponCosts: get(byType.map((r) => r.type).filter((t) => t.startsWith('coupon_'))),
       exemptionsGranted: one("SELECT COUNT(*) c FROM fee_exemptions WHERE status='active'").c,
-      totalLedger: byType.reduce((a, r) => a + Number(r.total || 0), 0) };
+      totalLedger: byType.filter((r) => !INFORMATIONAL_LEDGER_TYPES.includes(r.type)).reduce((a, r) => a + Number(r.total || 0), 0) };
   }
   function getOrder(orderId) {
     const order = one('SELECT * FROM orders WHERE id=?', orderId);
@@ -1534,7 +1548,7 @@ function createApp(options = {}) {
     const balances = one('SELECT fare_credit_balance,fee_exempt_orders FROM users WHERE id=?', user.id) || {};
     const wallet = one('SELECT balance FROM point_wallets WHERE captain_id=?', user.id);
     return { exportedAt: nowIso(), account: publicUser(user),
-      balances: { fareCreditBalance: balances.fare_credit_balance || 0, feeExemptOrders: balances.fee_exempt_orders || 0, negotiationPoints: wallet?.balance || 0 },
+      balances: { fareCreditBalance: balances.fare_credit_balance || 0, feeExemptOrders: feeExemptOrdersTotal({ id: user.id, fee_exempt_orders: balances.fee_exempt_orders }), negotiationPoints: wallet?.balance || 0 },
       ...collections,
       exportMeta: { complete: true, truncated: false, pageSize: EXPORT_PAGE_SIZE,
         counts: Object.fromEntries(Object.entries(collections).map(([k, v]) => [k, v.length])),
@@ -1552,7 +1566,7 @@ function createApp(options = {}) {
       blockers.push({ code:'pending_point_purchase', message:'لا يمكن حذف الحساب أثناء وجود عملية شراء نقاط معلقة' });
     const balances = one('SELECT fare_credit_balance,fee_exempt_orders FROM users WHERE id=?', user.id) || {};
     const wallet = one('SELECT balance FROM point_wallets WHERE captain_id=?', user.id);
-    if (Number(balances.fare_credit_balance || 0) > 0 || Number(balances.fee_exempt_orders || 0) > 0 || Number(wallet?.balance || 0) > 0)
+    if (Number(balances.fare_credit_balance || 0) > 0 || feeExemptOrdersTotal({ id: user.id, fee_exempt_orders: balances.fee_exempt_orders }) > 0 || Number(wallet?.balance || 0) > 0)
       blockers.push({ code:'positive_balance', message:'لا يمكن حذف الحساب ولديك رصيد أو نقاط أو إعفاءات متبقية؛ استخدمها أو تواصل مع الدعم' });
     return blockers;
   }
@@ -3128,7 +3142,6 @@ function createApp(options = {}) {
           run(`INSERT INTO fee_exemptions(id,user_id,kind,amount,orders_total,orders_remaining,starts_at,expires_at,status,reason,created_by,idempotency_key,created_at,updated_at)
             VALUES(?,?,?,?,?,?,?,?, 'active',?,?,?,?,?)`, exemptionId, target.id, kind, kind === 'orders' ? orders : amount,
             kind === 'orders' ? orders : 0, kind === 'orders' ? orders : 0, body.startsAt || null, expiresAt, reason, user.id, key, nowIso(), nowIso());
-          if (kind === 'orders') run('UPDATE users SET fee_exempt_orders=fee_exempt_orders+? WHERE id=?', orders, target.id);
           run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), target.id, null, 'fee_exemption_granted', 0, `fee_exemption:${exemptionId}`, JSON.stringify({ kind, amount, orders, expiresAt, reason }), nowIso());
           audit(user.id, 'fee_exemption', exemptionId, 'granted', { userId: target.id, kind, amount, orders, expiresAt, reason });
           notify(target.id, 'إعفاء من رسوم المنصة', kind === 'orders' ? `حصلت على إعفاء رسوم ${orders} طلب.` : 'حصلت على إعفاء من رسوم المنصة لفترة محددة.');
@@ -3143,9 +3156,6 @@ function createApp(options = {}) {
         const reason = cleanReason(body);
         tx(() => {
           const changed = run("UPDATE fee_exemptions SET status='revoked', revoked_by=?, revoked_at=?, updated_at=? WHERE id=? AND status='active'", user.id, nowIso(), nowIso(), grant.id);
-          if (changed.changes && grant.kind === 'orders' && grant.orders_remaining > 0) {
-            run('UPDATE users SET fee_exempt_orders=MAX(0,fee_exempt_orders-?) WHERE id=?', grant.orders_remaining, grant.user_id);
-          }
           audit(user.id, 'fee_exemption', grant.id, 'revoked', { reason });
         });
         return sendJson(res, 200, { ok: true, exemption: one('SELECT * FROM fee_exemptions WHERE id=?', grant.id) });
@@ -3232,8 +3242,12 @@ function createApp(options = {}) {
         const rows = all(`SELECT * FROM ledger WHERE (? IS NULL OR user_id=?) AND (? IS NULL OR type=?)
           AND (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?) ORDER BY created_at DESC LIMIT 500`,
           userId, userId, type, type, url.searchParams.get('from'), url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('to'));
+        const statementBalance = userId ? one(`SELECT COALESCE(SUM(amount),0) balance FROM ledger
+          WHERE user_id=? AND ${ledgerBalanceSql}
+            AND (? IS NULL OR type=?) AND (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?)`,
+          userId, type, type, url.searchParams.get('from'), url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('to')).balance : 0;
         return sendJson(res, 200, { summary: accountingSummary(url.searchParams.get('from'), url.searchParams.get('to'), userId), ledger: rows,
-          statement: userId ? { user: publicUser(one('SELECT * FROM users WHERE id=?', userId)), balance: rows.reduce((a, r) => a + Number(r.amount || 0), 0) } : null });
+          statement: userId ? { user: publicUser(one('SELECT * FROM users WHERE id=?', userId)), balance: statementBalance } : null });
       }
       if (method === 'GET' && pathname === '/api/admin/power/accounting/export.csv') {
         requireCap(user, 'accounting.export');
