@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS users (
   trust_probation_until TIMESTAMPTZ,
   trust_restriction TEXT NOT NULL DEFAULT 'none' CHECK(trust_restriction IN ('none','monitoring','limited_value','orders_paused')),
   trust_restriction_reason TEXT,
+  multi_role_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  granted_roles JSONB,
+  active_role TEXT CHECK(active_role IS NULL OR active_role IN ('customer','captain','admin','support','developer')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

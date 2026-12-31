@@ -67,6 +67,28 @@ function verifyPassword(password, stored) {
 function referralCode() {
   return `ING-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
+const SWITCHABLE_ROLES = ['customer', 'captain', 'admin', 'support', 'developer'];
+const PRIVILEGED_ROLES = ['admin', 'support', 'developer'];
+function grantedRoles(user) {
+  if (!user || !(user.multi_role_enabled === 1 || user.multi_role_enabled === true)) return [];
+  let parsed = [];
+  try { parsed = JSON.parse(user.granted_roles || '[]'); } catch { parsed = []; }
+  if (!Array.isArray(parsed)) return [];
+  return [...new Set(parsed.filter((role) => SWITCHABLE_ROLES.includes(role)))];
+}
+function baseRole(user) { return user?.base_role || user?.role || 'customer'; }
+function effectiveRole(user) {
+  if (!user) return null;
+  const granted = grantedRoles(user);
+  return granted.includes(user.active_role) ? user.active_role : baseRole(user);
+}
+function withEffectiveRole(user) {
+  if (!user) return null;
+  return { ...user, base_role: baseRole(user), role: effectiveRole(user) };
+}
+function hasGrantedRole(user, role) {
+  return baseRole(user) === role || grantedRoles(user).includes(role);
+}
 
 function initDb(dbPath, options = {}) {
   if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -82,6 +104,7 @@ function initDb(dbPath, options = {}) {
       vehicle_type TEXT, vehicle_plate TEXT, gender TEXT, order_suspended_until TEXT, suspension_reason TEXT, verification_document_reference TEXT, verification_note TEXT, verification_reviewed_at TEXT, verification_reviewed_by TEXT, referral_code TEXT UNIQUE, referred_by TEXT,
       fee_exempt_orders INTEGER NOT NULL DEFAULT 0,
       phone_verified_at TEXT, phone_verification_status TEXT NOT NULL DEFAULT 'unverified', deleted_at TEXT, trust_probation_until TEXT, trust_restriction TEXT NOT NULL DEFAULT 'none', trust_restriction_reason TEXT,
+      multi_role_enabled INTEGER NOT NULL DEFAULT 0, granted_roles TEXT, active_role TEXT,
       created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS auth_identities (
@@ -238,7 +261,7 @@ function initDb(dbPath, options = {}) {
   }
   const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   for (const [name, definition] of [
-    ['gender', 'TEXT'], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'], ['phone_verified_at','TEXT'], ['phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"], ['verification_document_reference','TEXT'], ['verification_note','TEXT'], ['verification_reviewed_at','TEXT'], ['verification_reviewed_by','TEXT'], ['deleted_at','TEXT'], ['trust_probation_until','TEXT'], ['trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['trust_restriction_reason','TEXT'],
+    ['gender', 'TEXT'], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'], ['phone_verified_at','TEXT'], ['phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"], ['verification_document_reference','TEXT'], ['verification_note','TEXT'], ['verification_reviewed_at','TEXT'], ['verification_reviewed_by','TEXT'], ['deleted_at','TEXT'], ['trust_probation_until','TEXT'], ['trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['trust_restriction_reason','TEXT'], ['multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['granted_roles','TEXT'], ['active_role','TEXT'],
   ]) {
     if (!userColumns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
   }
@@ -275,6 +298,7 @@ function initDb(dbPath, options = {}) {
     CREATE INDEX IF NOT EXISTS idx_trust_incidents_order ON trust_incidents(order_id);
     CREATE INDEX IF NOT EXISTS idx_ratings_ratee_rater ON ratings(ratee_id,rater_id);
     CREATE INDEX IF NOT EXISTS idx_orders_cancelled_by ON orders(cancelled_by,status);
+    CREATE INDEX IF NOT EXISTS idx_users_multi_role ON users(multi_role_enabled, active_role);
   `);
   const tierCount = db.prepare('SELECT COUNT(*) AS c FROM fee_tiers WHERE active=1').get().c;
   if (!tierCount) {
@@ -726,10 +750,15 @@ function createApp(options = {}) {
   const captainDocumentView = (d) => d ? ({ id:d.id,captainId:d.captain_id,documentType:d.document_type,fileName:d.file_name,mimeType:d.mime_type,sizeBytes:d.size_bytes,sha256:d.sha256,status:d.status,reviewNote:d.review_note,reviewedAt:d.reviewed_at,createdAt:d.created_at,updatedAt:d.updated_at }) : null;
   function publicUser(user, options = {}) {
     if (!user) return null;
-    const stats = userStats(user.id, user.role);
-    const trust = trustForUser(user, stats, options.includeTrustReason === true);
+    const accountBaseRole = baseRole(user);
+    const activeRole = effectiveRole(user);
+    const granted = grantedRoles(user);
+    const statsRole = options.roleOverride || (['customer','captain'].includes(activeRole) ? activeRole : (['customer','captain'].includes(accountBaseRole) ? accountBaseRole : 'customer'));
+    const stats = userStats(user.id, statsRole);
+    const trust = trustForUser({ ...user, role: statsRole }, stats, options.includeTrustReason === true);
     return {
-      id: user.id, role: user.role, name: user.name,
+      id: user.id, role: options.roleOverride || activeRole, baseRole: accountBaseRole, activeRole,
+      multiRoleEnabled: granted.length > 0, grantedRoles: granted, name: user.name,
       phone: String(user.phone || '').startsWith('google:') ? '' : user.phone,
       needsPhone: String(user.phone || '').startsWith('google:'),
       phoneVerified: Boolean(user.phone_verified_at),
@@ -741,10 +770,10 @@ function createApp(options = {}) {
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
       gender: user.gender || null, needsGender: !validGender(user.gender),
       orderSuspension: orderSuspension(user),
-      referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders, consent: consentState(user), captainDocumentUploadsEnabled: captainDocumentUploadsEnabled(),
+      referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders, consent: consentState({ ...user, role: activeRole }), captainDocumentUploadsEnabled: captainDocumentUploadsEnabled(),
       createdAt: user.created_at, stats, trust,
-      rankingScore: user.role === 'captain' ? domain.captainScore(stats) : trust.score,
-      rankingEligible: user.role === 'captain' && stats.completedOrders >= domain.RANKING_MIN_COMPLETED,
+      rankingScore: statsRole === 'captain' ? domain.captainScore(stats) : trust.score,
+      rankingEligible: statsRole === 'captain' && stats.completedOrders >= domain.RANKING_MIN_COMPLETED,
     };
   }
   function pointState(captainId) {
@@ -777,12 +806,12 @@ function createApp(options = {}) {
     const captain = order.captain_id ? one('SELECT * FROM users WHERE id=?', order.captain_id) : null;
     const offers = all('SELECT * FROM offers WHERE order_id=? ORDER BY created_at', order.id).map(offerView);
     const distanceKm = domain.haversineKm(order.pickup_lat, order.pickup_lng, order.dropoff_lat, order.dropoff_lng);
-    const canSeePassengerDetails = viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || viewer.role === 'admin');
+    const canSeePassengerDetails = viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id || PRIVILEGED_ROLES.includes(viewer.role));
     const passengerGender = passengerGenderOf(order, customer);
     return {
       id: order.id, type: order.type, status: order.status,
-      customer: customer ? { id: customer.id, name: customer.name, phone: viewer && (viewer.id === customer.id || viewer.id === order.captain_id || viewer.role === 'admin') ? (String(customer.phone||'').startsWith('google:') ? '' : customer.phone) : undefined, stats: userStats(customer.id, 'customer'), trust: trustForUser(customer, userStats(customer.id, 'customer')) } : null,
-      captain: captain ? { id: captain.id, name: captain.name, phone: viewer && (viewer.id === captain.id || viewer.id === order.customer_id || viewer.role === 'admin') ? (String(captain.phone||'').startsWith('google:') ? '' : captain.phone) : undefined, vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, verificationStatus: captain.verification_status, stats: userStats(captain.id, 'captain'), trust: trustForUser(captain, userStats(captain.id, 'captain')) } : null,
+      customer: customer ? { id: customer.id, name: customer.name, phone: viewer && (viewer.id === customer.id || viewer.id === order.captain_id || PRIVILEGED_ROLES.includes(viewer.role)) ? (String(customer.phone||'').startsWith('google:') ? '' : customer.phone) : undefined, stats: userStats(customer.id, 'customer'), trust: trustForUser(customer, userStats(customer.id, 'customer')) } : null,
+      captain: captain ? { id: captain.id, name: captain.name, phone: viewer && (viewer.id === captain.id || viewer.id === order.customer_id || PRIVILEGED_ROLES.includes(viewer.role)) ? (String(captain.phone||'').startsWith('google:') ? '' : captain.phone) : undefined, vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, verificationStatus: captain.verification_status, stats: userStats(captain.id, 'captain'), trust: trustForUser(captain, userStats(captain.id, 'captain')) } : null,
       placeName: order.place_name, pickupAddress: order.pickup_address, dropoffAddress: order.dropoff_address,
       pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng,
       pickupPinConfirmed: Boolean(order.pickup_pin_confirmed), dropoffPinConfirmed: Boolean(order.dropoff_pin_confirmed),
@@ -825,7 +854,8 @@ function createApp(options = {}) {
     if (one('SELECT id FROM referral_rewards WHERE referred_id=?', captainId)) return false;
     const completed = one("SELECT COUNT(*) c FROM orders WHERE captain_id=? AND status='completed'", captainId).c;
     if (completed < 1) return false;
-    const referrer = one('SELECT * FROM users WHERE id=? AND role=?', captain.referred_by, 'captain');
+    const referrerRow = one('SELECT * FROM users WHERE id=?', captain.referred_by);
+    const referrer = referrerRow && hasGrantedRole(referrerRow, 'captain') ? referrerRow : null;
     if (!referrer || referrer.id === captain.id) return false;
     run('UPDATE users SET fee_exempt_orders=fee_exempt_orders+? WHERE id IN (?,?)',
       domain.REFERRAL_EXEMPT_ORDERS, referrer.id, captain.id);
@@ -1038,7 +1068,7 @@ function createApp(options = {}) {
       return sendAuth(res, one('SELECT * FROM users WHERE id=?', userId), 201);
     }
     if ((method === 'PATCH' || method === 'POST') && ['/api/me/phone', '/api/me/profile'].includes(pathname)) {
-      requireRole(user, ['customer', 'captain', 'admin']);
+      requireRole(user, SWITCHABLE_ROLES);
       const phone = body.phone ? String(body.phone).replace(/[\s-]/g, '') : user.phone;
       if (body.phone && !/^\+?\d{10,15}$/.test(phone)) throw httpError(422, 'رقم الهاتف غير صحيح');
       if (body.phone && one('SELECT id FROM users WHERE phone=? AND id<>?', phone, user.id)) {
@@ -1063,8 +1093,29 @@ function createApp(options = {}) {
       res.setHeader('Set-Cookie', 'ingobia_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
       return sendJson(res, 200, { ok: true });
     }
+    if (method === 'POST' && pathname === '/api/me/active-role') {
+      requireRole(user, SWITCHABLE_ROLES);
+      const nextRole = String(body.role || '').trim();
+      const granted = grantedRoles(user);
+      if (!SWITCHABLE_ROLES.includes(nextRole) || !granted.includes(nextRole)) {
+        const error = httpError(403, 'هذا الدور غير ممنوح لحسابك');
+        error.code = 'role_switch_not_granted';
+        throw error;
+      }
+      const previousRole = user.role;
+      tx(() => {
+        run('UPDATE users SET active_role=? WHERE id=?', nextRole, user.id);
+        if (nextRole === 'captain') {
+          run('INSERT OR IGNORE INTO point_wallets VALUES(?,0)', user.id);
+          run("UPDATE users SET verification_status='pending' WHERE id=? AND verification_status='not_required'", user.id);
+        }
+        audit(user.id, 'user', user.id, 'role_switched', { from: previousRole, to: nextRole, baseRole: baseRole(user) });
+      });
+      const updated = withEffectiveRole(one('SELECT * FROM users WHERE id=?', user.id));
+      return sendJson(res, 200, { user: publicUser(updated), points: updated.role === 'captain' ? pointState(updated.id) : null });
+    }
     if (method === 'GET' && pathname === '/api/me') {
-      requireRole(user, ['customer', 'captain', 'admin']);
+      requireRole(user, SWITCHABLE_ROLES);
       return sendJson(res, 200, {
         user: publicUser(user),
         points: user.role === 'captain' ? pointState(user.id) : null,
@@ -1083,12 +1134,12 @@ function createApp(options = {}) {
       return sendJson(res,200,{ consent: consentState(user) });
     }
     if (method === 'GET' && pathname === '/api/me/complaints') {
-      requireRole(user, ['customer','captain','admin']);
+      requireRole(user, SWITCHABLE_ROLES);
       const rows = all('SELECT * FROM complaints WHERE reporter_id=? ORDER BY created_at DESC LIMIT 100', user.id);
       return sendJson(res,200,{ complaints: rows.map(complaintView) });
     }
     if (method === 'GET' && pathname === '/api/me/export') {
-      requireRole(user, ['customer','captain','admin']);
+      requireRole(user, SWITCHABLE_ROLES);
       rateLimit(req,'admin',user.id);
       const orders = all('SELECT * FROM orders WHERE customer_id=? OR captain_id=? ORDER BY created_at DESC LIMIT 1000',user.id,user.id)
         .map((o)=>orderView(o,user));
@@ -1122,7 +1173,7 @@ function createApp(options = {}) {
         run(`UPDATE orders SET passenger_name=NULL,passenger_phone=NULL,recipient_name=NULL,recipient_phone=NULL,invoice_data=NULL WHERE customer_id=? OR captain_id=?`,user.id,user.id);
         run(`UPDATE users SET name='حساب محذوف',phone=?,email=NULL,password_hash=?,status='deleted',deleted_at=?,
           vehicle_plate=NULL,gender=NULL,verification_document_reference=NULL,verification_note=NULL,referral_code=NULL,referred_by=NULL,
-          phone_verified_at=NULL,phone_verification_status='unverified' WHERE id=?`,
+          phone_verified_at=NULL,phone_verification_status='unverified',multi_role_enabled=0,granted_roles=NULL,active_role=NULL WHERE id=?`,
           `deleted:${user.id}`,`deleted:${crypto.randomBytes(24).toString('hex')}`,nowIso(),user.id);
         audit(user.id,'user',user.id,'account_deleted_anonymized',{retained:'order_financial_audit_records'});
       });
@@ -1151,19 +1202,19 @@ function createApp(options = {}) {
       return sendJson(res,200,{ok:true});
     }
     if (pathname === '/api/me/notifications' && method === 'GET') {
-      requireRole(user, ['customer', 'captain', 'admin']);
+      requireRole(user, SWITCHABLE_ROLES);
       const unreadOnly = url.searchParams.get('unread') === '1';
       const rows = all(`SELECT * FROM notifications WHERE user_id=? ${unreadOnly ? 'AND is_read=0' : ''} ORDER BY created_at DESC LIMIT 100`, user.id);
       return sendJson(res, 200, { notifications: rows, unreadNotifications: one('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id).c });
     }
     if (pathname === '/api/me/notifications/read-all' && method === 'POST') {
-      requireRole(user, ['customer', 'captain', 'admin']);
+      requireRole(user, SWITCHABLE_ROLES);
       run('UPDATE notifications SET is_read=1, read_at=COALESCE(read_at,?) WHERE user_id=? AND is_read=0', nowIso(), user.id);
       return sendJson(res, 200, { ok: true, unreadNotifications: 0 });
     }
     const notificationRead = pathname.match(/^\/api\/me\/notifications\/([^/]+)\/read$/);
     if (notificationRead && method === 'POST') {
-      requireRole(user, ['customer', 'captain', 'admin']);
+      requireRole(user, SWITCHABLE_ROLES);
       const row = one('SELECT * FROM notifications WHERE id=? AND user_id=?', notificationRead[1], user.id);
       if (!row) throw httpError(404, 'الإشعار غير موجود');
       run('UPDATE notifications SET is_read=1, read_at=COALESCE(read_at,?) WHERE id=?', nowIso(), row.id);
@@ -1171,7 +1222,7 @@ function createApp(options = {}) {
     }
 
     if (method === 'POST' && pathname === '/api/me/phone/verification/start') {
-      requireRole(user, ['customer', 'captain', 'admin']); rateLimit(req, 'phone-verification', user.id);
+      requireRole(user, SWITCHABLE_ROLES); rateLimit(req, 'phone-verification', user.id);
       const phoneE164 = providers.normalizeEgyptPhone(body.phone || user.phone);
       if (!phoneE164) throw httpError(422, 'اكتب رقم هاتف مصري صحيح');
       const status = providerAdapters.status.phoneVerification;
@@ -1191,7 +1242,7 @@ function createApp(options = {}) {
         message: status.configured ? 'طلب التحقق مسجل بانتظار تفعيل مزود الرسائل.' : 'طلب التحقق مسجل بانتظار مراجعة الإدارة؛ لم يُرسل رمز بعد.' });
     }
     if (method === 'POST' && pathname === '/api/me/phone/verification/verify') {
-      requireRole(user, ['customer', 'captain', 'admin']); rateLimit(req, 'phone-verification', user.id);
+      requireRole(user, SWITCHABLE_ROLES); rateLimit(req, 'phone-verification', user.id);
       const challenge = one('SELECT * FROM phone_verification_challenges WHERE id=? AND user_id=?', String(body.challengeId || ''), user.id);
       if (!challenge) throw httpError(404, 'طلب التحقق غير موجود');
       if (challenge.status === 'verified') return sendJson(res, 200, { ok: true, status: 'verified' });
@@ -1217,7 +1268,7 @@ function createApp(options = {}) {
       return sendJson(res, 200, { ok: true, status: 'verified', user: publicUser(one('SELECT * FROM users WHERE id=?', user.id)) });
     }
     if (method === 'POST' && pathname === '/api/me/push-devices') {
-      requireRole(user, ['customer', 'captain', 'admin']);
+      requireRole(user, SWITCHABLE_ROLES);
       const device = providers.validatePushDevice(body);
       if (!device.ok) throw httpError(422, device.error);
       const existing = one('SELECT * FROM push_devices WHERE token_hash=?', device.tokenHash);
@@ -1231,7 +1282,7 @@ function createApp(options = {}) {
     }
     const pushDeviceMatch = pathname.match(/^\/api\/me\/push-devices\/([^/]+)$/);
     if (method === 'DELETE' && pushDeviceMatch) {
-      requireRole(user, ['customer', 'captain', 'admin']);
+      requireRole(user, SWITCHABLE_ROLES);
       const changed = run("UPDATE push_devices SET status='disabled', updated_at=? WHERE id=? AND user_id=?", nowIso(), pushDeviceMatch[1], user.id);
       if (!changed.changes) throw httpError(404, 'جهاز الإشعارات غير موجود');
       audit(user.id, 'push_device', pushDeviceMatch[1], 'disabled', {});
@@ -1379,8 +1430,8 @@ function createApp(options = {}) {
     }
 
     if (method === 'GET' && pathname === '/api/orders/mine') {
-      requireRole(user, ['customer', 'captain', 'admin']);
-      const rows = user.role === 'admin'
+      requireRole(user, SWITCHABLE_ROLES);
+      const rows = PRIVILEGED_ROLES.includes(user.role)
         ? all('SELECT * FROM orders ORDER BY created_at DESC LIMIT 200')
         : user.role === 'customer'
           ? all('SELECT * FROM orders WHERE customer_id=? ORDER BY created_at DESC', user.id)
@@ -1421,9 +1472,9 @@ function createApp(options = {}) {
     if (orderMatch) {
       const [, orderId, action] = orderMatch;
       if (method === 'GET' && !action) {
-        requireRole(user, ['customer', 'captain', 'admin']);
+        requireRole(user, SWITCHABLE_ROLES);
         const order = getOrder(orderId);
-        const canView = user.role === 'admin' || order.customer_id === user.id || order.captain_id === user.id ||
+        const canView = PRIVILEGED_ROLES.includes(user.role) || order.customer_id === user.id || order.captain_id === user.id ||
           (user.role === 'captain' && ['published', 'offers_available', 'negotiating'].includes(order.status));
         if (!canView) throw httpError(403, 'لا يمكنك عرض هذا الطلب');
         return sendJson(res, 200, { order: orderView(order, user) });
@@ -1658,7 +1709,7 @@ function createApp(options = {}) {
       }
 
       if (method === 'POST' && action === 'cancel') {
-        requireRole(user, ['customer', 'captain', 'admin']);
+        requireRole(user, SWITCHABLE_ROLES);
         const order = getOrder(orderId);
         if (user.role !== 'admin' && order.customer_id !== user.id && order.captain_id !== user.id) throw httpError(403, 'لا يمكنك إلغاء هذا الطلب');
         if (['completed', 'cancelled', 'purchased_or_received', 'en_route_customer', 'delivered'].includes(order.status)) {
@@ -1759,17 +1810,18 @@ function createApp(options = {}) {
     }
 
     if (method === 'GET' && pathname === '/api/rankings/captains') {
-      const captains = all("SELECT * FROM users WHERE role='captain' AND status='active'").map(publicUser)
-        .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, ...c }) => c).filter((c) => c.rankingEligible).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
+      const captains = all("SELECT * FROM users WHERE status='active' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))")
+        .map((row) => publicUser(row, { roleOverride: 'captain' }))
+        .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, baseRole, activeRole, multiRoleEnabled, grantedRoles, ...c }) => c).filter((c) => c.rankingEligible).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
       return sendJson(res, 200, { captains, minimumCompletedOrders: domain.RANKING_MIN_COMPLETED }, { 'Cache-Control': 'private, max-age=30, stale-while-revalidate=120' });
     }
     if (method === 'GET' && pathname === '/api/rankings/customers') {
-      const customers = all("SELECT * FROM users WHERE role='customer' AND status='active'").map(publicUser).map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, ...c }) => c)
+      const customers = all("SELECT * FROM users WHERE role='customer' AND status='active'").map((row) => publicUser(row, { roleOverride: 'customer' })).map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, baseRole, activeRole, multiRoleEnabled, grantedRoles, ...c }) => c)
         .filter((c) => c.stats.customerCompletedOrders >= domain.TRUST_NEW_COMPLETED && c.trust.score !== null).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
       return sendJson(res, 200, { customers });
     }
     if (method === 'GET' && pathname === '/api/places/search') {
-      requireRole(user, ['customer', 'captain', 'admin']);
+      requireRole(user, SWITCHABLE_ROLES);
       rateLimit(req, 'places', user.id);
       const q = String(url.searchParams.get('q') || '').trim();
       if (q.length < 2 || q.length > 120) throw httpError(422, 'اكتب اسم المكان');
@@ -1800,15 +1852,46 @@ function createApp(options = {}) {
     }
 
     if (pathname.startsWith('/api/admin/')) {
-      requireRole(user, ['admin']);
+      requireRole(user, PRIVILEGED_ROLES);
       rateLimit(req, 'admin', user.id);
+      const supportAllowed = (method === 'GET' && pathname === '/api/admin/dashboard')
+        || (method === 'POST' && /^\/api\/admin\/complaints\/[^/]+\/status$/.test(pathname));
+      const developerAllowed = (method === 'GET' && pathname === '/api/admin/dashboard')
+        || (method === 'GET' && /^\/api\/admin\/export\/(orders|users|ledger|complaints)\.csv$/.test(pathname));
+      if ((user.role === 'support' && !supportAllowed) || (user.role === 'developer' && !developerAllowed)) {
+        throw httpError(403, 'هذا الإجراء خارج صلاحيات وضعك الحالي');
+      }
+      const multiRoleGrant = pathname.match(/^\/api\/admin\/users\/([^/]+)\/multi-role$/);
+      if (method === 'POST' && multiRoleGrant) {
+        if (user.role !== 'admin') throw httpError(403, 'منح الأدوار للإدارة فقط');
+        const target = one('SELECT * FROM users WHERE id=?', multiRoleGrant[1]);
+        if (!target) throw httpError(404, 'المستخدم غير موجود');
+        const enabled = body.enabled !== false;
+        const requested = Array.isArray(body.roles) ? body.roles : [];
+        const roles = [...new Set([baseRole(target), ...requested.filter((role) => SWITCHABLE_ROLES.includes(role))])];
+        if (enabled && roles.length < 2) throw httpError(422, 'اختر دورًا إضافيًا واحدًا على الأقل');
+        tx(() => {
+          if (enabled) {
+            run('UPDATE users SET multi_role_enabled=1, granted_roles=?, active_role=COALESCE(active_role,?) WHERE id=?',
+              JSON.stringify(roles), baseRole(target), target.id);
+            if (roles.includes('captain')) {
+              run('INSERT OR IGNORE INTO point_wallets VALUES(?,0)', target.id);
+              run("UPDATE users SET verification_status='pending' WHERE id=? AND verification_status='not_required'", target.id);
+            }
+          } else {
+            run('UPDATE users SET multi_role_enabled=0, granted_roles=NULL, active_role=NULL WHERE id=?', target.id);
+          }
+          audit(user.id, 'user', target.id, enabled ? 'multi_role_granted' : 'multi_role_revoked', { roles: enabled ? roles : [] });
+        });
+        return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', target.id)) });
+      }
       const adminExport = pathname.match(/^\/api\/admin\/export\/(orders|users|ledger|complaints)\.csv$/);
       if (method === 'GET' && adminExport) {
         const datasets = {
           orders: ['SELECT id,customer_id,captain_id,type,status,purchase_estimate,proposed_fare,final_fare,platform_fee,created_at,completed_at FROM orders ORDER BY created_at DESC LIMIT 5000',
             ['id','customer_id','captain_id','type','status','purchase_estimate','proposed_fare','final_fare','platform_fee','created_at','completed_at']],
-          users: ['SELECT id,role,name,phone,email,status,verification_status,vehicle_type,vehicle_plate,fee_exempt_orders,created_at FROM users ORDER BY created_at DESC LIMIT 5000',
-            ['id','role','name','phone','email','status','verification_status','vehicle_type','vehicle_plate','fee_exempt_orders','created_at']],
+          users: ['SELECT id,role,active_role,multi_role_enabled,granted_roles,name,phone,email,status,verification_status,vehicle_type,vehicle_plate,fee_exempt_orders,created_at FROM users ORDER BY created_at DESC LIMIT 5000',
+            ['id','role','active_role','multi_role_enabled','granted_roles','name','phone','email','status','verification_status','vehicle_type','vehicle_plate','fee_exempt_orders','created_at']],
           ledger: ['SELECT id,user_id,order_id,type,amount,reference,created_at FROM ledger ORDER BY created_at DESC LIMIT 5000',
             ['id','user_id','order_id','type','amount','reference','created_at']],
           complaints: ['SELECT id,order_id,reporter_id,against_id,category,details,status,resolution_note,resolution_outcome,created_at,updated_at,resolved_at FROM complaints ORDER BY created_at DESC LIMIT 5000',
@@ -1821,19 +1904,19 @@ function createApp(options = {}) {
         return res.end(`\ufeff${toCsv(rows, columns)}`);
       }
       if (method === 'GET' && pathname === '/api/admin/dashboard') {
-        return sendJson(res, 200, {
+        const dashboardPayload = {
           stats: {
             customers: one("SELECT COUNT(*) c FROM users WHERE role='customer'").c,
-            captains: one("SELECT COUNT(*) c FROM users WHERE role='captain'").c,
-            pendingCaptains: one("SELECT COUNT(*) c FROM users WHERE role='captain' AND verification_status='pending'").c,
+            captains: one("SELECT COUNT(*) c FROM users WHERE role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%')").c,
+            pendingCaptains: one("SELECT COUNT(*) c FROM users WHERE verification_status='pending' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))").c,
             orders: one('SELECT COUNT(*) c FROM orders').c,
             completedOrders: one("SELECT COUNT(*) c FROM orders WHERE status='completed'").c,
             openComplaints: one("SELECT COUNT(*) c FROM complaints WHERE status IN ('open','reviewing')").c, overdueComplaints: one("SELECT COUNT(*) c FROM complaints WHERE status IN ('open','reviewing') AND COALESCE(sla_due_at, datetime(created_at,'+72 hours')) < datetime('now')").c,
             platformFees: one("SELECT COALESCE(SUM(-amount),0) s FROM ledger WHERE type='platform_fee'").s,
             pendingPointPurchases: one("SELECT COUNT(*) c FROM point_purchases WHERE status='pending'").c,
             disputedOrders: one("SELECT COUNT(*) c FROM orders WHERE status='disputed'").c,
-            verificationChangesRequested: one("SELECT COUNT(*) c FROM users WHERE role='captain' AND verification_status='changes_requested'").c,
-            verificationRejected: one("SELECT COUNT(*) c FROM users WHERE role='captain' AND verification_status='rejected'").c,
+            verificationChangesRequested: one("SELECT COUNT(*) c FROM users WHERE verification_status='changes_requested' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))").c,
+            verificationRejected: one("SELECT COUNT(*) c FROM users WHERE verification_status='rejected' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))").c,
             openFraudFlags: one("SELECT COUNT(*) c FROM fraud_flags WHERE status='open'").c, openTrustIncidents: one("SELECT COUNT(*) c FROM trust_incidents WHERE status IN ('reported','under_review')").c, probationUsers: one("SELECT COUNT(*) c FROM users WHERE trust_probation_until>datetime('now')").c,
           },
           users: all('SELECT * FROM users ORDER BY created_at DESC LIMIT 200').map(publicUser),
@@ -1849,7 +1932,13 @@ function createApp(options = {}) {
           feeTiers: feeTiers(),
           audit: all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100'),
           ledger: all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 100'),
-        });
+        };
+        if (user.role === 'support') {
+          delete dashboardPayload.stats.platformFees;
+          delete dashboardPayload.stats.pendingPointPurchases;
+          for (const key of ['captainDocuments','pointPurchases','providers','providerEvents','phoneVerificationChallenges','notificationDeliveries','feeTiers','audit','ledger']) delete dashboardPayload[key];
+        }
+        return sendJson(res, 200, dashboardPayload);
       }
       const adminUser = pathname.match(/^\/api\/admin\/users\/([^/]+)\/(verify|reject-verification|request-verification-changes|suspend|activate|lift-order-suspension|lift-trust-probation)$/);
       if (method === 'POST' && adminUser) {
@@ -1857,7 +1946,7 @@ function createApp(options = {}) {
         const target = one('SELECT * FROM users WHERE id=?', userId);
         if (!target) throw httpError(404, 'المستخدم غير موجود');
         if (['verify','reject-verification','request-verification-changes'].includes(action)) {
-          if (target.role !== 'captain') throw httpError(422, 'التحقق للكباتن فقط');
+          if (!hasGrantedRole(target, 'captain')) throw httpError(422, 'التحقق للكباتن فقط');
           if (target.verification_status !== 'pending') throw httpError(409, 'لا يوجد طلب تحقق بانتظار المراجعة');
           const note = String(body.note || '').trim().slice(0, 500);
           if (action !== 'verify' && note.length < 3) throw httpError(422, 'اكتب سبب الرفض أو التعديل المطلوب');
@@ -1867,7 +1956,12 @@ function createApp(options = {}) {
           notify(userId, next === 'verified' ? 'تم اعتماد حسابك ككابتن' : next === 'rejected' ? 'لم يتم اعتماد التحقق' : 'مطلوب تعديل بيانات التحقق', note || 'يمكنك الآن استقبال الطلبات.');
           if (next === 'verified') maybeGrantReferral(userId);
         }
-        if (action === 'suspend') run("UPDATE users SET status='suspended' WHERE id=? AND role<>'admin'", userId);
+        if (action === 'suspend') {
+          if (PRIVILEGED_ROLES.includes(baseRole(target)) || grantedRoles(target).some((role) => PRIVILEGED_ROLES.includes(role))) {
+            throw httpError(422, 'لا يمكن إيقاف حساب له صلاحيات إدارية من هنا');
+          }
+          run("UPDATE users SET status='suspended' WHERE id=? AND role<>'admin'", userId);
+        }
         if (action === 'activate') run("UPDATE users SET status='active' WHERE id=?", userId);
         if (action === 'lift-order-suspension') run('UPDATE users SET order_suspended_until=NULL, suspension_reason=NULL WHERE id=?', userId);
         if (action === 'lift-trust-probation') {
@@ -1962,7 +2056,7 @@ function createApp(options = {}) {
       }
       if (method === 'POST' && pathname === '/api/admin/incidents') {
         const target = one('SELECT * FROM users WHERE id=?', body.userId);
-        if (!target || target.role === 'admin') throw httpError(422, 'اختر عميلًا أو كابتنًا صحيحًا');
+        if (!target || PRIVILEGED_ROLES.includes(baseRole(target)) || grantedRoles(target).some((role) => PRIVILEGED_ROLES.includes(role))) throw httpError(422, 'اختر عميلًا أو كابتنًا صحيحًا');
         const type = domain.TRUST_INCIDENT_TYPES.includes(body.type) ? body.type : null;
         const severity = domain.TRUST_SEVERITIES.includes(body.severity) ? body.severity : null;
         const details = String(body.details || '').trim();
@@ -2044,9 +2138,10 @@ function createApp(options = {}) {
     const token = bearerToken(req) || cookieValue(req, 'ingobia_session');
     if (!token) return null;
     const session = one('SELECT * FROM sessions WHERE token_hash=? AND expires_at>?', sha256(token), nowIso());
-    return session ? one('SELECT * FROM users WHERE id=?', session.user_id) : null;
+    return session ? withEffectiveRole(one('SELECT * FROM users WHERE id=?', session.user_id)) : null;
   }
-  function sendAuth(res, user, status) {
+  function sendAuth(res, rawUser, status) {
+    const user = withEffectiveRole(rawUser);
     const token = crypto.randomBytes(32).toString('base64url');
     const expires = new Date(Date.now() + 1000 * 60 * 60 * 24 * 30).toISOString();
     run('INSERT INTO sessions VALUES(?,?,?,?)', sha256(token), user.id, expires, nowIso());

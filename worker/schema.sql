@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS users (
   fee_exempt_orders INTEGER NOT NULL DEFAULT 0,
   phone_verified_at TEXT, phone_verification_status TEXT NOT NULL DEFAULT 'unverified', deleted_at TEXT,
   trust_probation_until TEXT, trust_restriction TEXT NOT NULL DEFAULT 'none', trust_restriction_reason TEXT,
+  multi_role_enabled INTEGER NOT NULL DEFAULT 0 CHECK(multi_role_enabled IN (0,1)),
+  granted_roles TEXT,
+  active_role TEXT CHECK(active_role IS NULL OR active_role IN ('customer','captain','admin','support','developer')),
   created_at TEXT NOT NULL
 );
 

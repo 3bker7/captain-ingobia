@@ -232,8 +232,11 @@ function netForFare(fare) {
 }
 
 
+const ROLE_LABELS = { customer: 'عميل', captain: 'كابتن', admin: 'مدير', support: 'خدمة عملاء', developer: 'مطور' };
+const PRIVILEGED_ROLES = ['admin', 'support', 'developer'];
+const isPrivilegedRole = (role = state.user?.role) => PRIVILEGED_ROLES.includes(role);
 const verificationLabel = (status) => ({ verified: 'موثّق', pending: 'قيد المراجعة', changes_requested: 'مطلوب تعديل', rejected: 'غير معتمد', not_required: 'غير مطلوب' }[status] || 'قيد المراجعة');
-const profileIncomplete = (user = state.user) => Boolean(user && user.role !== 'admin' && (user.needsPhone || user.needsGender || !String(user.name || '').trim()));
+const profileIncomplete = (user = state.user) => Boolean(user && !PRIVILEGED_ROLES.includes(user.role) && (user.needsPhone || user.needsGender || !String(user.name || '').trim()));
 const captainProfileIncomplete = (user = state.user) => Boolean(user?.role === 'captain' && (profileIncomplete(user) || !user.vehicleType || !String(user.vehiclePlate || '').trim()));
 function googleErrorMessage(error) {
   return friendlyErrorMessage(error, 'تعذر تسجيل الدخول باستخدام Google. جرّب تاني بعد لحظات.');
@@ -286,7 +289,7 @@ async function finishGoogleSignIn(idToken, options = {}) {
   } else if (state.pendingCreate && result.user.role === 'customer') {
     state.pendingCreate = false; state.createStep = 3; setView('create');
   } else if (result.user.role === 'captain' && captainProfileIncomplete(result.user)) setView('profile');
-  else setView(result.user.role === 'admin' ? 'admin' : 'home');
+  else setView(PRIVILEGED_ROLES.includes(result.user.role) ? 'admin' : 'home');
   toast(`أهلًا ${result.user.name}`);
 }
 function consumeGoogleRedirect() {
@@ -421,10 +424,10 @@ async function loadOrders() {
       api('/api/me/documents').catch(() => ({ documents: [], uploadsEnabled: false })),
     ])
     : Promise.resolve(null);
-  const complaintsPromise = state.user && state.user.role !== 'admin'
+  const complaintsPromise = state.user && ['customer','captain'].includes(state.user.role)
     ? api('/api/me/complaints').catch(() => ({ complaints: [] }))
     : Promise.resolve(null);
-  const adminPromise = state.user?.role === 'admin'
+  const adminPromise = PRIVILEGED_ROLES.includes(state.user?.role)
     ? api('/api/admin/dashboard')
     : Promise.resolve(null);
   const [mine, customer, captain, complaints, admin] = await Promise.all([
@@ -448,7 +451,7 @@ async function loadOrders() {
     state.recentPlaces = recent.places || [];
   } else { state.savedPassengers = []; state.savedAddresses = []; state.recentPlaces = []; }
   state.myComplaints = complaints?.complaints || [];
-  if (admin) state.admin = admin;
+  state.admin = admin || null;
 }
 async function loadRankings() {
   const data = await api('/api/rankings/captains').catch(() => ({ captains: [] }));
@@ -465,6 +468,10 @@ async function refresh(message) {
 }
 
 function navItems() {
+  if (PRIVILEGED_ROLES.includes(state.user?.role)) return [
+    ['home', 'الرئيسية', 'home'], ['orders', 'الطلبات', 'orders'],
+    ['admin', ROLE_LABELS[state.user.role], 'shield'], ['profile', 'حسابي', 'user'],
+  ];
   if (state.user?.role === 'captain') return [
     ['home', 'الرئيسية', 'home'], ['orders', 'الطلبات', 'orders'],
     ['points', 'أرباحي', 'wallet'], ['profile', 'حسابي', 'user'],
@@ -684,19 +691,20 @@ function openOrderPreview(order) {
 }
 function adminHome() {
   const d = state.admin;
-  return `<section class="page-title"><small>الإدارة</small><h1>أهلًا ${esc(state.user.name)}</h1></section>
+  const label = ROLE_LABELS[state.user.role] || 'الإدارة';
+  return `<section class="page-title"><small>${label}</small><h1>أهلًا ${esc(state.user.name)}</h1></section>
     ${d ? `<section class="stat-grid">
       <button class="stat-card" data-view="admin"><b>${d.stats.pendingCaptains}</b><small>تحقق مستني</small></button>
       <button class="stat-card" data-view="admin"><b>${d.stats.openComplaints}</b><small>شكاوى مفتوحة</small></button>
       <button class="stat-card" data-view="orders"><b>${d.stats.orders}</b><small>كل الطلبات</small></button>
     </section>` : ''}
-    <button class="btn wide" data-view="admin">افتح الإدارة</button>
+    <button class="btn wide" data-view="admin">افتح ${label}</button>
     <section class="trust-row"><button data-view="rankings">${icon('star')}<span><b>أفضل الكباتن</b><small>حسب الأداء</small></span></button>
     <button data-view="profile">${icon('user')}<span><b>حسابي</b><small>الإعدادات</small></span></button></section>`;
 }
 function homeView() {
   if (state.user?.role === 'captain') return captainHome();
-  if (state.user?.role === 'admin') return adminHome();
+  if (PRIVILEGED_ROLES.includes(state.user?.role)) return adminHome();
   return homeCustomer();
 }
 
@@ -770,7 +778,7 @@ function captainPreferenceChoice(d) {
 }
 function createOrderView() {
   if (state.user && state.user.role !== 'customer') {
-    return `<section class="empty-card large"><b>الطلبات للعملاء</b><p>حسابك الحالي ${state.user.role === 'captain' ? 'كابتن' : 'إدارة'}.</p><button class="btn" data-view="orders">شوف الطلبات</button></section>`;
+    return `<section class="empty-card large"><b>الطلبات للعملاء</b><p>وضعك الحالي ${ROLE_LABELS[state.user.role] || state.user.role}.</p><button class="btn" data-view="orders">شوف الطلبات</button></section>`;
   }
   const d = state.draft;
   const step = state.createStep;
@@ -1178,7 +1186,7 @@ function ordersView() {
   if (!state.user) return authView();
   const mine = state.ordersFilter === 'active' ? state.myOrders.filter(isActive)
     : state.ordersFilter === 'done' ? state.myOrders.filter((o) => !isActive(o)) : state.myOrders;
-  return `<section class="page-title"><h1>${state.user.role === 'captain' ? 'الطلبات' : state.user.role === 'admin' ? 'كل الطلبات' : 'طلباتي'}</h1></section>
+  return `<section class="page-title"><h1>${state.user.role === 'captain' ? 'الطلبات' : PRIVILEGED_ROLES.includes(state.user.role) ? 'كل الطلبات' : 'طلباتي'}</h1></section>
     ${state.user.role === 'captain' ? `
       ${state.user.verificationStatus !== 'verified' ? '<div class="notice-card"><b>قيد المراجعة</b><p>سنراجع بياناتك، ثم تظهر لك الطلبات المتاحة.</p><button class="btn wide" data-view="profile">بيانات التحقق</button></div>'
       : `<section>${sectionHead('متاحة دلوقتي')}${state.openOrders.length ? state.openOrders.map((o) => orderCard(o, 'open')).join('') : '<div class="empty-card"><b>مفيش طلبات دلوقتي</b><small>الجديد هيظهر هنا.</small></div>'}</section>`}` : ''}
@@ -1325,14 +1333,14 @@ function consentCard() {
     <div class="actions wrap-actions">${docs}<button type="button" class="btn" data-action="accept-consent">راجعت وموافق</button></div></section>`;
 }
 function myComplaintsCard() {
-  if (state.user?.role === 'admin') return '';
+  if (!['customer','captain'].includes(state.user?.role)) return '';
   return `<section class="form-card"><h2>شكاواي</h2>
     <p class="one-line">هدفنا نرد أو نحسم الشكوى خلال ${state.config?.complaintSlaHours || 72} ساعة من فتحها. الشكوى وحدها لا تخفض الثقة قبل مراجعة الإدارة وإثباتها.</p>
     ${state.myComplaints.length ? state.myComplaints.map((c) => `<div class="admin-line"><span><b>${esc(c.category || 'شكوى')} · ${esc(complaintStatusLabel(c.status))}</b><small>${esc(c.details || '')}</small><small>${esc(complaintSlaLabel(c))}${c.firstResponseAt ? ` · أول رد ${esc(new Date(c.firstResponseAt).toLocaleString('ar-EG'))}` : ''}</small>${c.resolution_note ? `<small>قرار الإدارة: ${esc(c.resolution_note)}</small>` : ''}</span></div>`).join('') : '<p class="one-line">مفيش شكاوى مفتوحة أو سابقة من حسابك.</p>'}
   </section>`;
 }
 function privacyControlsCard() {
-  if (state.user?.role === 'admin') return '';
+  if (!['customer','captain'].includes(state.user?.role)) return '';
   return `<section class="form-card"><h2>بياناتي والخصوصية</h2>
     <p class="one-line">نزّل نسخة JSON من بيانات حسابك وطلباتك وشكاواك وعناوينك المحفوظة. صور مستندات الكابتن نفسها لا تدخل في ملف التنزيل، وتظهر بياناتها الوصفية فقط.</p>
     <button type="button" class="btn light wide" data-action="export-my-data">تنزيل بياناتي</button>
@@ -1347,22 +1355,34 @@ function privacyControlsCard() {
   </section>`;
 }
 
+function roleSwitcherCard() {
+  const granted = state.user?.grantedRoles || [];
+  if (!state.user?.multiRoleEnabled || granted.length < 2) return '';
+  return `<section class="form-card role-switcher" aria-label="تبديل وضع الحساب">
+    <div class="completion-head"><div><h2>وضع الحساب</h2><p>أنت دلوقتي في وضع <b>${ROLE_LABELS[state.user.role] || state.user.role}</b>. بدّل من نفس حسابك من غير تسجيل خروج.</p></div>
+    <span class="badge">${ROLE_LABELS[state.user.role] || state.user.role}</span></div>
+    <div class="role-switch-grid" role="group" aria-label="اختر الوضع">
+      ${granted.map((role) => `<button type="button" class="role-switch-btn ${state.user.role === role ? 'active' : ''}" data-action="switch-role" data-role="${role}" aria-pressed="${state.user.role === role}" ${state.user.role === role ? 'disabled' : ''}><b>${ROLE_LABELS[role] || role}</b><small>${state.user.role === role ? 'الوضع الحالي' : 'بدّل لهذا الوضع'}</small></button>`).join('')}
+    </div>
+  </section>`;
+}
 function profileView() {
   if (!state.user) return authView();
-  const roleLabel = { customer: 'عميل', captain: 'كابتن', admin: 'إدارة' }[state.user.role];
+  const roleLabel = ROLE_LABELS[state.user.role] || state.user.role;
   return `<section class="profile-head"><span class="avatar large">${esc(state.user.name.trim().charAt(0))}</span>
       <div><h1>${esc(state.user.name)}</h1><p>${roleLabel}${state.user.phone ? ` · ${esc(state.user.phone)}` : state.user.email ? ` · ${esc(state.user.email)}` : ''}</p>
       <small>${state.user.stats?.ratingsCount ? `${state.user.stats.averageRating} ★ · ${state.user.stats.ratingsCount} تقييم` : 'لسه مفيش تقييمات'}</small></div></section>
+    ${roleSwitcherCard()}
     ${state.user.role === 'customer' ? customerProfileCard() : state.user.role === 'captain' ? captainProfileCard() : ''}
     ${consentCard()}
     ${state.user.orderSuspension ? `<section class="notice-card"><b>موقوف عن استقبال الطلبات</b><p>${esc(state.user.orderSuspension.reason || '')} حتى ${esc(new Date(state.user.orderSuspension.until).toLocaleString('ar-EG'))}.</p></section>` : ''}
-    ${state.user.role !== 'admin' ? `<section class="form-card"><h2>ثقتي</h2>${trustSummary(state.user, 'نقاط الثقة')}<p class="one-line">بتزيد بطلبات حقيقية مكتملة وتقييم كويس والتزام بالوقت وقلة الإلغاء. شراء نقاط التفاوض لا يرفعها.</p></section>` : ''}
+    ${['customer','captain'].includes(state.user.role) ? `<section class="form-card"><h2>ثقتي</h2>${trustSummary(state.user, 'نقاط الثقة')}<p class="one-line">بتزيد بطلبات حقيقية مكتملة وتقييم كويس والتزام بالوقت وقلة الإلغاء. شراء نقاط التفاوض لا يرفعها.</p></section>` : ''}
     ${state.user.authProvider !== 'google' ? `<section class="form-card"><h2>تسجيل أسرع</h2>${googleButton('ربط حساب Google')}</section>` : ''}
     <section class="menu-card">
       ${menuRow('orders', 'orders', state.user.role === 'captain' ? 'طلباتي' : 'طلباتي', 'الشغالة واللي خلصت')}
       ${state.user.role === 'captain' ? menuRow('points', 'wallet', 'أرباحي ونقاطي', `${state.points?.freeRemaining ?? 0} تفاوض مجاني اليوم`) : ''}
       ${menuRow('rankings', 'star', 'أفضل الكباتن', 'حسب الأداء')}
-      ${state.user.role === 'admin' ? menuRow('admin', 'shield', 'الإدارة', 'تحقق وشكاوى ورسوم') : ''}
+      ${PRIVILEGED_ROLES.includes(state.user.role) ? menuRow('admin', 'shield', ROLE_LABELS[state.user.role], state.user.role === 'support' ? 'شكاوى ونزاعات' : state.user.role === 'developer' ? 'تقارير وتدقيق وحالة الخدمات' : 'تحقق وشكاوى ورسوم') : ''}
       ${menuRow('privacy', 'shield', 'سياسة الخصوصية')}
       ${menuRow('customerTerms', 'orders', 'بنود العملاء')}
       ${menuRow('captainGuide', 'box', 'دليل الكباتن')}
@@ -1398,70 +1418,77 @@ function profileView() {
     <button class="btn danger wide" data-action="logout">تسجيل الخروج</button>`;
 }
 function adminView() {
-  if (state.user?.role !== 'admin' || !state.admin) return '<div class="empty-card"><b>الإدارة مش متاحة للحساب ده</b></div>';
+  if (!PRIVILEGED_ROLES.includes(state.user?.role) || !state.admin) return '<div class="empty-card"><b>الإدارة مش متاحة للحساب ده</b></div>';
   const d = state.admin;
-  return `<section class="page-title"><h1>الإدارة</h1></section>
+  const isAdmin = state.user.role === 'admin';
+  const isSupport = state.user.role === 'support';
+  const isDeveloper = state.user.role === 'developer';
+  return `<section class="page-title"><h1>${ROLE_LABELS[state.user.role]}</h1></section>
     <section class="stat-grid admin-stats">
       ${[['عملاء', d.stats.customers], ['كباتن', d.stats.captains], ['تحقق مستني', d.stats.pendingCaptains], ['طلبات', d.stats.orders], ['خلصت', d.stats.completedOrders], ['شكاوى مفتوحة', d.stats.openComplaints], ['شكاوى عدّت المهلة', d.stats.overdueComplaints ?? 0], ['رسوم محصلة', egp(d.stats.platformFees)], ['شراء نقاط مستني', d.stats.pendingPointPurchases], ['نزاعات مفتوحة', d.stats.disputedOrders ?? 0], ['تعديل تحقق مطلوب', d.stats.verificationChangesRequested ?? 0], ['تحقق مرفوض', d.stats.verificationRejected ?? 0], ['تنبيهات احتيال', d.stats.openFraudFlags ?? 0], ['وقائع ثقة مفتوحة', d.stats.openTrustIncidents ?? 0], ['تحت المتابعة', d.stats.probationUsers ?? 0]]
-        .map(([label, value]) => `<div class="stat-card"><b>${value}</b><small>${label}</small></div>`).join('')}
+        .filter(([, value]) => value !== undefined).map(([label, value]) => `<div class="stat-card"><b>${value}</b><small>${label}</small></div>`).join('')}
     </section>
-    <section class="form-card"><h2>تقارير وتصدير</h2><div class="actions wrap-actions">
+    ${isSupport ? '' : `<section class="form-card"><h2>تقارير وتصدير</h2><div class="actions wrap-actions">
       ${[['orders','الطلبات'],['users','المستخدمين'],['ledger','سجل المال'],['complaints','الشكاوى']].map(([dataset,label]) => `<button class="btn light small-btn" data-action="admin-export" data-dataset="${dataset}">تنزيل ${label} CSV</button>`).join('')}
-    </div></section>
+    </div></section>`}
     <section class="form-card"><h2>المستخدمين</h2><div class="table-scroll"><table>
       <thead><tr><th>الاسم</th><th>الدور</th><th>النوع</th><th>الهاتف</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>
-      ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.role)}</td><td>${u.gender === 'female' ? 'أنثى' : u.gender === 'male' ? 'ذكر' : 'غير مسجل'}</td><td>${esc(u.phone)}</td><td>${esc(u.status)} / ${esc(verificationLabel(u.verificationStatus))}${u.verificationDocumentReference ? `<small>مستند: ${esc(u.verificationDocumentReference)}</small>` : ''}${u.verificationNote ? `<small>${esc(u.verificationNote)}</small>` : ''}${u.orderSuspension ? `<small>إيقاف طلبات حتى ${esc(u.orderSuspension.until)} — ${esc(u.orderSuspension.reason || '')}</small>` : ''}${u.trust ? `<small>الثقة: ${u.trust.score === null ? 'جديد' : `${u.trust.score}/100`} · ${esc(u.trust.label)}${u.trust.probation?.active ? ` · متابعة حتى ${esc(u.trust.probation.until)} (${esc(u.trust.probation.restriction)})` : ''}</small>` : ''}</td><td>
-        ${u.role === 'captain' && u.verificationStatus === 'pending' ? `<span class="actions"><button class="btn light small-btn" data-action="admin-verify" data-user="${u.id}">اعتمد</button><button class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${u.id}">اطلب تعديل</button><button class="btn danger small-btn" data-action="admin-reject-verification" data-user="${u.id}">ارفض التحقق</button></span>` : ''}
-        ${u.orderSuspension ? `<button class="btn light small-btn" data-action="admin-lift-order-suspension" data-user="${u.id}">رفع إيقاف الطلبات</button>` : ''}
-        ${u.trust?.probation?.active ? `<button class="btn light small-btn" data-action="admin-lift-trust-probation" data-user="${u.id}">رفع متابعة الثقة</button>` : ''}
-        ${u.role !== 'admin' ? `<button class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${u.id}">${u.status === 'active' ? 'إيقاف' : 'تفعيل'}</button>` : ''}
+      ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(ROLE_LABELS[u.role] || u.role)}${u.multiRoleEnabled ? `<small>أساسي: ${esc(ROLE_LABELS[u.baseRole] || u.baseRole)}</small>` : ''}</td><td>${u.gender === 'female' ? 'أنثى' : u.gender === 'male' ? 'ذكر' : 'غير مسجل'}</td><td>${esc(u.phone)}</td><td>${esc(u.status)} / ${esc(verificationLabel(u.verificationStatus))}${u.verificationDocumentReference ? `<small>مستند: ${esc(u.verificationDocumentReference)}</small>` : ''}${u.verificationNote ? `<small>${esc(u.verificationNote)}</small>` : ''}${u.orderSuspension ? `<small>إيقاف طلبات حتى ${esc(u.orderSuspension.until)} — ${esc(u.orderSuspension.reason || '')}</small>` : ''}${u.trust ? `<small>الثقة: ${u.trust.score === null ? 'جديد' : `${u.trust.score}/100`} · ${esc(u.trust.label)}${u.trust.probation?.active ? ` · متابعة حتى ${esc(u.trust.probation.until)} (${esc(u.trust.probation.restriction)})` : ''}</small>` : ''}</td><td>
+        ${isAdmin && (u.role === 'captain' || u.grantedRoles?.includes('captain')) && u.verificationStatus === 'pending' ? `<span class="actions"><button class="btn light small-btn" data-action="admin-verify" data-user="${u.id}">اعتمد</button><button class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${u.id}">اطلب تعديل</button><button class="btn danger small-btn" data-action="admin-reject-verification" data-user="${u.id}">ارفض التحقق</button></span>` : ''}
+        ${isAdmin && u.orderSuspension ? `<button class="btn light small-btn" data-action="admin-lift-order-suspension" data-user="${u.id}">رفع إيقاف الطلبات</button>` : ''}
+        ${isAdmin && u.trust?.probation?.active ? `<button class="btn light small-btn" data-action="admin-lift-trust-probation" data-user="${u.id}">رفع متابعة الثقة</button>` : ''}
+        ${isAdmin && !PRIVILEGED_ROLES.includes(u.baseRole) && !u.grantedRoles?.some((role) => PRIVILEGED_ROLES.includes(role)) ? `<button class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${u.id}">${u.status === 'active' ? 'إيقاف' : 'تفعيل'}</button>` : ''}
       </td></tr>`).join('')}</tbody></table></div></section>
-    <section class="form-card"><h2>رسوم المنصة</h2>
-      ${(d.feeTiers || []).map((t) => `<div class="fee-line"><span>${t.minFare}–${t.maxFare ?? 'أكتر'} ج</span><span class="actions"><b>${egp(t.fee)}</b><button class="btn danger small-btn" data-action="admin-deactivate-fee-tier" data-id="${esc(t.id)}">تعطيل</button></span></div>`).join('')}
-      <form id="fee-tier-form" class="admin-form">
+    ${isSupport ? '' : `<section class="form-card"><h2>رسوم المنصة</h2>
+      ${(d.feeTiers || []).map((t) => `<div class="fee-line"><span>${t.minFare}–${t.maxFare ?? 'أكتر'} ج</span><span class="actions"><b>${egp(t.fee)}</b>${isAdmin ? `<button class="btn danger small-btn" data-action="admin-deactivate-fee-tier" data-id="${esc(t.id)}">تعطيل</button>` : ''}</span></div>`).join('')}
+      ${isAdmin ? `<form id="fee-tier-form" class="admin-form">
         <div><label>من أجرة</label><input name="minFare" type="number" min="30" required placeholder="201"></div>
         <div><label>لأجرة</label><input name="maxFare" type="number" placeholder="فاضي = أكتر"></div>
         <div><label>الرسوم</label><input name="fee" type="number" min="0" required></div>
-        <button class="btn">زوّد شريحة</button></form></section>
-    <section class="form-card"><h2>شراء النقاط</h2>
+        <button class="btn">زوّد شريحة</button></form>` : ''}</section>`}
+    ${isSupport ? '' : `<section class="form-card"><h2>شراء النقاط</h2>
       ${d.pointPurchases.length ? d.pointPurchases.map((p) => `<div class="admin-line"><span>${p.points} نقطة · ${egp(p.amount)} · ${esc(p.status)}</span>
-        ${p.status === 'pending' ? `<span class="actions"><button class="btn small-btn" data-action="admin-confirm-purchase" data-id="${p.id}">أكّد</button>
-        <button class="btn danger small-btn" data-action="admin-reject-purchase" data-id="${p.id}">ارفض</button></span>` : ''}</div>`).join('') : '<p class="one-line">مفيش طلبات شراء.</p>'}</section>
+        ${isAdmin && p.status === 'pending' ? `<span class="actions"><button class="btn small-btn" data-action="admin-confirm-purchase" data-id="${p.id}">أكّد</button>
+        <button class="btn danger small-btn" data-action="admin-reject-purchase" data-id="${p.id}">ارفض</button></span>` : ''}</div>`).join('') : '<p class="one-line">مفيش طلبات شراء.</p>'}</section>`}
     <section class="form-card"><h2>الشكاوى والاحتيال</h2>
       ${d.complaints.map((c) => `<div class="admin-line"><span><b>${esc(c.category)}</b> — ${esc(c.details)}<small>${esc(complaintStatusLabel(c.status))} · ${esc(complaintSlaLabel(c))}${c.firstResponseAt ? ` · أول رد ${esc(new Date(c.firstResponseAt).toLocaleString('ar-EG'))}` : ''}</small></span>
         ${c.resolution_note ? `<small>قرار الإدارة: ${esc(c.resolution_note)}${c.resolution_outcome ? ` · ${c.resolution_outcome === 'cancel' ? 'إلغاء الطلب' : 'استكمال الطلب'}` : ''}</small>` : ''}
-        <form class="complaint-status-form inline-form" data-id="${c.id}"><select name="status" aria-label="حالة الشكوى">
+        ${isDeveloper ? '' : `<form class="complaint-status-form inline-form" data-id="${c.id}"><select name="status" aria-label="حالة الشكوى">
         <option value="reviewing">مراجعة</option><option value="proven">مثبتة</option><option value="rejected">مرفوضة</option><option value="resolved">اتحلت</option></select>
         ${c.category === 'dispute' ? '<select name="outcome" aria-label="نتيجة النزاع"><option value="resume">استكمال الطلب</option><option value="cancel">إلغاء الطلب</option></select>' : ''}
         <input name="note" placeholder="ملخص القرار" aria-label="ملخص القرار">
-        <button class="btn light small-btn">حفظ</button></form></div>`).join('') || '<p class="one-line">مفيش شكاوى.</p>'}
+        <button class="btn light small-btn">حفظ</button></form>`}</div>`).join('') || '<p class="one-line">مفيش شكاوى.</p>'}
       ${d.fraudFlags.map((f) => `<div class="notice-card compact"><b>تنبيه احتيال</b><p>${esc(f.reason)} · ${esc(f.severity)}</p></div>`).join('')}
     </section>
 
-    <section class="form-card"><h2>مستندات تحقق الكباتن</h2>
+    ${isSupport ? '' : `<section class="form-card"><h2>مستندات تحقق الكباتن</h2>
       <p class="one-line">الصورة لا تظهر إلا عند طلب عرضها، وكل عرض أو قرار بيتسجل في التدقيق. الرفض لازم له سبب يصل للكابتن.</p>
       ${(d.captainDocuments || []).map((doc) => `<div class="admin-line"><span><b>${esc(captainDocumentTypeLabel(doc.documentType))} · ${esc(documentStatusLabel(doc.status))}</b><small>الكابتن ${esc(doc.captainId)} · ${esc(doc.fileName || 'صورة')} · ${Math.ceil((doc.sizeBytes || 0) / 1024)} كيلوبايت</small>${doc.reviewNote ? `<small>ملاحظة المراجعة: ${esc(doc.reviewNote)}</small>` : ''}</span>
-        <span class="actions"><button type="button" class="btn light small-btn" data-action="admin-view-document" data-id="${esc(doc.id)}">عرض الصورة</button></span>
+        ${isAdmin ? `<span class="actions"><button type="button" class="btn light small-btn" data-action="admin-view-document" data-id="${esc(doc.id)}">عرض الصورة</button></span>
         <form class="admin-document-review-form inline-form" data-id="${esc(doc.id)}">
           <select name="status" aria-label="قرار مراجعة المستند"><option value="approved">قبول</option><option value="rejected">رفض</option></select>
           <input name="note" placeholder="ملاحظة، وإلزامية عند الرفض" aria-label="ملاحظة مراجعة المستند">
           <button class="btn light small-btn">حفظ القرار</button>
-        </form></div>`).join('') || '<p class="one-line">مفيش صور مستندات مرفوعة.</p>'}
-      ${state.adminDocumentPreview ? `<figure class="admin-document-preview"><img src="${esc(state.adminDocumentPreview.dataUrl)}" alt="صورة ${esc(captainDocumentTypeLabel(state.adminDocumentPreview.documentType))}"><figcaption>${esc(captainDocumentTypeLabel(state.adminDocumentPreview.documentType))} · ${esc(documentStatusLabel(state.adminDocumentPreview.status))}</figcaption></figure>` : ''}
-    </section>
-    <section class="form-card"><h2>وقائع الثقة</h2>
+        </form>` : ''}</div>`).join('') || '<p class="one-line">مفيش صور مستندات مرفوعة.</p>'}
+      ${isAdmin && state.adminDocumentPreview ? `<figure class="admin-document-preview"><img src="${esc(state.adminDocumentPreview.dataUrl)}" alt="صورة ${esc(captainDocumentTypeLabel(state.adminDocumentPreview.documentType))}"><figcaption>${esc(captainDocumentTypeLabel(state.adminDocumentPreview.documentType))} · ${esc(documentStatusLabel(state.adminDocumentPreview.status))}</figcaption></figure>` : ''}
+    </section>`}
+    ${isSupport ? '' : `<section class="form-card"><h2>وقائع الثقة</h2>
       <p class="one-line">الشكوى وحدها لا تخفض الثقة. الإثبات بعد مراجعة الإدارة فقط، والخطير يوقف الطلبات مؤقتًا ويضع الحساب تحت المتابعة.</p>
       ${(d.trustIncidents || []).map((i) => `<div class="admin-line trust-incident"><span><b>${esc(trustIncidentTypeLabel(i.type))} · ${esc(trustSeverityLabel(i.severity))} · ${esc(trustStatusLabel(i.status))}</b> — ${esc(i.details)}<small>ضد ${esc(i.userId)}${i.reporterId ? ` · بلاغ ${esc(i.reporterId)}` : ''}${i.orderId ? ` · طلب ${esc(i.orderId)}` : ''}${i.probationUntil ? ` · متابعة حتى ${esc(i.probationUntil)} (${esc(i.restriction)})` : ''}${i.reviewNote ? ` · قرار: ${esc(i.reviewNote)}` : ''}</small></span>
-        <form class="trust-incident-form inline-form" data-id="${esc(i.id)}">
+        ${isAdmin ? `<form class="trust-incident-form inline-form" data-id="${esc(i.id)}">
           <select name="decision" aria-label="قرار الواقعة"><option value="under_review">قيد المراجعة</option><option value="proven">مثبتة</option><option value="rejected">مرفوضة</option><option value="resolved">اتحلت</option></select>
           <select name="type" aria-label="نوع الواقعة">${['theft','fraud','safety','damage','delay','no_show','abuse','payment','quality','other'].map((t) => `<option value="${t}" ${i.type === t ? 'selected' : ''}>${trustIncidentTypeLabel(t)}</option>`).join('')}</select>
           <select name="severity" aria-label="خطورة الواقعة">${['minor','medium','serious'].map((sev) => `<option value="${sev}" ${i.severity === sev ? 'selected' : ''}>${trustSeverityLabel(sev)}</option>`).join('')}</select>
           <select name="restriction" aria-label="قيد المتابعة"><option value="">القيد الافتراضي</option><option value="monitoring">متابعة فقط</option><option value="limited_value">حد مشتريات 500 ج</option><option value="orders_paused">إيقاف طلبات مؤقت</option></select>
           <input name="note" placeholder="ملخص المراجعة" aria-label="ملخص المراجعة" required>
-          <button class="btn light small-btn">حفظ القرار</button></form></div>`).join('') || '<p class="one-line">مفيش وقائع ثقة.</p>'}
+          <button class="btn light small-btn">حفظ القرار</button></form>` : ''}</div>`).join('') || '<p class="one-line">مفيش وقائع ثقة.</p>'}
     </section>
     <section class="form-card"><h2>مخالفات سلامة وصلني</h2>
       ${(d.safetyViolations || []).map((v) => `<div class="notice-card compact"><b>${esc(v.reason)}</b><p>الكابتن ${esc(v.captain_id)} · إيقاف حتى ${esc(v.suspended_until)}</p></div>`).join('') || '<p class="one-line">مفيش مخالفات سلامة.</p>'}
+    </section>
+    <section class="form-card"><h2>حالة الخدمات</h2>
+      <pre class="tech-status">${esc(JSON.stringify(d.providers || {}, null, 2))}</pre>
+      <p class="one-line">أحداث مزودين: ${(d.providerEvents || []).length} · تحديات هاتف: ${(d.phoneVerificationChallenges || []).length} · تسليم إشعارات: ${(d.notificationDeliveries || []).length}. لا تظهر قيم الأسرار هنا.</p>
     </section>
     <section class="form-card"><h2>سجل المال</h2><div class="table-scroll"><table>
       <thead><tr><th>النوع</th><th>المبلغ</th><th>المرجع</th></tr></thead><tbody>
@@ -1469,8 +1496,8 @@ function adminView() {
       </tbody></table></div></section>
     <section class="form-card"><h2>سجل التدقيق</h2><div class="table-scroll"><table>
       <thead><tr><th>الوقت</th><th>الكيان</th><th>الإجراء</th></tr></thead><tbody>
-      ${d.audit.slice(0, 30).map((a) => `<tr><td>${esc(a.created_at)}</td><td>${esc(a.entity)}</td><td>${esc(a.action)}</td></tr>`).join('')}
-      </tbody></table></div></section>`;
+      ${(d.audit || []).slice(0, 30).map((a) => `<tr><td>${esc(a.created_at)}</td><td>${esc(a.entity)}</td><td>${esc(a.action)}</td></tr>`).join('')}
+      </tbody></table></div></section>`}`;
 }
 function legalShell(title, body) {
   const current = (view) => state.view === view ? ' aria-current="page"' : '';
@@ -1966,6 +1993,16 @@ document.addEventListener('click', async (event) => {
       return;
     }
     button.disabled = true;
+    if (action === 'switch-role') {
+      const result = await api('/api/me/active-role', { method: 'POST', body: { role: button.dataset.role } });
+      state.user = result.user; state.points = result.points; state.admin = null; state.adminDocumentPreview = null;
+      await loadOrders();
+      if (state.user.role === 'captain' && captainProfileIncomplete()) setView('profile');
+      else if (PRIVILEGED_ROLES.includes(state.user.role)) setView('admin');
+      else setView('home');
+      toast(`بقيت في وضع ${ROLE_LABELS[state.user.role] || state.user.role}`);
+      return;
+    }
     if (action === 'logout') {
       await api('/api/auth/logout', { method: 'POST', body: {} }).catch(() => {});
       await window.ingobiaGoogleSignOut?.().catch(() => {});
