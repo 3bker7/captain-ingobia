@@ -22,10 +22,50 @@ function routeViewFromPath(pathname = location.pathname) {
   const normalized = String(pathname || '/').replace(/\/index\.html$/i, '').replace(/\.html$/i, '').replace(/\/+$/, '') || '/';
   return PUBLIC_ROUTE_VIEWS[normalized] || null;
 }
+const REFRESH_TOKEN_KEY = 'ingobia_refresh_token';
+const PROFILE_CACHE_KEY = 'ingobia_profile_cache';
+// Only a non-sensitive subset is cached for instant restore: no phone,
+// email, documents, addresses or payment data ever lands in localStorage.
+function profileCacheSubset(user) {
+  if (!user?.id || !user?.role) return null;
+  const subset = {};
+  for (const key of ['id','name','role','baseRole','grantedRoles','multiRoleEnabled','capabilities','verificationStatus','needsPhone','needsGender','gender','vehicleType','fareCreditBalance','feeExemptOrders','activityRank']) {
+    if (user[key] !== undefined) subset[key] = user[key];
+  }
+  subset.name = String(subset.name || 'حسابي');
+  subset.grantedRoles = Array.isArray(subset.grantedRoles) ? subset.grantedRoles.filter((r) => typeof r === 'string') : [subset.role];
+  subset.capabilities = Array.isArray(subset.capabilities) ? subset.capabilities.filter((c) => typeof c === 'string') : [];
+  return subset;
+}
+function cacheProfile(user) {
+  const subset = profileCacheSubset(user);
+  if (!subset) return false;
+  return safeStorageSet(PROFILE_CACHE_KEY, JSON.stringify(subset));
+}
+function readCachedProfile() {
+  try {
+    const cached = JSON.parse(safeStorageGet(PROFILE_CACHE_KEY) || 'null');
+    return profileCacheSubset(cached);
+  } catch { return null; }
+}
+const cachedProfile = readCachedProfile();
 const state = {
   token: safeStorageGet('ingobia_token') || '',
+  refreshToken: safeStorageGet(REFRESH_TOKEN_KEY) || '',
   apiBase: window.CAPTAIN_INGOBIA_API_BASE || '', // api-config.js is authoritative; stale overrides are cleared there
-  user: null, points: null, notifications: [], unreadNotifications: 0, config: null,
+  // Instant restore: the cached profile paints immediately on boot, then
+  // /api/me validates in the background. A network/5xx failure never
+  // signs the user out (see loadMe/refreshSession).
+  user: cachedProfile, points: null, notifications: [], unreadNotifications: 0, config: null,
+  sessions: null, sessionsLoading: false, sessionsError: '',
+  supportThreads: null, supportThread: null, supportMessages: [], supportCannedReplies: [],
+  supportLoading: false, supportError: '', supportQuery: '', supportStatusFilter: 'all',
+  supportDraft: '', supportInternal: false, supportNewDraft: { subject: '', body: '', category: 'general', orderId: '' },
+  powerOverview: null, powerAccounting: null, powerLoading: false, powerError: '',
+  powerSection: '', powerUserQuery: '', powerSelectedUserId: '',
+  powerCapabilityQuery: '', powerSubjectType: 'role', powerSubjectId: 'support',
+  powerCapabilityReason: 'تحديث صلاحيات الفريق', powerCapabilityExpiresAt: '',
+  feeExemptionAttempt: null, feeAdjustmentAttempt: null, accountingAttempt: null, orderActionAttempt: null,
   view: routeViewFromPath() || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
   registerRole: 'customer', captainDocuments: [], captainDocumentUploadsEnabled: false, myComplaints: [], adminDocumentPreview: null,
   myOrders: [], openOrders: [], deliveryCodes: {}, myCoupons: null, couponRedeemAttempt: null, pointPurchaseAttempt: null, savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: [], admin: null, places: [], placesAttribution: '', geoStatus: {}, addressPin: null,
@@ -158,7 +198,44 @@ function toast(message) {
   el.textContent = safeUserMessage(message, 'حصلت مشكلة. جرّب تاني.'); el.classList.add('show');
   clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('show'), 4200);
 }
-async function api(path, options = {}) {
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function isTransientError(error) {
+  return Boolean(error) && (Number(error.status) >= 500
+    || ['service_unavailable','google_backend_unavailable','offline'].includes(error.code)
+    || error.name === 'TypeError' || error.name === 'AbortError'
+    || /failed to fetch|networkerror|load failed/i.test(String(error.message || '')));
+}
+function persistAuthTokens(data) {
+  let persisted = true;
+  if (data?.token) { state.token = data.token; persisted = safeStorageSet('ingobia_token', state.token) && persisted; }
+  if (data?.refreshToken) { state.refreshToken = data.refreshToken; persisted = safeStorageSet(REFRESH_TOKEN_KEY, state.refreshToken) && persisted; }
+  if (data?.user) persisted = cacheProfile(data.user) && persisted;
+  return persisted;
+}
+function adoptAuthResult(result) {
+  const persisted = persistAuthTokens(result);
+  if (result?.user) state.user = result.user;
+  if (result?.points !== undefined) state.points = result.points;
+  notifyAuthChanged();
+  return persisted;
+}
+// The ONLY paths that end a session locally: explicit logout / account
+// deletion (callers) and a refresh the server rejects as revoked, banned
+// or expired (401/403 from /api/auth/refresh). Network, timeout and 5xx
+// failures must never reach this function.
+function clearSessionLocal() {
+  state.token = ''; state.refreshToken = ''; state.user = null; state.points = null;
+  state.myOrders = []; state.openOrders = []; state.admin = null; state.adminDocumentPreview = null;
+  state.notifications = []; state.unreadNotifications = 0;
+  state.sessions = null; state.sessionsError = '';
+  state.supportThreads = null; state.supportThread = null; state.supportMessages = []; state.supportCannedReplies = [];
+  state.powerOverview = null; state.powerAccounting = null; state.powerSelectedUserId = '';
+  safeStorageRemove('ingobia_token'); safeStorageRemove(REFRESH_TOKEN_KEY); safeStorageRemove(PROFILE_CACHE_KEY);
+  window.ingobiaNativeNotifications?.forgetLocal?.();
+  notifyAuthChanged();
+}
+const AUTH_RESPONSE_PATH = /^\/api\/(auth\/|me$|me\/active-role$|me\/profile$)/;
+async function apiOnce(path, options = {}) {
   if (!navigator.onLine) {
     const error = new Error('مفيش إنترنت دلوقتي. طلبك محفوظ، جرّب لما النت يرجع.');
     error.code = 'offline';
@@ -171,6 +248,7 @@ async function api(path, options = {}) {
   try {
     response = await fetch(`${state.apiBase}${path}`, {
       method: options.method || 'GET',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) },
       body: options.body ? JSON.stringify(options.body) : undefined,
       signal: controller?.signal,
@@ -200,7 +278,67 @@ async function api(path, options = {}) {
     error.code = data.code; error.status = response.status; error.requestId = data.requestId; error.retryAfter = response.headers.get('Retry-After');
     throw error;
   }
+  // Login / Google / active-role / refresh may rotate token+refreshToken;
+  // store whatever the server issued so the session survives restarts.
+  if (AUTH_RESPONSE_PATH.test(path)) persistAuthTokens(data);
   return data;
+}
+let refreshSessionPromise = null;
+function refreshSession() {
+  if (refreshSessionPromise) return refreshSessionPromise;
+  refreshSessionPromise = (async () => {
+    try {
+      const data = await apiOnce('/api/auth/refresh', {
+        method: 'POST',
+        body: { refreshToken: state.refreshToken || safeStorageGet(REFRESH_TOKEN_KEY) || '' },
+      });
+      adoptAuthResult(data);
+      return data;
+    } catch (error) {
+      // Revoked / banned / expired refresh is the one server answer that
+      // ends the local session. Anything else keeps the user signed in.
+      if (error?.status === 401 || error?.status === 403) clearSessionLocal();
+      throw error;
+    } finally { refreshSessionPromise = null; }
+  })();
+  return refreshSessionPromise;
+}
+async function api(path, options = {}) {
+  try {
+    return await apiOnce(path, options);
+  } catch (error) {
+    const hasSession = Boolean(state.token || state.refreshToken || state.user);
+    const shouldRefresh = !options.skipAuthRefresh && hasSession
+      && !/^\/api\/auth\/(login|google|refresh|logout)/.test(path)
+      && (error?.status === 401 || (path === '/api/me' && error?.status === 403));
+    if (!shouldRefresh) throw error;
+    // One refresh + one retry. If the refresh itself fails transiently the
+    // session stays exactly as it was; only its 401/403 clears it (above).
+    await refreshSession();
+    return apiOnce(path, options);
+  }
+}
+// Authenticated file download (CSV/JSON) through fetch so credentials and
+// the refresh-retry above apply, instead of a bare browser navigation.
+async function downloadApiFile(path, filename, options = {}) {
+  const attempt = () => fetch(`${state.apiBase}${path}`, {
+    credentials: 'include',
+    headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+  });
+  let response = await attempt();
+  if (response.status === 401 && (state.token || state.refreshToken || state.user)) {
+    await refreshSession();
+    response = await attempt();
+  }
+  const contentType = response.headers.get('content-type') || '';
+  if (!response.ok || (options.expect && !contentType.includes(options.expect))) {
+    const error = new Error(options.errorMessage || 'تعذر التنزيل دلوقتي. جرّب تاني.');
+    error.status = response.status;
+    throw error;
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a'); link.href = url; link.download = filename; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 const formData = (form) => Object.fromEntries(new FormData(form).entries());
 const viewRoutes = { privacy: '/privacy', customerTerms: '/customer-terms', captainGuide: '/captain-guide', trust: '/trust', accountDeletion: '/account-deletion' };
@@ -209,6 +347,7 @@ function setView(view) {
   const route = viewRoutes[view] || '/';
   if (location.pathname !== route) history.pushState({ view }, '', route);
   render(false);
+  ensureViewData(view);
   window.scrollTo({ top: 0 });
   const heading = document.querySelector('#main-content h1');
   if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
@@ -336,17 +475,28 @@ async function finishGoogleSignIn(idToken, options = {}) {
   let result;
   try {
     perfMark('google-exchange-start');
-    result = await api('/api/auth/google', {
-      method: 'POST',
-      body: { idToken, role },
-      timeoutMs: 15000,
-    });
-    perfMark('google-exchange-end');
-    if (!result?.token || !result?.user?.id || !result?.user?.role) {
-      const error = new Error('تعذر إكمال الدخول دلوقتي. جرّب تاني بعد لحظات.');
-      error.code = 'google_backend_unavailable';
-      throw error;
+    // Transient backend failure (5xx / timeout / network) retries twice
+    // with backoff before the user ever sees an error.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        result = await api('/api/auth/google', {
+          method: 'POST',
+          body: { idToken, role },
+          timeoutMs: 15000,
+          skipAuthRefresh: true,
+        });
+        if (!result?.user?.id || !result?.user?.role) {
+          const error = new Error('تعذر إكمال الدخول دلوقتي. جرّب تاني بعد لحظات.');
+          error.code = 'google_malformed_success';
+          throw error;
+        }
+        break;
+      } catch (error) {
+        if (attempt >= 2 || !isTransientError(error)) throw error;
+        await delay(600 * (attempt + 1) ** 2);
+      }
     }
+    perfMark('google-exchange-end');
   } catch (error) {
     state.googleAuthState = 'failed';
     state.googleAuthError = googleErrorMessage(error);
@@ -355,9 +505,7 @@ async function finishGoogleSignIn(idToken, options = {}) {
   // Backend success is the commit point. A later orders/profile refresh
   // failure must never turn a completed sign-in into another Google loop.
   state.googleAuthState = 'done';
-  state.token = result.token; state.user = result.user; state.points = result.points;
-  const sessionPersisted = safeStorageSet('ingobia_token', state.token);
-  notifyAuthChanged();
+  const sessionPersisted = adoptAuthResult(result);
   if (!sessionPersisted) {
     // Keep the in-memory session for this page, but never pretend a reload
     // will stay signed in when the browser blocks storage.
@@ -468,15 +616,23 @@ async function boot() {
     const googleReturn = readGooglePending() ? consumeGoogleRedirect() : Promise.resolve();
     const configPromise = api('/api/config');
     await googleReturn;
+    const hasStoredSession = Boolean(state.token || state.refreshToken || state.user);
     const [configResult, meResult] = await Promise.allSettled([
       configPromise,
-      state.token && state.googleAuthState !== 'done' ? loadMe() : Promise.resolve(),
+      hasStoredSession && state.googleAuthState !== 'done' ? loadMe({ retries: 2 }) : Promise.resolve(),
     ]);
     if (configResult.status === 'fulfilled') state.config = configResult.value;
-    const bootError = [configResult, meResult].find((result) => result.status === 'rejected');
-    if (bootError) throw bootError.reason;
-    if (state.user && state.googleAuthState !== 'done') await loadOrders();
-  } catch (error) { toast(friendlyErrorMessage(error)); }
+    if (meResult.status === 'rejected' && state.user) {
+      // Cached profile stays signed in through a transient validation
+      // failure; the periodic check below keeps retrying quietly.
+      toast('أنت لسه داخل حسابك، وهنحدّث بياناتك أول ما الخدمة ترد.');
+    } else if (meResult.status === 'rejected' && hasStoredSession) {
+      toast(friendlyErrorMessage(meResult.reason));
+    } else if (configResult.status === 'rejected' && !state.user) {
+      toast(friendlyErrorMessage(configResult.reason));
+    }
+    if (state.user && state.googleAuthState !== 'done') await loadOrders().catch(() => {});
+  } catch (error) { if (!state.user) toast(friendlyErrorMessage(error)); }
   render();
   // Rankings are below-the-fold social proof, never a boot blocker.
   whenIdle(() => {
@@ -484,23 +640,36 @@ async function boot() {
       if (state.view === 'home' || state.view === 'rankings') render(false);
     }).catch(() => {});
   }, 2500);
+  setInterval(() => { pollSupport().catch(() => {}); }, 8000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollSupport().catch(() => {});
+  });
   setInterval(async () => {
     if (!state.user || document.hidden) return;
     try {
-      await loadMe(); await loadOrders();
+      await loadMe({ retries: 1 }); await loadOrders();
       const editing = document.activeElement?.matches?.('input,textarea,select');
       if (!editing) render(false);
     } catch { /* keep current screen */ }
   }, 20000);
 }
-async function loadMe() {
-  let data;
-  try { data = await api('/api/me'); }
-  catch (error) {
-    if (error?.status === 401) { state.token = ''; state.user = null; safeStorageRemove('ingobia_token'); window.ingobiaNativeNotifications?.forgetLocal?.(); notifyAuthChanged(); }
-    throw error;
+async function loadMe({ retries = 0 } = {}) {
+  // Validation retries transient failures with backoff and NEVER clears
+  // the session itself: api() refreshes once on 401, and only a refresh
+  // rejected as revoked/banned/expired ends the local session.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const data = await api('/api/me');
+      state.user = data.user; state.points = data.points;
+      state.notifications = data.notifications || [];
+      state.unreadNotifications = data.unreadNotifications ?? state.notifications.filter((n) => !n.is_read).length;
+      cacheProfile(state.user);
+      return data;
+    } catch (error) {
+      if (attempt >= retries || !isTransientError(error)) throw error;
+      await delay(500 * (attempt + 1) ** 2);
+    }
   }
-  state.user = data.user; state.points = data.points; state.notifications = data.notifications || []; state.unreadNotifications = data.unreadNotifications ?? state.notifications.filter((n) => !n.is_read).length;
 }
 let loadOrdersInFlight = null;
 function loadOrders() {
@@ -533,7 +702,7 @@ async function loadOrdersOnce() {
     ? api('/api/me/coupons').catch(() => null)
     : Promise.resolve(null);
   const adminPromise = PRIVILEGED_ROLES.includes(state.user?.role)
-    ? api('/api/admin/dashboard')
+    ? api('/api/admin/dashboard').catch(() => null)
     : Promise.resolve(null);
   const [mine, customer, captain, complaints, admin, coupons] = await Promise.all([
     api('/api/orders/mine'), customerExtras, captainExtras, complaintsPromise, adminPromise, couponsPromise,
@@ -649,7 +818,8 @@ function installCard() {
 }
 function shell(content) {
   const unread = state.unreadNotifications || 0;
-  const authScreen = !state.user && ['auth', 'orders', 'profile', 'points', 'admin'].includes(state.view);
+  const authScreen = state.view === 'auth' || (!state.user && ['orders', 'profile', 'points', 'admin', 'support', 'sessions'].includes(state.view));
+  const navView = ['support','sessions','profileData','profileAddresses','profilePassengers','notifications','myComplaints','myTrust','referral','coupons','helpPolicies','privacyData'].includes(state.view) ? 'profile' : state.view;
   return `<div class="app-shell ${authScreen ? 'auth-shell' : ''}">
     <header class="topbar">
       <button type="button" class="brand" data-view="home" aria-label="انجوبيا — الرئيسية"><img class="brand-lockup" src="/logo-lockup.svg" alt=""></button>
@@ -671,7 +841,7 @@ function shell(content) {
       </footer>`}
     </main>
     ${authScreen ? '' : `<nav class="bottom-nav" aria-label="التنقل الرئيسي">${navItems().map(([view, label, ic]) => `
-      <button data-view="${view}" class="${state.view === view ? 'active' : ''} ${view === 'create' ? 'center-action' : ''}" ${state.view === view ? 'aria-current="page"' : ''}>${icon(ic)}<span>${label}</span></button>`).join('')}
+      <button data-view="${view}" class="${navView === view ? 'active' : ''} ${view === 'create' ? 'center-action' : ''}" ${navView === view ? 'aria-current="page"' : ''}>${icon(ic)}<span>${label}</span></button>`).join('')}
     </nav>`}
   </div>`;
 }
@@ -689,10 +859,14 @@ function straightLineKm(aLat, aLng, bLat, bLng) {
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(nums[0])) * Math.cos(rad(nums[2])) * Math.sin(dLng / 2) ** 2;
   return Math.round(6371 * 2 * Math.asin(Math.sqrt(h)) * 100) / 100;
 }
+function geoStatusHtml(prefix) {
+  const status = state.geoStatus[prefix];
+  if (!status) return '';
+  return `<p class="geo-status ${status.kind || ''}" role="status" data-geo-status="${prefix}">${esc(status.message)}${status.attribution ? `<small class="geo-attribution" dir="ltr">${esc(status.attribution)}</small>` : ''}</p>`;
+}
 function pinConfirmation(prefix, label) {
   const d = state.draft;
-  const status = state.geoStatus[prefix];
-  return `${status ? `<p class="geo-status ${status.kind || ''}" role="status">${esc(status.message)}</p>` : ''}
+  return `${geoStatusHtml(prefix)}
     ${hasPin(d, prefix) ? `<label class="pin-confirm check-row">
       <input type="checkbox" id="${prefix}-pin-confirmed" name="${prefix}PinConfirmed" value="true" ${pinIsConfirmed(d, prefix) ? 'checked' : ''}>
       <span><b>تأكيد موقع ${label}</b><small>${Number(d[`${prefix}Lat`]).toFixed(5)}, ${Number(d[`${prefix}Lng`]).toFixed(5)}${d[`${prefix}Accuracy`] ? ` · دقة الموقع حوالي ${Math.round(Number(d[`${prefix}Accuracy`]))} متر` : ''}. راجع العنوان المكتوب قبل التأكيد.</small></span>
@@ -727,7 +901,7 @@ function locationStrip() {
       <div class="inline-form"><input id="manual-location" name="label" value="${esc(state.location?.label || '')}" placeholder="الشارع والمنطقة" autocomplete="street-address">
       <button class="btn small-btn">حفظ</button></div>
       <button type="button" class="ghost wide" data-action="geo-home">${icon('pin')} استخدم موقعي</button>
-      ${state.geoStatus.home ? `<p class="geo-status ${state.geoStatus.home.kind || ''}" role="status">${esc(state.geoStatus.home.message)}</p>` : ''}
+      ${geoStatusHtml('home')}
       ${state.savedAddresses.length ? `<div class="saved-address-list">${state.savedAddresses.map((address) => `<button type="button" data-action="use-saved-address" data-id="${esc(address.id)}">${icon('pin')}<span><b>${esc(address.label)}${address.isDefault ? ' · الأساسي' : ''}</b><small>${esc(address.address)}</small></span></button>`).join('')}</div>` : ''}
     </form>` : ''}
   </section>`;
@@ -795,6 +969,7 @@ function homeCustomer() {
       <button data-view="rankings">${icon('star')}<span>أفضل الكباتن</span></button>
       <button data-view="trust">${icon('shield')}<span>الثقة والأمان</span></button>
       <button data-view="profile">${icon('box')}<span>التطبيق</span></button>
+      <button data-view="support">${icon('bell')}<span>خدمة العملاء</span></button>
     </section>`;
 }
 function captainHome() {
@@ -819,6 +994,7 @@ function captainHome() {
     <section class="trust-row">
       <button data-view="points">${icon('wallet')}<span><b>نقاطي وأرباحي</b><small>${state.points?.paidBalance ?? 0} نقطة مدفوعة</small></span></button>
       <button data-view="rankings">${icon('star')}<span><b>أفضل الكباتن</b><small>حسب الأداء</small></span></button>
+      <button data-view="support">${icon('bell')}<span><b>خدمة العملاء</b><small>كلّمنا في أي وقت</small></span></button>
     </section>`;
 }
 function openOrderPreview(order) {
@@ -828,15 +1004,16 @@ function openOrderPreview(order) {
     <button class="btn small-btn" data-view="orders">شوف الطلب</button></article>`;
 }
 function adminHome() {
-  const d = { users: [], orders: [], complaints: [], fraudFlags: [], ...state.admin };
+  const d = { users: [], orders: [], complaints: [], fraudFlags: [], stats: {}, ...(state.admin || {}) };
   const label = ROLE_LABELS[state.user.role] || 'الإدارة';
   return `<section class="page-title"><small>${label}</small><h1>أهلًا ${esc(state.user.name)}</h1></section>
-    ${d ? `<section class="stat-grid">
-      <button class="stat-card" data-view="admin"><b>${d.stats.pendingCaptains}</b><small>تحقق مستني</small></button>
-      <button class="stat-card" data-view="admin"><b>${d.stats.openComplaints}</b><small>شكاوى مفتوحة</small></button>
-      <button class="stat-card" data-view="orders"><b>${d.stats.orders}</b><small>كل الطلبات</small></button>
-    </section>` : ''}
-    <button class="btn wide" data-view="admin">افتح ${label}</button>
+    <section class="stat-grid">
+      <button class="stat-card" data-view="admin"><b>${d.stats.pendingCaptains ?? '—'}</b><small>تحقق مستني</small></button>
+      <button class="stat-card" data-view="support"><b>${d.stats.openComplaints ?? '—'}</b><small>شكاوى مفتوحة</small></button>
+      <button class="stat-card" data-view="orders"><b>${d.stats.orders ?? '—'}</b><small>كل الطلبات</small></button>
+    </section>
+    <button class="btn wide" data-view="support">شات خدمة العملاء</button>
+    <button class="btn light wide" data-view="admin">افتح ${label}</button>
     <section class="trust-row"><button data-view="rankings">${icon('star')}<span><b>أفضل الكباتن</b><small>حسب الأداء</small></span></button>
     <button data-view="profile">${icon('user')}<span><b>حسابي</b><small>الإعدادات</small></span></button></section>`;
 }
@@ -1589,7 +1766,7 @@ function savedAddressesCard() { return `<section class="form-card"><h2>عناو�
         <label>ملحوظة للكابتن <small>(اختياري)</small><input name="notes" maxlength="200" placeholder="الدور أو علامة قريبة"></label>
         <input type="hidden" name="lat" value="${esc(state.addressPin?.lat ?? '')}"><input type="hidden" name="lng" value="${esc(state.addressPin?.lng ?? '')}">
         <button type="button" class="ghost wide" data-action="geo-address">${icon('pin')} استخدم موقعي الحالي للدبوس</button>
-        ${state.geoStatus.address ? `<p class="geo-status ${state.geoStatus.address.kind || ''}" role="status">${esc(state.geoStatus.address.message)}</p>` : ''}
+        ${geoStatusHtml('address')}
         ${state.addressPin ? `<label class="pin-confirm check-row"><input type="checkbox" name="pinConfirmed" value="true"><span><b>أكّد دبوس العنوان</b><small>${Number(state.addressPin.lat).toFixed(5)}, ${Number(state.addressPin.lng).toFixed(5)}${state.addressPin.accuracy ? ` · دقة الموقع حوالي ${Math.round(Number(state.addressPin.accuracy))} متر` : ''}. راجع العنوان المكتوب قبل التأكيد.</small></span></label>` : '<p class="one-line">تقدر تحفظ العنوان من غير دبوس وتكتبه يدويًا في كل طلب.</p>'}
         <label class="check-row"><input type="checkbox" name="isDefault" value="true"> اجعله العنوان الأساسي</label>
         <button class="btn light wide">احفظ العنوان</button></form></details></section>`; }
@@ -1629,6 +1806,7 @@ function referralView() {
 function helpPoliciesView() {
   if (!state.user) return authView();
   return subviewHead('المساعدة والسياسات') + `<section class="menu-card">
+    ${menuRow('support', 'bell', 'خدمة العملاء', 'محادثة مباشرة مع فريقنا')}
     ${menuRow('privacy', 'shield', 'سياسة الخصوصية')}
     ${menuRow('customerTerms', 'orders', 'بنود العملاء')}
     ${menuRow('captainGuide', 'box', 'دليل الكباتن')}
@@ -1708,6 +1886,8 @@ function profileView() {
       ${menuRow('coupons', 'star', 'الكوبونات', state.myCoupons?.fareCreditBalance ? `رصيد أجرة ${egp(state.myCoupons.fareCreditBalance)}` : 'فعّل كود هدية')}
       ${menuRow('points', 'wallet', 'أرباحي ونقاطي', `${state.points?.freeRemaining ?? 0} تفاوض مجاني اليوم`)}
       ${menuRow('notifications', 'bell', 'الإشعارات', state.unreadNotifications ? `${state.unreadNotifications} جديدة` : '')}
+      ${menuRow('support', 'bell', 'خدمة العملاء', 'محادثة مباشرة مع فريقنا')}
+      ${menuRow('sessions', 'shield', 'جلسات الدخول', 'الأجهزة المسجلة دخولك')}
       ${menuRow('myComplaints', 'orders', 'شكاواي')}
       ${menuRow('myTrust', 'shield', 'الثقة')}
       ${menuRow('helpPolicies', 'shield', 'المساعدة والسياسات')}
@@ -1719,7 +1899,9 @@ function profileView() {
         + menuRow('profileAddresses', 'pin', 'عناويني', state.savedAddresses.length ? `${state.savedAddresses.length} عنوان محفوظ` : 'احفظ البيت أو الشغل')
         + menuRow('profilePassengers', 'user', 'الركاب المحفوظين', state.savedPassengers.length ? `${state.savedPassengers.length} راكب محفوظ` : 'لطلبات وصلني'))
       + profileGroup('النشاط والدعم',
-        menuRow('notifications', 'bell', 'الإشعارات', state.unreadNotifications ? `${state.unreadNotifications} جديدة` : '')
+        menuRow('support', 'bell', 'خدمة العملاء', 'محادثة مباشرة مع فريقنا')
+        + menuRow('notifications', 'bell', 'الإشعارات', state.unreadNotifications ? `${state.unreadNotifications} جديدة` : '')
+        + menuRow('sessions', 'shield', 'جلسات الدخول', 'الأجهزة المسجلة دخولك')
         + menuRow('myComplaints', 'orders', 'شكاواي')
         + menuRow('myTrust', 'shield', 'الثقة')
         + menuRow('coupons', 'star', 'الكوبونات', state.myCoupons?.fareCreditBalance ? `رصيد أجرة ${egp(state.myCoupons.fareCreditBalance)}` : 'فعّل كود هدية'))
@@ -1728,6 +1910,8 @@ function profileView() {
   } else {
     groups = `<section class="menu-card profile-group">
       ${PRIVILEGED_ROLES.includes(state.user.role) ? menuRow('admin', 'shield', ROLE_LABELS[state.user.role], state.user.role === 'support' ? 'شكاوى ونزاعات' : state.user.role === 'developer' ? 'تقارير وتدقيق وحالة الخدمات' : 'تحقق وشكاوى ورسوم') : ''}
+      ${menuRow('support', 'bell', 'شات خدمة العملاء', 'صندوق محادثات العملاء والكباتن')}
+      ${menuRow('sessions', 'shield', 'جلسات الدخول', 'الأجهزة المسجلة دخولك')}
       ${menuRow('notifications', 'bell', 'الإشعارات', state.unreadNotifications ? `${state.unreadNotifications} جديدة` : '')}
       ${menuRow('helpPolicies', 'shield', 'المساعدة والسياسات')}
     </section>`;
@@ -1742,7 +1926,822 @@ function profileView() {
     ${groups}
     <button class="btn danger wide" data-action="logout">تسجيل الخروج</button>`;
 }
+/* ===== Sessions, support chat and privileged power UI =====
+   Public copy stays plain Arabic; capability keys and ids only appear
+   inside the staff area where they are the working vocabulary. */
+function formatDateTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
+}
+const asArray = (value) => Array.isArray(value) ? value : [];
+function userCapabilities() {
+  return asArray(state.user?.capabilities).filter((c) => typeof c === 'string');
+}
+function hasCapabilityPattern(patterns) {
+  const caps = userCapabilities().map((c) => c.toLowerCase());
+  if (caps.some((c) => ['*', 'all', 'admin', 'developer', 'power', 'power.all', 'admin.all'].includes(c))) return true;
+  return caps.some((cap) => patterns.some((pattern) => cap.includes(pattern)));
+}
+function isSupportStaff() {
+  return PRIVILEGED_ROLES.includes(state.user?.role)
+    || hasCapabilityPattern(['support', 'thread', 'ticket']);
+}
+const SUPPORT_DEFAULT_CAPABILITIES = ['users.ban', 'orders.manage', 'fees.adjust', 'support.contact', 'support.escalate'];
+const isSupportRole = () => state.user?.role === 'support';
+function hasAnyCapability(keys) {
+  const caps = userCapabilities().map((c) => c.toLowerCase());
+  if (caps.some((c) => ['*', 'all', 'admin', 'developer', 'power', 'power.all', 'admin.all'].includes(c))) return true;
+  if (caps.length) {
+    if (caps.includes('support') && isSupportRole()) return keys.some((k) => SUPPORT_DEFAULT_CAPABILITIES.includes(k));
+    return keys.some((k) => caps.includes(k));
+  }
+  // Legacy accounts without a capability list keep their role defaults.
+  if (['admin', 'developer'].includes(state.user?.role)) return true;
+  if (isSupportRole()) return keys.some((k) => SUPPORT_DEFAULT_CAPABILITIES.includes(k));
+  return false;
+}
+const POWER_SECTIONS = [
+  ['overview', 'نظرة عامة'],
+  ['users', 'المستخدمون'],
+  ['orders', 'إجراءات الطلبات'],
+  ['capabilities', 'الصلاحيات'],
+  ['accounting', 'المحاسبة'],
+  ['support', 'شات الدعم'],
+  ['exemptions', 'إعفاءات الرسوم'],
+];
+function canPowerSection(section) {
+  if (!state.user) return false;
+  const caps = userCapabilities();
+  if (!caps.length) {
+    // Legacy accounts without a capability list keep their role scope.
+    if (['admin', 'developer'].includes(state.user.role)) return true;
+    if (state.user.role === 'support') return ['overview', 'users', 'orders', 'support', 'exemptions'].includes(section);
+    return false;
+  }
+  if (caps.some((c) => ['*', 'all', 'admin', 'developer', 'power', 'power.all', 'admin.all'].includes(c.toLowerCase()))) return true;
+  if (caps.map((c) => c.toLowerCase()).includes('support')) return ['overview', 'users', 'orders', 'support', 'exemptions'].includes(section);
+  const patterns = {
+    overview: ['overview', 'dashboard', 'power', 'complaint', 'verification', 'audit', 'orders.manage', 'fees.adjust', 'users.ban', 'support.contact', 'support.escalate'],
+    users: ['user', 'ban', 'mode', 'account', 'support.contact'],
+    orders: ['order', 'fees.adjust', 'support.escalate'],
+    capabilities: ['capabilit', 'permission', 'grant'],
+    accounting: ['accounting', 'ledger', 'finance'],
+    support: ['support', 'thread', 'ticket', 'chat'],
+    exemptions: ['exemption', 'fee', 'waive'],
+  }[section] || [];
+  return hasCapabilityPattern(patterns);
+}
+function effectivePowerSection() {
+  const allowed = POWER_SECTIONS.map(([key]) => key).filter(canPowerSection);
+  if (state.powerSection && allowed.includes(state.powerSection)) return state.powerSection;
+  return allowed.includes('support') && state.user?.role === 'support' ? 'support' : (allowed[0] || 'overview');
+}
+function ensureViewData(view) {
+  if (!state.user) return;
+  if (view === 'sessions' && state.sessions === null) loadSessions().catch(() => {});
+  if (view === 'support') {
+    if (state.supportThreads === null) loadSupportThreads().catch(() => {});
+    if (isSupportStaff() && state.powerOverview === null) loadPowerOverview({ silent: true }).catch(() => {});
+  }
+  if (view === 'admin') {
+    if (state.powerOverview === null) loadPowerOverview().catch(() => {});
+    const section = effectivePowerSection();
+    if (['accounting', 'exemptions'].includes(section) && state.powerAccounting === null) loadPowerAccounting().catch(() => {});
+    if (section === 'support' && state.supportThreads === null) loadSupportThreads().catch(() => {});
+  }
+}
+
+/* ----- Login sessions ----- */
+async function loadSessions() {
+  state.sessionsLoading = true; state.sessionsError = '';
+  if (state.view === 'sessions') render(false);
+  try {
+    const data = await api('/api/me/sessions');
+    state.sessions = asArray(data.sessions || data.items || data);
+  } catch (error) {
+    state.sessionsError = friendlyErrorMessage(error, 'تعذر تحميل جلسات الدخول. جرّب تاني.');
+    if (state.sessions === null) state.sessions = [];
+  } finally {
+    state.sessionsLoading = false;
+    if (state.view === 'sessions') render(false);
+  }
+}
+function sessionsView() {
+  if (!state.user) return authView();
+  const sessions = [...asArray(state.sessions)].sort((a, b) => Number(Boolean(b.current)) - Number(Boolean(a.current)));
+  return subviewHead('جلسات الدخول') + `<section class="form-card">
+    <p class="one-line">دي الأجهزة اللي حسابك مفتوح عليها. اقفل أي جهاز مش بتاعك، وهيفضل جهازك الحالي شغال.</p>
+    ${state.sessionsError ? `<div class="notice-card compact" role="alert"><b>ما قدرناش نحدّث القائمة</b><p>${esc(state.sessionsError)}</p><button type="button" class="btn light small-btn" data-action="sessions-refresh">حاول تاني</button></div>` : ''}
+    ${state.sessionsLoading && !sessions.length ? '<p class="one-line" role="status">بنحمّل جلساتك…</p>' : ''}
+    ${sessions.length ? `<div class="session-list">${sessions.map((session) => `<article class="session-card ${session.current ? 'current' : ''}">
+      <div class="session-main"><b>${esc(session.deviceLabel || session.device || 'جهاز مسجل')}</b>
+      ${session.current ? '<span class="badge">ده جهازك الحالي</span>' : ''}
+      <small>${session.createdAt ? `بدأ الدخول ${esc(formatDateTime(session.createdAt))}` : ''}${session.lastSeenAt ? ` · آخر نشاط ${esc(formatDateTime(session.lastSeenAt))}` : ''}</small>
+      <small>${session.refreshExpiresAt ? `الدخول محفوظ حتى ${esc(formatDateTime(session.refreshExpiresAt))}` : session.expiresAt ? `ينتهي ${esc(formatDateTime(session.expiresAt))}` : ''}</small></div>
+      ${session.current ? '' : `<button type="button" class="btn danger small-btn" data-action="revoke-session" data-id="${esc(session.id)}">اقفل الجهاز ده</button>`}
+    </article>`).join('')}</div>
+    ${sessions.length > 1 ? '<button type="button" class="btn danger wide" data-action="revoke-other-sessions">اقفل كل الأجهزة التانية</button>' : ''}`
+    : state.sessionsLoading ? '' : '<div class="empty-card"><b>مفيش جلسات ظاهرة</b><small>جهازك الحالي هيظهر هنا بعد تحديث القائمة.</small><button type="button" class="btn light small-btn" data-action="sessions-refresh">تحديث</button></div>'}
+  </section>`;
+}
+
+/* ----- Support chat (customer/captain + staff inbox) ----- */
+const SUPPORT_CATEGORY_LABELS = { general: 'سؤال عام', order: 'طلب', account: 'الحساب', payment: 'دفع ورسوم', safety: 'سلامة', other: 'حاجة تانية' };
+const SUPPORT_STATUS_LABELS = { open: 'مفتوحة', pending: 'بانتظار الرد', assigned: 'مع موظف', waiting_customer: 'بانتظار العميل', waiting_staff: 'بانتظار الفريق', resolved: 'اتحلت', closed: 'مقفولة' };
+const supportThreadStatus = (thread) => SUPPORT_STATUS_LABELS[thread?.status] || thread?.status || 'مفتوحة';
+const supportRequesterName = (thread) => thread?.requesterName || thread?.customerName || thread?.userName || thread?.requester?.name || thread?.user?.name || '';
+const supportAssigneeName = (thread) => thread?.assigneeName || thread?.assignedToName || thread?.assignee?.name || '';
+function normalizeSupportThreads(data) {
+  return asArray(data?.threads || data?.items || data);
+}
+async function loadSupportThreads({ silent = false, renderAfter = true } = {}) {
+  if (!silent) { state.supportLoading = true; if (renderAfter && ['support', 'admin'].includes(state.view)) render(false); }
+  try {
+    const data = await api('/api/support/threads');
+    state.supportThreads = normalizeSupportThreads(data);
+    state.supportError = '';
+  } catch (error) {
+    if (!silent || state.supportThreads === null) state.supportError = friendlyErrorMessage(error, 'تعذر تحميل المحادثات. جرّب تاني.');
+    if (state.supportThreads === null) state.supportThreads = [];
+  } finally {
+    state.supportLoading = false;
+    if (renderAfter && ['support', 'admin'].includes(state.view)) render(false);
+  }
+  return state.supportThreads;
+}
+async function openSupportThread(id, { silent = false, renderAfter = true } = {}) {
+  if (!silent) { state.supportLoading = true; if (renderAfter) render(false); }
+  try {
+    const data = await api(`/api/support/threads/${encodeURIComponent(id)}`);
+    state.supportThread = data.thread || data;
+    state.supportMessages = asArray(data.messages || state.supportThread?.messages);
+    state.supportCannedReplies = asArray(data.cannedReplies || data.canned || []);
+    state.supportError = '';
+    const readKey = `${id}:${state.supportMessages.length}`;
+    if (state.supportLastReadKey !== readKey) {
+      state.supportLastReadKey = readKey;
+      api(`/api/support/threads/${encodeURIComponent(id)}/read`, { method: 'POST', body: {} }).catch(() => {});
+    }
+  } catch (error) {
+    if (!silent) state.supportError = friendlyErrorMessage(error, 'تعذر فتح المحادثة. جرّب تاني.');
+  } finally {
+    state.supportLoading = false;
+    if (renderAfter && ['support', 'admin'].includes(state.view)) render(false);
+  }
+}
+async function pollSupport() {
+  if (!state.user || document.hidden) return;
+  const inSupport = state.view === 'support' || (state.view === 'admin' && effectivePowerSection() === 'support');
+  if (!inSupport) return;
+  const editing = document.activeElement?.matches?.('input,textarea,select');
+  if (state.supportPendingRender && !editing) { state.supportPendingRender = false; render(false); return; }
+  const before = JSON.stringify([state.supportThreads, state.supportThread, state.supportMessages]);
+  if (state.supportThread?.id && state.view === 'support') {
+    await openSupportThread(state.supportThread.id, { silent: true, renderAfter: false });
+  } else {
+    await loadSupportThreads({ silent: true, renderAfter: false });
+  }
+  const after = JSON.stringify([state.supportThreads, state.supportThread, state.supportMessages]);
+  if (before !== after) {
+    if (editing) state.supportPendingRender = true;
+    else render(false);
+  }
+}
+function filteredSupportThreads() {
+  const query = state.supportQuery.trim().toLowerCase();
+  return asArray(state.supportThreads).filter((thread) => {
+    if (state.supportStatusFilter !== 'all' && thread.status !== state.supportStatusFilter) return false;
+    if (!query) return true;
+    return [thread.subject, supportRequesterName(thread), thread.category, thread.orderId, thread.lastMessage, thread.preview]
+      .some((value) => String(value || '').toLowerCase().includes(query));
+  });
+}
+function supportThreadListHtml() {
+  const threads = filteredSupportThreads();
+  if (!threads.length) {
+    return `<div class="empty-card"><b>${state.supportThreads?.length ? 'مفيش محادثات مطابقة' : 'مفيش محادثات لسه'}</b><small>${isSupportStaff() ? 'محادثات العملاء والكباتن هتظهر هنا أول ما توصل.' : 'ابدأ محادثة جديدة وهنرد عليك هنا.'}</small></div>`;
+  }
+  return `<div class="support-thread-list">${threads.map((thread) => `<button type="button" class="support-thread-row" data-action="open-support-thread" data-id="${esc(thread.id)}">
+    <span class="support-thread-main"><b>${esc(thread.subject || 'محادثة دعم')}</b>
+    <small>${[supportRequesterName(thread), SUPPORT_CATEGORY_LABELS[thread.category] || thread.category, thread.orderId ? `طلب ${thread.orderId}` : '', supportAssigneeName(thread) ? `مع ${supportAssigneeName(thread)}` : '' ].filter(Boolean).map(esc).join(' · ')}</small>
+    <small class="support-preview">${esc(thread.lastMessage || thread.preview || thread.body || '')}</small></span>
+    <span class="support-thread-side"><span class="badge ${['resolved','closed'].includes(thread.status) ? '' : 'warn'}">${esc(supportThreadStatus(thread))}</span>
+    <small>${esc(formatDateTime(thread.updatedAt || thread.lastMessageAt || thread.createdAt))}</small>
+    ${thread.unreadCount || thread.unread ? `<span class="unread-pill">${esc(thread.unreadCount || thread.unread)} جديد</span>` : ''}</span>
+  </button>`).join('')}</div>`;
+}
+function supportInboxHtml(embedded = false) {
+  const staff = isSupportStaff();
+  return `<section class="form-card support-inbox">
+    ${embedded ? '' : `<div class="section-head"><h2>${staff ? 'صندوق المحادثات' : 'محادثاتك معانا'}</h2><button type="button" class="btn light small-btn" data-action="support-refresh">تحديث</button></div>`}
+    ${state.supportError ? `<div class="notice-card compact" role="alert"><b>ما قدرناش نحدّث المحادثات</b><p>${esc(state.supportError)}</p><button type="button" class="btn light small-btn" data-action="support-refresh">حاول تاني</button></div>` : ''}
+    <div class="support-filters">
+      <label class="sr-only" for="support-search">ابحث في المحادثات</label>
+      <input id="support-search" type="search" placeholder="ابحث بعنوان أو اسم…" value="${esc(state.supportQuery)}" autocomplete="off">
+      <label class="sr-only" for="support-status-filter">حالة المحادثة</label>
+      <select id="support-status-filter">
+        <option value="all" ${state.supportStatusFilter === 'all' ? 'selected' : ''}>كل الحالات</option>
+        ${Object.entries(SUPPORT_STATUS_LABELS).map(([value, label]) => `<option value="${value}" ${state.supportStatusFilter === value ? 'selected' : ''}>${label}</option>`).join('')}
+      </select>
+    </div>
+    ${state.supportLoading && state.supportThreads === null ? '<p class="one-line" role="status">بنحمّل المحادثات…</p>' : `<div id="support-thread-list">${supportThreadListHtml()}</div>`}
+  </section>`;
+}
+function supportNewThreadHtml() {
+  if (isSupportStaff()) return '';
+  const draft = state.supportNewDraft;
+  const orders = state.myOrders.slice(0, 20);
+  return `<section class="form-card"><h2>محادثة جديدة</h2>
+    <p class="one-line">اكتب مشكلتك باختصار، وفريق خدمة العملاء هيرد عليك هنا.</p>
+    <form id="support-new-form">
+      <label for="support-new-subject">عنوان المشكلة</label>
+      <input id="support-new-subject" name="subject" required maxlength="140" value="${esc(draft.subject)}" placeholder="مثال: الكابتن اتأخر عن الطلب">
+      <div class="two-cols">
+        <div><label for="support-new-category">نوع المشكلة</label>
+        <select id="support-new-category" name="category">${Object.entries(SUPPORT_CATEGORY_LABELS).map(([value, label]) => `<option value="${value}" ${draft.category === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div>
+        <div><label for="support-new-order">طلب مرتبط <small>(اختياري)</small></label>
+        <select id="support-new-order" name="orderId"><option value="">من غير طلب</option>
+        ${orders.map((order) => `<option value="${esc(order.id)}" ${String(draft.orderId) === String(order.id) ? 'selected' : ''}>${esc(order.details || orderTypeLabel(order))} · ${esc(statusLabel(order))}</option>`).join('')}</select></div>
+      </div>
+      <label for="support-new-body">اشرح اللي حصل</label>
+      <textarea id="support-new-body" name="body" required maxlength="4000" placeholder="اكتب التفاصيل اللي تساعدنا نحل المشكلة بسرعة">${esc(draft.body)}</textarea>
+      <button class="btn wide">ابعت لخدمة العملاء</button>
+    </form></section>`;
+}
+function supportMessageHtml(message) {
+  const internal = Boolean(message.internal || message.isInternal);
+  const mine = Boolean(message.mine || message.isMine)
+    || [message.senderId, message.authorId, message.userId].some((id) => id && String(id) === String(state.user?.id));
+  const author = message.authorName || message.senderName || message.author?.name
+    || (internal ? 'الفريق' : mine ? 'أنت' : PRIVILEGED_ROLES.includes(message.authorRole || message.senderRole) ? 'خدمة العملاء' : supportRequesterName(state.supportThread) || 'صاحب المحادثة');
+  return `<article class="support-message ${mine && !internal ? 'mine' : ''} ${internal ? 'internal' : ''}">
+    <div class="support-message-head"><b>${internal ? 'ملاحظة داخلية' : esc(author)}</b><small>${esc(formatDateTime(message.createdAt || message.created_at))}</small></div>
+    ${internal ? `<small class="internal-note-label">للفريق بس · مش باينة للعميل${author ? ` · ${esc(author)}` : ''}</small>` : ''}
+    <p>${esc(message.body || message.text || '')}</p>
+  </article>`;
+}
+function cannedReplyText(reply) {
+  return typeof reply === 'string' ? reply : (reply?.body || reply?.text || reply?.message || '');
+}
+function supportThreadHtml() {
+  const thread = state.supportThread;
+  const staff = isSupportStaff();
+  const staffUsers = powerUsers().filter((user) => PRIVILEGED_ROLES.includes(user.role) || asArray(user.grantedRoles).some((role) => PRIVILEGED_ROLES.includes(role)));
+  const closed = ['resolved', 'closed'].includes(thread.status);
+  return `<section class="page-title subview-head">
+      <button type="button" class="ghost small-btn" data-action="support-back">رجوع للمحادثات</button>
+      <h1>${esc(thread.subject || 'محادثة دعم')}</h1>
+      <p>${[supportRequesterName(thread), SUPPORT_CATEGORY_LABELS[thread.category] || thread.category, thread.orderId ? `طلب ${thread.orderId}` : '', supportAssigneeName(thread) ? `مع ${supportAssigneeName(thread)}` : ''].filter(Boolean).map(esc).join(' · ')}</p>
+      <span class="badge ${closed ? '' : 'warn'}">${esc(supportThreadStatus(thread))}</span>
+    </section>
+    ${state.supportError ? `<div class="notice-card compact" role="alert"><p>${esc(state.supportError)}</p></div>` : ''}
+    ${staff ? `<section class="form-card support-staff-tools"><div class="section-head"><h2>إدارة المحادثة</h2>
+      <button type="button" class="btn light small-btn" data-action="support-claim">استلم المحادثة</button></div>
+      <details class="more-details"><summary>تحويل أو تغيير الحالة</summary>
+        <form id="support-transfer-form" class="power-form">
+          <div><label for="support-assignee">حوّل لموظف</label>
+          ${staffUsers.length ? `<select id="support-assignee" name="assigneeId" required><option value="">اختر موظفًا</option>${staffUsers.map((user) => `<option value="${esc(user.id)}">${esc(user.name)} · ${esc(ROLE_LABELS[user.role] || user.role)}</option>`).join('')}</select>`
+            : '<input id="support-assignee" name="assigneeId" required placeholder="رقم حساب الموظف">'}</div>
+          <button class="btn light">حوّل المحادثة</button>
+        </form>
+        <form id="support-status-form" class="power-form">
+          <div><label for="support-status">حالة المحادثة</label>
+          <select id="support-status" name="status">${Object.entries(SUPPORT_STATUS_LABELS).map(([value, label]) => `<option value="${value}" ${thread.status === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div>
+          <button class="btn light">حفظ الحالة</button>
+        </form>
+      </details></section>` : ''}
+    <section class="support-messages" aria-live="polite">
+      ${state.supportMessages.length ? state.supportMessages.map(supportMessageHtml).join('') : '<div class="empty-card"><b>لسه مفيش رسائل</b><small>أول رسالة هتظهر هنا.</small></div>'}
+    </section>
+    <section class="form-card support-composer">
+      ${staff && state.supportCannedReplies.length ? `<div class="canned-replies" aria-label="ردود جاهزة"><small>ردود جاهزة</small><div>${state.supportCannedReplies.map((reply, index) => `<button type="button" class="ghost small-btn" data-action="support-canned" data-index="${index}">${esc(typeof reply === 'string' ? reply.slice(0, 42) : (reply.title || reply.label || cannedReplyText(reply).slice(0, 42)))}</button>`).join('')}</div></div>` : ''}
+      <form id="support-message-form">
+        <label for="support-message-body">${staff ? 'ردك' : 'رسالتك لخدمة العملاء'}</label>
+        <textarea id="support-message-body" name="body" required maxlength="4000" placeholder="${state.supportInternal ? 'اكتب ملاحظة للفريق بس…' : 'اكتب رسالتك…'}">${esc(state.supportDraft)}</textarea>
+        ${staff ? `<label class="check-row internal-toggle"><input type="checkbox" id="support-internal" name="internal" value="true" ${state.supportInternal ? 'checked' : ''}> ملاحظة داخلية للفريق بس، مش هتوصل للعميل</label>` : ''}
+        <button class="btn wide">${state.supportInternal && staff ? 'احفظ الملاحظة الداخلية' : 'ابعت الرسالة'}</button>
+      </form>
+    </section>`;
+}
+function supportView() {
+  if (!state.user) return authView();
+  if (state.supportThread?.id) return supportThreadHtml();
+  return subviewHead('خدمة العملاء')
+    + `<p class="one-line support-intro">${isSupportStaff() ? 'كل محادثات العملاء والكباتن في مكان واحد، وبتتحدث لوحدها.' : 'كلّم فريق انجوبيا هنا، وردنا هيوصلك في نفس المحادثة.'}</p>`
+    + supportInboxHtml()
+    + supportNewThreadHtml();
+}
+
+/* ----- Privileged power area ----- */
+async function loadPowerOverview({ silent = false } = {}) {
+  if (!silent) { state.powerLoading = true; if (state.view === 'admin') render(false); }
+  try {
+    state.powerOverview = await api('/api/admin/power/overview');
+    state.powerError = '';
+  } catch (error) {
+    if (!silent || state.powerOverview === null) state.powerError = friendlyErrorMessage(error, 'تعذر تحميل بيانات الإدارة. جرّب تاني.');
+  } finally {
+    state.powerLoading = false;
+    if (['admin', 'support'].includes(state.view)) render(false);
+  }
+  return state.powerOverview;
+}
+async function loadPowerAccounting({ silent = false } = {}) {
+  if (!silent) { state.powerLoading = true; if (state.view === 'admin') render(false); }
+  try {
+    state.powerAccounting = await api('/api/admin/power/accounting');
+    state.powerError = '';
+  } catch (error) {
+    if (!silent || state.powerAccounting === null) state.powerError = friendlyErrorMessage(error, 'تعذر تحميل المحاسبة. جرّب تاني.');
+  } finally {
+    state.powerLoading = false;
+    if (state.view === 'admin') render(false);
+  }
+  return state.powerAccounting;
+}
+function powerOverviewData() {
+  const data = state.powerOverview || {};
+  return data.overview || data;
+}
+function powerUsers() {
+  const overview = powerOverviewData();
+  const users = asArray(overview.users || state.powerOverview?.users);
+  return users.length ? users : asArray(state.admin?.users);
+}
+function powerOrders() {
+  const overview = powerOverviewData();
+  const orders = asArray(overview.orders || state.powerOverview?.orders);
+  return orders.length ? orders : asArray(state.admin?.orders);
+}
+function powerFeeExemptions() {
+  const overview = powerOverviewData();
+  const accounting = state.powerAccounting?.accounting || state.powerAccounting || {};
+  return asArray(overview.feeExemptions || overview.exemptions || accounting.feeExemptions || accounting.exemptions
+    || overview.accounting?.feeExemptions || overview.accounting?.exemptions);
+}
+const FALLBACK_CAPABILITY_CATALOG = [
+  ['support.threads.view', 'عرض محادثات الدعم', 'شات الدعم'],
+  ['support.threads.reply', 'الرد على العملاء والكباتن', 'شات الدعم'],
+  ['support.threads.internal_notes', 'كتابة ملاحظات داخلية', 'شات الدعم'],
+  ['support.threads.assign', 'استلام وتحويل المحادثات', 'شات الدعم'],
+  ['support.threads.status', 'تغيير حالة المحادثة', 'شات الدعم'],
+  ['support.contact', 'التواصل الاستباقي مع العملاء والكباتن', 'شات الدعم'],
+  ['support.escalate', 'تصعيد الطلبات والمحادثات', 'شات الدعم'],
+  ['orders.manage', 'إدارة الطلبات: إلغاء وإعادة إسناد وتصعيد', 'الطلبات'],
+  ['fees.adjust', 'تخفيض رسوم طلب حتى 50٪ بملاحظة للمدير', 'إعفاءات الرسوم'],
+  ['users.view', 'عرض المستخدمين', 'المستخدمون'],
+  ['users.mode', 'تبديل أوضاع المستخدمين', 'المستخدمون'],
+  ['users.ban', 'حظر وإغلاق الحسابات', 'المستخدمون'],
+  ['users.sessions.revoke', 'إنهاء جلسات المستخدمين', 'المستخدمون'],
+  ['users.profile.force', 'طلب استكمال البيانات', 'المستخدمون'],
+  ['capabilities.manage', 'إدارة الصلاحيات', 'الصلاحيات'],
+  ['accounting.view', 'عرض المحاسبة', 'المحاسبة'],
+  ['accounting.adjust', 'تسجيل تسويات مالية', 'المحاسبة'],
+  ['accounting.export', 'تصدير المحاسبة', 'المحاسبة'],
+  ['fees.exemptions.manage', 'إدارة إعفاءات الرسوم', 'إعفاءات الرسوم'],
+  ['fees.orders.adjust', 'تعديل رسوم طلب', 'إعفاءات الرسوم'],
+];
+function capabilityGroupLabel(raw, key) {
+  const text = `${raw || ''} ${key || ''}`.toLowerCase();
+  if (/support|thread|ticket|chat|دعم/.test(text)) return 'شات الدعم';
+  if (/account|ledger|finance|محاسب/.test(text)) return 'المحاسبة';
+  if (/fee|exempt|waive|رسوم|إعفاء/.test(text)) return 'إعفاءات الرسوم';
+  if (/capabilit|permission|role|صلاح/.test(text)) return 'الصلاحيات';
+  if (/user|ban|session|مستخدم/.test(text)) return 'المستخدمون';
+  if (/coupon|كوبون/.test(text)) return 'الكوبونات';
+  if (/complaint|شكو/.test(text)) return 'الشكاوى';
+  if (/verification|document|تحقق|مستند/.test(text)) return 'التحقق والمستندات';
+  if (/order|طلب/.test(text)) return 'الطلبات';
+  if (/trust|ثقة/.test(text)) return 'الثقة';
+  if (/point|نقاط/.test(text)) return 'النقاط';
+  if (/audit|تدقيق/.test(text)) return 'التدقيق';
+  return raw && /[\u0600-\u06FF]/.test(raw) ? raw : 'عام';
+}
+function capabilityLabel(raw, key) {
+  if (raw && /[\u0600-\u06FF]/.test(raw)) return raw;
+  const known = Object.fromEntries(FALLBACK_CAPABILITY_CATALOG.map(([k, label]) => [k, label]));
+  if (known[key]) return known[key];
+  const segments = {
+    support: 'خدمة العملاء', reply: 'الرد', view: 'العرض', manage: 'الإدارة', users: 'المستخدمون',
+    ban: 'الحظر', mode: 'الأوضاع', sessions: 'الجلسات', revoke: 'الإنهاء', profile: 'البيانات',
+    accounting: 'المحاسبة', adjust: 'التسوية', export: 'التصدير', fees: 'الرسوم', fee: 'الرسوم',
+    exemptions: 'الإعفاءات', exempt: 'الإعفاء', coupons: 'الكوبونات', capabilities: 'الصلاحيات',
+    grant: 'المنح', orders: 'الطلبات', complaints: 'الشكاوى', verification: 'التحقق', trust: 'الثقة',
+    points: 'النقاط', documents: 'المستندات', audit: 'التدقيق', providers: 'الخدمات', internal: 'داخلي',
+    notes: 'ملاحظات', assign: 'الإسناد', status: 'الحالة', refund: 'الاسترداد', waive: 'الإعفاء', contact: 'التواصل', escalate: 'التصعيد',
+    overview: 'نظرة عامة', admin: 'الإدارة', developer: 'المطور', dashboard: 'لوحة المتابعة',
+    close: 'الإغلاق', reactivate: 'إعادة التفعيل', force: 'الطلب', edit: 'التعديل', create: 'الإنشاء',
+    delete: 'الحذف', read: 'القراءة', write: 'الكتابة', threads: 'المحادثات', inbox: 'الصندوق',
+    claim: 'الاستلام', transfer: 'التحويل', resolve: 'الحل', approve: 'الاعتماد', reject: 'الرفض',
+  };
+  const parts = String(key || '').split(/[._-]/).filter(Boolean);
+  const translated = parts.map((part) => segments[part.toLowerCase()]);
+  return translated.every(Boolean) ? translated.join(' · ') : parts.join(' ');
+}
+function powerCapabilityCatalog() {
+  const overview = powerOverviewData();
+  const raw = asArray(overview.capabilities || overview.capabilityCatalog || overview.availableCapabilities || overview.catalog
+    || state.powerOverview?.capabilities || state.powerOverview?.capabilityCatalog);
+  const items = raw.length ? raw : FALLBACK_CAPABILITY_CATALOG.map(([key, label, group]) => ({ key, label, group }));
+  const seen = new Set();
+  return items.map((item) => {
+    const key = typeof item === 'string' ? item : (item.key || item.id || item.name || item.capability);
+    if (!key || seen.has(key)) return null;
+    seen.add(key);
+    const label = typeof item === 'string' ? '' : (item.label || item.title || item.description || '');
+    const group = typeof item === 'string' ? '' : (item.group || item.category || '');
+    return { key, label: capabilityLabel(label, key), group: capabilityGroupLabel(group, key) };
+  }).filter(Boolean);
+}
+function grantedCapabilities(subjectType, subjectId) {
+  const overview = powerOverviewData();
+  const toSet = (value) => Array.isArray(value) ? new Set(value.filter((c) => typeof c === 'string'))
+    : value && typeof value === 'object' ? new Set(Object.entries(value).filter(([, v]) => v).map(([k]) => k)) : null;
+  const grantRows = asArray(overview.grants || overview.capabilityGrants || state.powerOverview?.grants || state.powerOverview?.capabilityGrants);
+  if (grantRows.length) {
+    const rows = grantRows.filter((row) => row.subjectType === subjectType && String(row.subjectId) === String(subjectId));
+    if (rows.length) return new Set(rows.map((row) => row.capability).filter(Boolean));
+  }
+  if (subjectType === 'role') {
+    const sources = [overview.roleCapabilities, overview.capabilitiesByRole, overview.roles, state.powerOverview?.roleCapabilities];
+    for (const source of sources) {
+      const set = toSet(source?.[subjectId]);
+      if (set) return set;
+    }
+    return null;
+  }
+  const user = powerUsers().find((item) => String(item.id) === String(subjectId));
+  if (Array.isArray(user?.capabilities)) return new Set(user.capabilities);
+  const sources = [overview.userCapabilities, overview.capabilitiesByUser, state.powerOverview?.userCapabilities];
+  for (const source of sources) {
+    const set = toSet(source?.[subjectId]);
+    if (set) return set;
+  }
+  if (String(subjectId) === String(state.user?.id) && userCapabilities().length) return new Set(userCapabilities());
+  return null;
+}
+function powerSummaryCards(summary) {
+  const labels = {
+    users: 'كل المستخدمين', customers: 'عملاء', captains: 'كباتن', orders: 'طلبات', completedOrders: 'طلبات خلصت',
+    openThreads: 'محادثات مفتوحة', supportThreads: 'محادثات دعم', openComplaints: 'شكاوى مفتوحة',
+    platformFees: 'رسوم محصلة', fees: 'رسوم', totalFees: 'إجمالي الرسوم', refunds: 'استردادات',
+    exemptions: 'إعفاءات نشطة', activeExemptions: 'إعفاءات نشطة', adjustments: 'تسويات', balance: 'الرصيد',
+    revenue: 'الإيراد', pendingCaptains: 'تحقق مستني', bannedUsers: 'حسابات محظورة', activeSessions: 'جلسات نشطة',
+    exemptionsGranted: 'إعفاءات ممنوحة', exemptionsRevoked: 'إعفاءات ملغاة', adjustmentsTotal: 'إجمالي التسويات',
+    feeAdjustments: 'تعديلات رسوم', openSupportThreads: 'محادثات دعم مفتوحة', supportOpen: 'دعم مفتوح',
+  };
+  const entries = Object.entries(summary || {}).filter(([, value]) => ['number', 'string'].includes(typeof value)).slice(0, 12);
+  if (!entries.length) return '';
+  return `<section class="stat-grid power-stats">${entries.map(([key, value]) => `<div class="stat-card"><b>${esc(/fee|revenue|balance|refund|amount/i.test(key) && Number.isFinite(Number(value)) ? egp(value) : value)}</b><small>${esc(labels[key] || key)}</small></div>`).join('')}</section>`;
+}
+function powerOverviewHtml() {
+  const overview = powerOverviewData();
+  const summary = overview.stats || overview.summary || overview.counts || overview.totals || state.admin?.stats || {};
+  const activity = asArray(overview.audit || overview.activity || overview.recentActivity).slice(0, 12);
+  return `${powerSummaryCards(summary) || '<div class="empty-card"><b>لسه بنجمع الصورة العامة</b><small>الأرقام هتظهر هنا أول ما توصل.</small></div>'}
+    <section class="form-card"><h2>أقسام الإدارة</h2><div class="power-quick-links">
+      ${POWER_SECTIONS.filter(([key]) => key !== 'overview' && canPowerSection(key)).map(([key, label]) => `<button type="button" class="btn light" data-action="power-section" data-section="${key}">${label}</button>`).join('')}
+    </div></section>
+    ${activity.length ? `<section class="form-card"><h2>آخر إجراءات</h2>${activity.map((row) => `<div class="admin-line"><span><b>${esc(row.action || row.title || 'إجراء')}</b><small>${esc([row.entity, row.actorName, formatDateTime(row.createdAt || row.created_at)].filter(Boolean).join(' · '))}</small></span></div>`).join('')}</section>` : ''}
+    ${state.admin ? `<details class="more-details power-legacy"><summary>التشغيل والمراجعة اليومية</summary>${legacyAdminView()}</details>` : ''}`;
+}
+function powerUserStatusLabel(user) {
+  return ({ active: 'نشط', suspended: 'موقوف', banned: 'محظور', closed: 'مغلق', disabled: 'معطل' }[user.status] || user.status || 'نشط');
+}
+function filteredPowerUsers() {
+  const query = state.powerUserQuery.trim().toLowerCase();
+  return powerUsers().filter((user) => !query || [user.name, user.phone, user.email, user.id, user.role, user.status]
+    .some((value) => String(value || '').toLowerCase().includes(query)));
+}
+function powerUsersListHtml() {
+  const users = filteredPowerUsers();
+  if (!users.length) return '<div class="empty-card"><b>مفيش مستخدمين مطابقين</b><small>جرّب اسم أو رقم هاتف تاني.</small></div>';
+  return `<div class="power-user-list">${users.slice(0, 100).map((user) => `<article class="power-user-row ${String(state.powerSelectedUserId) === String(user.id) ? 'selected' : ''}">
+    <span class="avatar">${esc(String(user.name || '؟').trim().charAt(0))}</span>
+    <span class="power-user-main"><b>${esc(user.name || 'من غير اسم')}</b>
+    <small>${esc([ROLE_LABELS[user.role] || user.role, powerUserStatusLabel(user), user.phone, user.email].filter(Boolean).join(' · '))}</small>
+    ${asArray(user.capabilities).length ? `<small>${user.capabilities.length} صلاحية خاصة</small>` : ''}</span>
+    <span class="power-user-actions">
+      ${String(user.id) !== String(state.user?.id) && hasAnyCapability(['support.contact']) ? `<button type="button" class="btn small-btn" data-action="power-contact-user" data-id="${esc(user.id)}">تواصل</button>` : ''}
+      <button type="button" class="btn light small-btn" data-action="power-select-user" data-id="${esc(user.id)}">${String(state.powerSelectedUserId) === String(user.id) ? 'مفتوح' : 'إدارة'}</button>
+    </span>
+  </article>`).join('')}</div>`;
+}
+function powerSelectedUserHtml() {
+  const user = powerUsers().find((item) => String(item.id) === String(state.powerSelectedUserId));
+  if (!user) return '';
+  const granted = asArray(user.grantedRoles).length ? user.grantedRoles : [user.role];
+  return `<section class="form-card power-user-panel">
+    <div class="section-head"><div><h2>${esc(user.name || 'مستخدم')}</h2><p class="one-line">${esc([ROLE_LABELS[user.role] || user.role, powerUserStatusLabel(user), user.phone, user.email].filter(Boolean).join(' · '))}</p></div>
+    ${String(user.id) === String(state.user.id) ? '<span class="badge warn">ده حسابك</span>' : ''}</div>
+    ${String(user.id) !== String(state.user.id) && hasAnyCapability(['support.contact']) ? `<details class="more-details" open><summary>تواصل مع ${esc(user.name || 'المستخدم')}</summary>
+      <form id="power-contact-form" class="power-form" data-user="${esc(user.id)}">
+        <label for="power-contact-subject">عنوان الرسالة</label>
+        <input id="power-contact-subject" name="subject" required maxlength="140" placeholder="مثال: متابعة بخصوص طلبك">
+        <label for="power-contact-body">الرسالة</label>
+        <textarea id="power-contact-body" name="body" required maxlength="4000" placeholder="اكتب رسالة واضحة هتوصل للمستخدم في شات خدمة العملاء"></textarea>
+        <label for="power-contact-order">طلب مرتبط <small>(اختياري)</small></label>
+        <input id="power-contact-order" name="orderId" list="power-contact-order-ids" placeholder="رقم الطلب إن وجد">
+        <datalist id="power-contact-order-ids">${powerOrders().slice(0, 100).map((order) => `<option value="${esc(order.id)}">${esc(order.details || '')}</option>`).join('')}</datalist>
+        <button class="btn">تواصل</button>
+      </form>
+    </details>` : ''}
+    ${hasAnyCapability(['users.mode']) ? `<form id="power-user-mode-form" class="power-form" data-user="${esc(user.id)}">
+      <fieldset class="power-fieldset"><legend>أوضاع الحساب المسموحة</legend>
+        <div class="power-check-grid">${Object.entries(ROLE_LABELS).map(([role, label]) => `<label class="check-row"><input type="checkbox" name="roles" value="${role}" ${granted.includes(role) ? 'checked' : ''}> ${label}</label>`).join('')}</div>
+      </fieldset>
+      <div class="two-cols">
+        <div><label for="power-active-role">الوضع الحالي بعد الحفظ</label>
+        <select id="power-active-role" name="activeRole">${Object.entries(ROLE_LABELS).map(([role, label]) => `<option value="${role}" ${user.role === role ? 'selected' : ''}>${label}</option>`).join('')}</select></div>
+        <div><label for="power-mode-reason">سبب التعديل</label>
+        <input id="power-mode-reason" name="reason" required maxlength="300" placeholder="مثال: انضم لفريق الدعم"></div>
+      </div>
+      <button class="btn">حفظ الأوضاع</button>
+    </form>` : ''}
+    ${hasAnyCapability(['users.ban', 'users.sessions.revoke', 'users.profile.force']) ? `<details class="more-details"><summary>حظر أو إغلاق أو جلسات</summary>
+      <form id="power-user-action-form" class="power-form" data-user="${esc(user.id)}">
+        <div class="two-cols">
+          <div><label for="power-user-action">الإجراء</label>
+          <select id="power-user-action" name="action">
+            <option value="ban">حظر الحساب</option>
+            <option value="close">إغلاق الحساب</option>
+            <option value="reactivate">إعادة تفعيل</option>
+            <option value="revoke_sessions">إنهاء كل الجلسات</option>
+            <option value="force_profile">طلب استكمال البيانات</option>
+          </select></div>
+          <div><label for="power-ban-duration">المدة للحظر أو الإغلاق</label>
+          <select id="power-ban-duration" name="duration">
+            <option value="1">ساعة</option>
+            <option value="24" selected>يوم</option>
+            <option value="168">أسبوع</option>
+            <option value="720">شهر</option>
+            <option value="permanent">دائم</option>
+          </select></div>
+        </div>
+        <label for="power-action-reason">السبب</label>
+        <input id="power-action-reason" name="reason" maxlength="300" placeholder="سبب واضح يظهر في السجل">
+        <button class="btn danger">تنفيذ الإجراء</button>
+      </form>
+    </details>` : ''}
+  </section>`;
+}
+function powerUsersHtml() {
+  return `<section class="form-card">
+    <div class="section-head"><h2>المستخدمون</h2><span class="badge">${powerUsers().length} حساب</span></div>
+    <label class="sr-only" for="power-user-search">ابحث عن مستخدم</label>
+    <input id="power-user-search" type="search" placeholder="ابحث بالاسم أو الهاتف أو البريد…" value="${esc(state.powerUserQuery)}" autocomplete="off">
+    <div id="power-users-list">${state.powerLoading && !powerUsers().length ? '<p class="one-line" role="status">بنحمّل المستخدمين…</p>' : powerUsersListHtml()}</div>
+  </section>${powerSelectedUserHtml()}`;
+}
+function capabilityMatrixHtml() {
+  const users = powerUsers();
+  const subjectType = state.powerSubjectType;
+  const subjectId = subjectType === 'user'
+    ? (users.some((user) => String(user.id) === String(state.powerSubjectId)) ? state.powerSubjectId : users[0]?.id || '')
+    : state.powerSubjectId;
+  const granted = grantedCapabilities(subjectType, subjectId);
+  const query = state.powerCapabilityQuery.trim().toLowerCase();
+  const catalog = powerCapabilityCatalog().filter((item) => !query
+    || [item.label, item.key, item.group].some((value) => value.toLowerCase().includes(query)));
+  if (!catalog.length) return '<div class="empty-card"><b>مفيش صلاحيات مطابقة</b><small>جرّب كلمة بحث تانية.</small></div>';
+  const groups = [...new Set(catalog.map((item) => item.group))];
+  return `${granted === null ? '<p class="one-line">الحالة الحالية للصلاحيات مش ظاهرة من النظام، فالمفاتيح بتبدأ مقفولة. شغّل المفتاح للمنح واقفله للسحب بعد المنح.</p>' : ''}
+  ${groups.map((group) => `<section class="capability-group"><h3>${esc(group)}</h3>
+    ${catalog.filter((item) => item.group === group).map((item) => `<div class="capability-row">
+      <span><b>${esc(item.label)}</b><small dir="ltr">${esc(item.key)}</small></span>
+      <label class="capability-switch" aria-label="${esc(item.label)}">
+        <input type="checkbox" class="capability-toggle" data-capability="${esc(item.key)}" ${granted?.has(item.key) ? 'checked' : ''}>
+        <span aria-hidden="true"></span>
+      </label>
+    </div>`).join('')}
+  </section>`).join('')}`;
+}
+function powerCapabilitiesHtml() {
+  const users = powerUsers();
+  return `<section class="form-card">
+    <h2>صلاحيات الفريق</h2>
+    <p class="one-line">اختار دور كامل أو حساب بعينه، وبعدين شغّل أو اقفل كل صلاحية. كل تغيير بيتسجل بسببه.</p>
+    <div class="two-cols">
+      <div><label for="power-subject-type">الصلاحيات لمين؟</label>
+      <select id="power-subject-type">
+        <option value="role" ${state.powerSubjectType === 'role' ? 'selected' : ''}>دور كامل</option>
+        <option value="user" ${state.powerSubjectType === 'user' ? 'selected' : ''}>حساب بعينه</option>
+      </select></div>
+      <div><label for="power-subject-id">${state.powerSubjectType === 'user' ? 'الحساب' : 'الدور'}</label>
+      ${state.powerSubjectType === 'user'
+        ? `<select id="power-subject-id">${users.map((user) => `<option value="${esc(user.id)}" ${String(state.powerSubjectId) === String(user.id) ? 'selected' : ''}>${esc(user.name)} · ${esc(ROLE_LABELS[user.role] || user.role)}</option>`).join('')}</select>`
+        : `<select id="power-subject-id">${['support','admin','developer','captain','customer'].map((role) => `<option value="${role}" ${state.powerSubjectId === role ? 'selected' : ''}>${ROLE_LABELS[role]}</option>`).join('')}</select>`}
+      </div>
+    </div>
+    <div class="two-cols">
+      <div><label for="power-capability-reason">سبب التغيير</label>
+      <input id="power-capability-reason" maxlength="300" value="${esc(state.powerCapabilityReason)}"></div>
+      <div><label for="power-capability-expires">تنتهي إمتى؟ <small>(اختياري للمنح)</small></label>
+      <input id="power-capability-expires" type="datetime-local" value="${esc(state.powerCapabilityExpiresAt)}"></div>
+    </div>
+    <label class="sr-only" for="power-capability-search">ابحث في الصلاحيات</label>
+    <input id="power-capability-search" type="search" placeholder="ابحث في الصلاحيات…" value="${esc(state.powerCapabilityQuery)}" autocomplete="off">
+    <div id="capability-matrix">${capabilityMatrixHtml()}</div>
+  </section>`;
+}
+function accountingData() {
+  return state.powerAccounting?.accounting || state.powerAccounting
+    || powerOverviewData().accounting || state.powerOverview?.accounting || {};
+}
+function powerAccountingHtml() {
+  const data = accountingData();
+  const summary = data.summary || data.stats || data.totals || {};
+  const entries = asArray(data.entries || data.ledger || data.transactions || data.adjustments).slice(0, 60);
+  const users = powerUsers();
+  return `${powerSummaryCards(summary)}
+  <section class="form-card">
+    <div class="section-head"><h2>المحاسبة</h2>
+    <span class="actions"><button type="button" class="btn light small-btn" data-action="accounting-refresh">تحديث</button>
+    <button type="button" class="btn small-btn" data-action="accounting-csv">تنزيل CSV</button></span></div>
+    ${state.powerLoading && state.powerAccounting === null ? '<p class="one-line" role="status">بنحمّل المحاسبة…</p>' : ''}
+    ${entries.length ? `<div class="table-scroll"><table>
+      <thead><tr><th>الوقت</th><th>النوع</th><th>الحساب / الطلب</th><th>المبلغ</th><th>السبب</th></tr></thead>
+      <tbody>${entries.map((row) => `<tr>
+        <td>${esc(formatDateTime(row.createdAt || row.created_at))}</td>
+        <td>${esc(row.type || row.kind || 'حركة')}</td>
+        <td>${esc([row.userName || row.userId, row.orderId ? `طلب ${row.orderId}` : ''].filter(Boolean).join(' · '))}</td>
+        <td>${row.amount !== undefined ? egp(row.amount) : '—'}</td>
+        <td>${esc(row.reason || row.reference || '')}</td>
+      </tr>`).join('')}</tbody></table></div>`
+      : '<p class="one-line">مفيش حركات محاسبية ظاهرة لسه.</p>'}
+  </section>
+  <section class="form-card"><h2>تسوية مالية يدوية</h2>
+    <form id="accounting-adjustment-form" class="power-form">
+      <div class="two-cols">
+        <div><label for="accounting-user">الحساب</label>
+        <select id="accounting-user" name="userId"><option value="">من غير حساب محدد</option>
+        ${users.map((user) => `<option value="${esc(user.id)}">${esc(user.name)} · ${esc(ROLE_LABELS[user.role] || user.role)}</option>`).join('')}</select></div>
+        <div><label for="accounting-order">رقم الطلب <small>(اختياري)</small></label>
+        <input id="accounting-order" name="orderId" list="power-order-ids" placeholder="رقم الطلب">
+        <datalist id="power-order-ids">${powerOrders().slice(0, 100).map((order) => `<option value="${esc(order.id)}">${esc(order.details || '')}</option>`).join('')}</datalist></div>
+      </div>
+      <div class="two-cols">
+        <div><label for="accounting-type">نوع التسوية</label>
+        <input id="accounting-type" name="type" required list="accounting-types" placeholder="اختر أو اكتب النوع">
+        <datalist id="accounting-types"><option value="adjustment_credit">تسوية إضافة</option><option value="adjustment_debit">تسوية خصم</option><option value="refund">استرداد</option><option value="fee_adjustment">تعديل رسوم</option><option value="adjustment">تسوية عامة</option></datalist></div>
+        <div><label for="accounting-amount">المبلغ بالجنيه</label>
+        <input id="accounting-amount" name="amount" type="number" step="0.01" required placeholder="0"></div>
+      </div>
+      <label for="accounting-reason">السبب</label>
+      <input id="accounting-reason" name="reason" required maxlength="300" placeholder="سبب واضح للتسوية">
+      <button class="btn">تسجيل التسوية</button>
+    </form>
+  </section>`;
+}
+const FEE_EXEMPTION_KIND_LABELS = { orders: 'عدد طلبات', time: 'مدة زمنية', percent: 'نسبة من الرسوم', fixed: 'مبلغ ثابت' };
+function powerOrderActionsHtml() {
+  const support = isSupportRole();
+  const canManageOrders = hasAnyCapability(['orders.manage']);
+  const canEscalate = canManageOrders || hasAnyCapability(['support.escalate']);
+  const canRefundFee = canManageOrders || hasAnyCapability(['fees.adjust']);
+  const actions = [
+    ...(canManageOrders ? [['cancel', 'إلغاء الطلب'], ['reassign', 'إعادة إسناد لكابتن']] : []),
+    ...(canEscalate ? [['escalate', 'تصعيد للمدير']] : []),
+    ...(canRefundFee ? [['refund_fee', support ? 'تخفيض/استرداد رسوم حتى 50٪' : 'تخفيض/استرداد رسوم']] : []),
+  ];
+  const captains = powerUsers().filter((user) => user.role === 'captain' || asArray(user.grantedRoles).includes('captain'));
+  if (!actions.length) return '<div class="empty-card"><b>إجراءات الطلبات مش متاحة للحساب ده</b><small>لو ده غلط، كلّم المدير.</small></div>';
+  return `<section class="form-card"><h2>إجراءات الطلبات</h2>
+    <p class="one-line">${support ? 'خدمة العملاء تقدر تلغي أو تعيد إسناد أو تصعّد الطلب، وتخفض الرسوم بنسبة لحد 50٪ بس مع ملاحظة إلزامية للمدير.' : 'إلغاء أو إعادة إسناد أو تصعيد طلب، أو تخفيض رسومه.'}</p>
+    <form id="power-order-action-form" class="power-form">
+      <div class="two-cols">
+        <div><label for="power-order-action-order">رقم الطلب</label>
+        <input id="power-order-action-order" name="orderId" required list="power-order-action-ids" placeholder="رقم الطلب">
+        <datalist id="power-order-action-ids">${powerOrders().slice(0, 100).map((order) => `<option value="${esc(order.id)}">${esc(order.details || '')}</option>`).join('')}</datalist></div>
+        <div><label for="power-order-action-type">الإجراء</label>
+        <select id="power-order-action-type" name="action">${actions.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select></div>
+      </div>
+      <div class="two-cols">
+        <div><label for="power-order-action-captain">الكابتن الجديد <small>(لإعادة الإسناد)</small></label>
+        <input id="power-order-action-captain" name="captainId" list="power-captain-ids" placeholder="رقم حساب الكابتن">
+        <datalist id="power-captain-ids">${captains.slice(0, 100).map((user) => `<option value="${esc(user.id)}">${esc(user.name || '')}</option>`).join('')}</datalist></div>
+        <div><label for="power-order-action-percent">نسبة تخفيض الرسوم ٪${support ? ' <small>(الحد الأقصى 50٪)</small>' : ''}</label>
+        <input id="power-order-action-percent" name="percent" type="number" min="0" max="${support ? 50 : 100}" step="0.01" placeholder="${support ? 'لحد 50' : 'مثال: 50'}" ${actions[0][0] === 'refund_fee' ? 'required' : ''}></div>
+      </div>
+      <label for="power-order-action-reason">السبب</label>
+      <input id="power-order-action-reason" name="reason" required maxlength="300" placeholder="سبب واضح يظهر في السجل">
+      <label for="power-order-action-manager-note">ملاحظة للمدير${support ? ' <small>(إلزامية عند تخفيض/استرداد الرسوم)</small>' : ' <small>(اختيارية)</small>'}</label>
+      <textarea id="power-order-action-manager-note" name="managerNote" maxlength="1000" placeholder="اشرح للمدير ليه الرسوم اتخفضت" ${support && actions[0][0] === 'refund_fee' ? 'required' : ''}></textarea>
+      <button class="btn">تنفيذ إجراء الطلب</button>
+    </form>
+  </section>`;
+}
+function powerExemptionsHtml() {
+  const users = powerUsers();
+  const exemptions = powerFeeExemptions();
+  const support = isSupportRole();
+  const canManageExemptions = hasAnyCapability(['fees.exemptions.manage']);
+  const userName = (id) => users.find((user) => String(user.id) === String(id))?.name || id || '';
+  return `${canManageExemptions ? `<section class="form-card"><h2>إعفاء رسوم جديد</h2>
+    <p class="one-line">الإعفاء بيقلل رسوم المنصة عن الكابتن، ومش بينقص أجرة أي طلب.</p>
+    <form id="fee-exemption-form" class="power-form">
+      <div class="two-cols">
+        <div><label for="fee-exemption-user">الحساب</label>
+        <select id="fee-exemption-user" name="userId" required><option value="">اختر حسابًا</option>
+        ${users.map((user) => `<option value="${esc(user.id)}" ${String(state.powerSelectedUserId) === String(user.id) ? 'selected' : ''}>${esc(user.name)} · ${esc(ROLE_LABELS[user.role] || user.role)}</option>`).join('')}</select></div>
+        <div><label for="fee-exemption-kind">نوع الإعفاء</label>
+        <select id="fee-exemption-kind" name="kind">
+          <option value="orders">عدد طلبات معفاة</option>
+          <option value="time">إعفاء لمدة</option>
+          <option value="percent">نسبة من الرسوم</option>
+          <option value="fixed">مبلغ ثابت من الرسوم</option>
+        </select></div>
+      </div>
+      <div class="two-cols">
+        <div><label for="fee-exemption-orders">عدد الطلبات</label>
+        <input id="fee-exemption-orders" name="orders" type="number" min="1" step="1" placeholder="مثال: 15"></div>
+        <div><label for="fee-exemption-amount">المبلغ أو النسبة</label>
+        <input id="fee-exemption-amount" name="amount" type="number" min="0" step="0.01" placeholder="حسب نوع الإعفاء"></div>
+      </div>
+      <label for="fee-exemption-expires">ينتهي إمتى؟</label>
+      <input id="fee-exemption-expires" name="expiresAt" type="datetime-local">
+      <label for="fee-exemption-reason">السبب</label>
+      <input id="fee-exemption-reason" name="reason" required maxlength="300" placeholder="مثال: مكافأة دعوة أو تعويض عن مشكلة">
+      <button class="btn">منح الإعفاء</button>
+    </form>
+  </section>
+  <section class="form-card"><h2>إعفاءات موجودة</h2>
+    ${exemptions.length ? exemptions.map((item) => `<div class="admin-line"><span>
+      <b>${esc(userName(item.userId || item.user_id))} · ${esc(FEE_EXEMPTION_KIND_LABELS[item.kind] || item.kind || 'إعفاء')}</b>
+      <small>${esc([item.orders ? `${item.orders} طلب` : '', item.amount !== undefined && item.amount !== null ? (item.kind === 'percent' ? `${item.amount}%` : egp(item.amount)) : '', item.expiresAt ? `ينتهي ${formatDateTime(item.expiresAt)}` : '', item.status, item.reason].filter(Boolean).join(' · '))}</small></span>
+      ${['revoked','expired','used'].includes(item.status) ? '' : `<button type="button" class="btn danger small-btn" data-action="power-revoke-exemption" data-id="${esc(item.id)}">إلغاء الإعفاء</button>`}
+    </div>`).join('') : '<p class="one-line">مفيش إعفاءات ظاهرة لسه.</p>'}
+  </section>` : ''}
+  <section class="form-card"><h2>تعديل رسوم طلب</h2>
+    ${support ? '<p class="one-line">خدمة العملاء تقدر تخفض رسوم طلب بنسبة لحد 50٪ بس، ولازم تكتب ملاحظة للمدير.</p>' : ''}
+    <form id="order-fee-adjustment-form" class="power-form">
+      <div class="two-cols">
+        <div><label for="fee-adjustment-order">رقم الطلب</label>
+        <input id="fee-adjustment-order" name="orderId" required list="power-order-ids" placeholder="رقم الطلب">
+        <datalist id="power-order-ids">${powerOrders().slice(0, 100).map((order) => `<option value="${esc(order.id)}">${esc(order.details || '')}</option>`).join('')}</datalist></div>
+        <div><label for="fee-adjustment-mode">التعديل</label>
+        <select id="fee-adjustment-mode" name="mode">
+          ${support ? '<option value="percent" selected>تخفيض بنسبة حتى 50٪</option>' : `<option value="waive">إعفاء كامل من الرسوم</option>
+          <option value="reduce">تخفيض بمبلغ</option>
+          <option value="refund">استرداد رسوم</option>
+          <option value="percent">تخفيض بنسبة</option>
+          <option value="fixed">رسوم ثابتة جديدة</option>`}
+        </select></div>
+      </div>
+      <div class="two-cols">
+        <div><label for="fee-adjustment-amount">المبلغ بالجنيه</label>
+        <input id="fee-adjustment-amount" name="amount" type="number" min="0" step="0.01" placeholder="حسب نوع التعديل" ${support ? 'disabled' : ''}></div>
+        <div><label for="fee-adjustment-percent">النسبة ٪${support ? ' <small>(الحد الأقصى 50٪)</small>' : ''}</label>
+        <input id="fee-adjustment-percent" name="percent" type="number" min="0" max="${support ? 50 : 100}" step="0.01" placeholder="${support ? 'لحد 50' : 'مثال: 50'}" ${support ? 'required' : ''}></div>
+      </div>
+      <label for="fee-adjustment-reason">السبب</label>
+      <input id="fee-adjustment-reason" name="reason" required maxlength="300" placeholder="سبب تعديل رسوم الطلب">
+      <label for="fee-adjustment-manager-note">ملاحظة للمدير${support ? ' <small>(إلزامية لخدمة العملاء)</small>' : ' <small>(اختيارية)</small>'}</label>
+      <textarea id="fee-adjustment-manager-note" name="managerNote" maxlength="1000" placeholder="اشرح للمدير ليه الرسوم اتخفضت" ${support ? 'required' : ''}></textarea>
+      <button class="btn">حفظ تعديل الرسوم</button>
+    </form>
+  </section>`;
+}
+async function downloadAccountingCsv() {
+  // The CSV may be served from the accounting endpoint itself or a .csv
+  // sibling; try the documented endpoint with a format flag first and
+  // only accept an actual CSV/text payload back.
+  const candidates = ['/api/admin/power/accounting?format=csv', '/api/admin/power/accounting.csv', '/api/admin/power/accounting/export.csv'];
+  let lastError = null;
+  for (const path of candidates) {
+    try {
+      await downloadApiFile(path, 'ingobia-accounting.csv', { expect: 'csv', errorMessage: 'تعذر تنزيل المحاسبة. جرّب تاني.' });
+      return;
+    } catch (error) {
+      lastError = error;
+      if (![400, 404, 405, 406].includes(error?.status) && error?.status) throw error;
+    }
+  }
+  throw lastError || new Error('تعذر تنزيل المحاسبة. جرّب تاني.');
+}
 function adminView() {
+  if (!state.user) return authView();
+  const allowed = POWER_SECTIONS.filter(([key]) => canPowerSection(key));
+  if (!allowed.length) return '<div class="empty-card"><b>الإدارة مش متاحة للحساب ده</b><small>لو ده غلط، كلّم خدمة العملاء.</small><button type="button" class="btn light small-btn" data-view="support">خدمة العملاء</button></div>';
+  const section = effectivePowerSection();
+  const content = {
+    overview: powerOverviewHtml,
+    users: powerUsersHtml,
+    orders: powerOrderActionsHtml,
+    capabilities: powerCapabilitiesHtml,
+    accounting: powerAccountingHtml,
+    support: () => supportInboxHtml(true),
+    exemptions: powerExemptionsHtml,
+  }[section]();
+  return `<section class="page-title"><small>${esc(ROLE_LABELS[state.user.role] || 'الإدارة')}</small><h1>أهلًا ${esc(state.user.name)}</h1></section>
+    <nav class="power-tabs" aria-label="أقسام الإدارة">${allowed.map(([key, label]) => `<button type="button" data-action="power-section" data-section="${key}" class="${section === key ? 'active' : ''}" aria-pressed="${section === key}">${label}</button>`).join('')}</nav>
+    ${state.powerError ? `<div class="notice-card compact" role="alert"><b>في بيانات ما اتحدثتش</b><p>${esc(state.powerError)}</p><button type="button" class="btn light small-btn" data-action="power-refresh">حاول تاني</button></div>` : ''}
+    ${state.powerLoading && state.powerOverview === null && section !== 'support' ? '<p class="one-line" role="status">بنحمّل بيانات الإدارة…</p>' : ''}
+    ${content}`;
+}
+
+function legacyAdminView() {
   if (!PRIVILEGED_ROLES.includes(state.user?.role) || !state.admin) return '<div class="empty-card"><b>الإدارة مش متاحة للحساب ده</b></div>';
   const d = state.admin;
   const isAdmin = state.user.role === 'admin';
@@ -1858,7 +2857,7 @@ function privacyView() {
       <li>بيانات تقنية وتشغيلية لازمة للأمان ومنع إساءة الاستخدام، مثل سجلات تسجيل الدخول وإجراءات الحساب والطلب.</li>
     </ul>
     <h2>الموقع الجغرافي</h2>
-    <p>لا نطلب موقع جهازك إلا عند اختيارك زر تحديد الموقع. يمكنك كتابة العنوان يدويًا بدلًا من ذلك. تُستخدم إحداثيات الاستلام والتوصيل أو الركوب والوجهة لتنفيذ الطلب وحساب المسافة عند توفرها.</p>
+    <p>لا نطلب موقع جهازك إلا عند اختيارك زر تحديد الموقع، ولا نتتبع موقعك باستمرار. عند ضغطك زر تحديد الموقع فقط، قد تُرسل الإحداثيات إلى OpenStreetMap/Nominatim للحصول على نص العنوان المقابل لها. يمكنك كتابة العنوان يدويًا بدلًا من ذلك في أي وقت. تُستخدم إحداثيات الاستلام والتوصيل أو الركوب والوجهة لتنفيذ الطلب وحساب المسافة عند توفرها.</p>
     <h2>أغراض الاستخدام</h2>
     <ul>
       <li>إنشاء الحساب وتأمينه وتمييز العميل عن الكابتن.</li>
@@ -2055,8 +3054,13 @@ function render(preserveFocus = true) {
     profileData: profileDataView, profileAddresses: profileAddressesView, profilePassengers: profilePassengersView,
     notifications: notificationsView, myComplaints: myComplaintsView, myTrust: myTrustView,
     referral: referralView, coupons: couponsView, helpPolicies: helpPoliciesView, privacyData: privacyDataView,
+    support: supportView, sessions: sessionsView,
   };
   try {
+    if (state.user) {
+      const subset = profileCacheSubset(state.user);
+      if (subset && safeStorageGet(PROFILE_CACHE_KEY) !== JSON.stringify(subset)) cacheProfile(state.user);
+    }
     app.innerHTML = shell((views[state.view] || homeView)());
   } catch (error) {
     console.error('Ingobia render failed', error);
@@ -2082,6 +3086,48 @@ function geoErrorMessage(error) {
   if (error?.code === 3) return 'تحديد الموقع أخذ وقتًا طويلًا. جرّب تاني أو اكتب العنوان يدويًا.';
   return 'معرفناش نحدد الموقع دلوقتي. اكتب العنوان يدويًا.';
 }
+const GPS_PLACEHOLDER = /^\s*(موقعي الحالي|موقع GPS\s*:.*)?\s*$/;
+function showGeoAttribution(prefix, attribution) {
+  if (!attribution || !state.geoStatus[prefix]) return;
+  state.geoStatus[prefix] = { ...state.geoStatus[prefix], attribution };
+  const el = document.querySelector(`[data-geo-status="${prefix}"]`);
+  if (el && !el.querySelector('.geo-attribution')) {
+    const small = document.createElement('small');
+    small.className = 'geo-attribution'; small.dir = 'ltr'; small.textContent = attribution;
+    el.appendChild(small);
+  }
+}
+async function reverseGeocode(prefix, lat, lng) {
+  if (!state.user) return; // signed-in only; guests keep manual/GPS label
+  let data;
+  try {
+    data = await api(`/api/places/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`);
+  } catch { return; } // address text is a bonus; never break the pin flow
+  const address = String(data?.address || '').trim();
+  showGeoAttribution(prefix, data?.attribution || '© OpenStreetMap contributors');
+  if (!address || data?.fallback) return;
+  if (prefix === 'home') {
+    if (Number(state.location?.lat) !== lat || Number(state.location?.lng) !== lng) return;
+    if (!GPS_PLACEHOLDER.test(state.location?.label || '')) return;
+    setSavedLocation(address, lat, lng, false);
+    const input = document.getElementById('manual-location');
+    if (input && GPS_PLACEHOLDER.test(input.value)) input.value = address;
+    return;
+  }
+  if (prefix === 'address') {
+    if (Number(state.addressPin?.lat) !== lat || Number(state.addressPin?.lng) !== lng) return;
+    const input = document.querySelector('#saved-address-form [name="address"]');
+    if (input && GPS_PLACEHOLDER.test(input.value)) input.value = address;
+    return;
+  }
+  if (Number(state.draft[`${prefix}Lat`]) !== lat || Number(state.draft[`${prefix}Lng`]) !== lng) return;
+  if (!GPS_PLACEHOLDER.test(state.draft[`${prefix}Address`] || '')) return;
+  state.draft[`${prefix}Address`] = address;
+  // Pin stays unconfirmed: the user still reviews and confirms it.
+  saveDraft();
+  const input = document.getElementById(`${prefix}-address`);
+  if (input && GPS_PLACEHOLDER.test(input.value)) input.value = address;
+}
 function geolocate(prefix) {
   const manualTarget = prefix === 'home' ? document.getElementById('manual-location')
     : prefix === 'address' ? document.querySelector('#saved-address-form [name="address"]')
@@ -2097,16 +3143,33 @@ function geolocate(prefix) {
     const lat = position.coords.latitude; const lng = position.coords.longitude;
     const accuracy = Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : '';
     const accuracyText = accuracy ? ` دقة الموقع حوالي ${Math.round(accuracy)} متر.` : '';
+    const lowAccuracy = accuracy !== '' && accuracy > 100;
+    const lowAccuracyText = lowAccuracy ? ' الدقة ضعيفة، راجع الدبوس/العنوان.' : '';
+    const geoKind = lowAccuracy ? 'warn' : 'success';
     if (prefix === 'home') {
-      setSavedLocation('موقعي الحالي', lat, lng, false);
-      state.geoStatus.home = { kind: 'success', message: `اتحدد موقعك.${accuracyText} أكّد الدبوس داخل الطلب قبل الإرسال، أو عدّل العنوان يدويًا.` };
+      const previousLabel = document.getElementById('manual-location')?.value ?? state.location?.label ?? '';
+      setSavedLocation(GPS_PLACEHOLDER.test(previousLabel) ? 'موقعي الحالي' : previousLabel.trim(), lat, lng, false);
+      state.geoStatus.home = { kind: geoKind, message: `اتحدد موقعك.${accuracyText}${lowAccuracyText} أكّد الدبوس داخل الطلب قبل الإرسال، أو عدّل العنوان يدويًا.` };
       state.locationEdit = true; render(false); toast('اتحدد موقعك. راجع العنوان');
+      reverseGeocode('home', lat, lng).catch(() => {});
       return;
     }
     if (prefix === 'address') {
+      const before = document.getElementById('saved-address-form');
+      const kept = before ? Object.fromEntries(['label', 'kind', 'address', 'notes'].map((name) => [name, before.querySelector(`[name="${name}"]`)?.value || ''])) : {};
+      const keptDefault = Boolean(before?.querySelector('[name="isDefault"]')?.checked);
       state.addressPin = { lat, lng, accuracy };
-      state.geoStatus.address = { kind: 'success', message: `اتحدد دبوس العنوان.${accuracyText} اكتب العنوان وأكّد الدبوس قبل الحفظ.` };
-      render(false); document.querySelector('#saved-address-form [name="address"]')?.focus(); return;
+      state.geoStatus.address = { kind: geoKind, message: `اتحدد دبوس العنوان.${accuracyText}${lowAccuracyText} اكتب العنوان وأكّد الدبوس قبل الحفظ.` };
+      render(false);
+      const form = document.getElementById('saved-address-form');
+      if (form) {
+        form.closest('details')?.setAttribute('open', '');
+        for (const [name, value] of Object.entries(kept)) { const el = form.querySelector(`[name="${name}"]`); if (el) el.value = value; }
+        const def = form.querySelector('[name="isDefault"]'); if (def) def.checked = keptDefault;
+      }
+      document.querySelector('#saved-address-form [name="address"]')?.focus();
+      reverseGeocode('address', lat, lng).catch(() => {});
+      return;
     }
     syncDraftFromForm();
     state.draft[`${prefix}Lat`] = lat;
@@ -2115,9 +3178,10 @@ function geolocate(prefix) {
     state.draft[`${prefix}PinConfirmed`] = '';
     state.draft[`${prefix}SavedAddressId`] = '';
     if (!state.draft[`${prefix}Address`]) state.draft[`${prefix}Address`] = `موقع GPS: ${lat.toFixed(6)}, ${lng.toFixed(6)}`;
-    state.geoStatus[prefix] = { kind: 'success', message: `اتحدد موقعك.${accuracyText} راجع العنوان المكتوب وأكّد الدبوس.` };
+    state.geoStatus[prefix] = { kind: geoKind, message: `اتحدد موقعك.${accuracyText}${lowAccuracyText} راجع العنوان المكتوب وأكّد الدبوس.` };
     saveDraft(); render(false);
     document.getElementById(`${prefix}-pin-confirmed`)?.focus();
+    reverseGeocode(prefix, lat, lng).catch(() => {});
   }, (error) => {
     const message = geoErrorMessage(error);
     state.geoStatus[prefix] = { kind: 'error', message };
@@ -2141,6 +3205,26 @@ document.addEventListener('invalid', (event) => {
   showFieldError(field, message);
 }, true);
 document.addEventListener('input', (event) => {
+  if (event.target.id === 'support-search') {
+    state.supportQuery = event.target.value;
+    const list = document.getElementById('support-thread-list');
+    if (list) list.innerHTML = supportThreadListHtml();
+  }
+  if (event.target.id === 'support-message-body') state.supportDraft = event.target.value;
+  if (event.target.id === 'support-new-subject') state.supportNewDraft.subject = event.target.value;
+  if (event.target.id === 'support-new-body') state.supportNewDraft.body = event.target.value;
+  if (event.target.id === 'power-user-search') {
+    state.powerUserQuery = event.target.value;
+    const list = document.getElementById('power-users-list');
+    if (list) list.innerHTML = powerUsersListHtml();
+  }
+  if (event.target.id === 'power-capability-search') {
+    state.powerCapabilityQuery = event.target.value;
+    const matrix = document.getElementById('capability-matrix');
+    if (matrix) matrix.innerHTML = capabilityMatrixHtml();
+  }
+  if (event.target.id === 'power-capability-reason') state.powerCapabilityReason = event.target.value;
+  if (event.target.id === 'power-capability-expires') state.powerCapabilityExpiresAt = event.target.value;
   if (event.target.id === 'home-query') {
     state.homeQuery = event.target.value;
     const clear = event.target.form?.querySelector('[data-action="clear-home-search"]');
@@ -2176,7 +3260,70 @@ document.addEventListener('input', (event) => {
   }
 });
 
-document.addEventListener('change', (event) => {
+document.addEventListener('change', async (event) => {
+  if (event.target.id === 'support-status-filter') {
+    state.supportStatusFilter = event.target.value;
+    const list = document.getElementById('support-thread-list');
+    if (list) list.innerHTML = supportThreadListHtml();
+    return;
+  }
+  if (event.target.id === 'support-new-category') state.supportNewDraft.category = event.target.value;
+  if (event.target.id === 'support-new-order') state.supportNewDraft.orderId = event.target.value;
+  if (event.target.id === 'support-internal') {
+    state.supportInternal = event.target.checked;
+    const body = document.getElementById('support-message-body');
+    if (body) body.placeholder = state.supportInternal ? 'اكتب ملاحظة للفريق بس…' : 'اكتب رسالتك…';
+    const submit = event.target.form?.querySelector('button:not([type])');
+    if (submit) submit.textContent = state.supportInternal ? 'احفظ الملاحظة الداخلية' : 'ابعت الرسالة';
+    return;
+  }
+  if (event.target.id === 'power-subject-type') {
+    state.powerSubjectType = event.target.value;
+    state.powerSubjectId = state.powerSubjectType === 'user' ? (powerUsers()[0]?.id || '') : 'support';
+    render(false); return;
+  }
+  if (event.target.id === 'power-subject-id') { state.powerSubjectId = event.target.value; render(false); return; }
+  if (event.target.id === 'power-order-action-type') {
+    const action = event.target.value;
+    const captain = document.getElementById('power-order-action-captain');
+    const percent = document.getElementById('power-order-action-percent');
+    const managerNote = document.getElementById('power-order-action-manager-note');
+    if (captain) captain.required = action === 'reassign';
+    if (percent) percent.required = action === 'refund_fee';
+    if (managerNote) managerNote.required = action === 'refund_fee' && isSupportRole();
+    return;
+  }
+  if (event.target.classList?.contains('capability-toggle')) {
+    const toggle = event.target;
+    const capability = toggle.dataset.capability;
+    const subjectType = document.getElementById('power-subject-type')?.value || state.powerSubjectType;
+    const subjectId = document.getElementById('power-subject-id')?.value || state.powerSubjectId;
+    const reason = (document.getElementById('power-capability-reason')?.value || state.powerCapabilityReason || '').trim();
+    const expiresRaw = document.getElementById('power-capability-expires')?.value || state.powerCapabilityExpiresAt;
+    if (!subjectId) { toggle.checked = !toggle.checked; toast('اختر الحساب أو الدور الأول'); return; }
+    if (!reason) { toggle.checked = !toggle.checked; toast('اكتب سبب تغيير الصلاحية'); document.getElementById('power-capability-reason')?.focus(); return; }
+    if (!toggle.checked && capability.includes('capabilit')
+      && !confirm('سحب صلاحية إدارة الصلاحيات ممكن يقفل باب الإدارة. متأكد؟')) {
+      toggle.checked = true; return;
+    }
+    toggle.disabled = true;
+    try {
+      await api('/api/admin/power/capabilities', { method: 'POST', body: {
+        subjectType, subjectId, capability,
+        action: toggle.checked ? 'grant' : 'revoke',
+        reason,
+        expiresAt: toggle.checked && expiresRaw ? new Date(expiresRaw).toISOString() : null,
+      } });
+      toast(toggle.checked ? 'اتمنحت الصلاحية' : 'اتسحبت الصلاحية');
+      await loadPowerOverview({ silent: true }).catch(() => {});
+      await loadMe({ retries: 1 }).catch(() => {});
+      render(false);
+    } catch (error) {
+      toggle.checked = !toggle.checked;
+      toast(friendlyErrorMessage(error, 'تعذر تغيير الصلاحية. جرّب تاني.'));
+    } finally { toggle.disabled = false; }
+    return;
+  }
   const savedSel = event.target.closest?.('[data-saved-address-prefix]');
   if (savedSel) {
     syncDraftFromForm(); const prefix = savedSel.dataset.savedAddressPrefix;
@@ -2395,13 +3542,101 @@ document.addEventListener('click', async (event) => {
       }
       return;
     }
+    if (action === 'sessions-refresh') { button.disabled = true; await loadSessions(); return; }
+    if (action === 'revoke-session') {
+      if (!confirm('تقفل دخول الجهاز ده؟ هيحتاج يسجل دخول من جديد.')) return;
+      button.disabled = true;
+      await api(`/api/me/sessions/${encodeURIComponent(button.dataset.id)}`, { method: 'DELETE' });
+      await loadSessions(); toast('اتقفل دخول الجهاز'); return;
+    }
+    if (action === 'revoke-other-sessions') {
+      if (!confirm('تقفل دخول كل الأجهزة التانية وتفضل داخل من جهازك الحالي؟')) return;
+      button.disabled = true;
+      await api('/api/me/sessions/revoke-others', { method: 'POST', body: {} });
+      await loadSessions(); toast('اتقفلت كل الأجهزة التانية'); return;
+    }
+    if (action === 'support-refresh') {
+      button.disabled = true;
+      if (state.supportThread?.id && state.view === 'support') await openSupportThread(state.supportThread.id);
+      else await loadSupportThreads();
+      return;
+    }
+    if (action === 'open-support-thread') {
+      button.disabled = true;
+      state.supportDraft = ''; state.supportInternal = false;
+      if (state.view !== 'support') setView('support');
+      await openSupportThread(button.dataset.id);
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    if (action === 'support-back') {
+      state.supportThread = null; state.supportMessages = []; state.supportCannedReplies = [];
+      state.supportDraft = ''; state.supportInternal = false;
+      render(false); await loadSupportThreads({ silent: true }); return;
+    }
+    if (action === 'support-claim') {
+      button.disabled = true;
+      await api(`/api/support/threads/${encodeURIComponent(state.supportThread.id)}/claim`, { method: 'POST', body: {} });
+      await openSupportThread(state.supportThread.id, { silent: true });
+      await loadSupportThreads({ silent: true, renderAfter: false });
+      render(false); toast('بقيت مسؤول عن المحادثة'); return;
+    }
+    if (action === 'support-canned') {
+      const text = cannedReplyText(state.supportCannedReplies[Number(button.dataset.index)]);
+      const body = document.getElementById('support-message-body');
+      if (body && text) { body.value = text; state.supportDraft = text; body.focus(); }
+      return;
+    }
+    if (action === 'power-section') {
+      state.powerSection = button.dataset.section;
+      render(false); window.scrollTo({ top: 0 });
+      if (state.powerOverview === null) loadPowerOverview().catch(() => {});
+      if (['accounting', 'exemptions'].includes(state.powerSection) && state.powerAccounting === null) loadPowerAccounting().catch(() => {});
+      if (state.powerSection === 'support' && state.supportThreads === null) loadSupportThreads().catch(() => {});
+      return;
+    }
+    if (action === 'power-refresh' || action === 'accounting-refresh') {
+      button.disabled = true;
+      await loadPowerOverview({ silent: true }).catch(() => {});
+      if (['accounting', 'exemptions'].includes(effectivePowerSection())) await loadPowerAccounting({ silent: true }).catch(() => {});
+      if (effectivePowerSection() === 'support') await loadSupportThreads({ silent: true, renderAfter: false }).catch(() => {});
+      render(false); return;
+    }
+    if (action === 'power-select-user') {
+      state.powerSelectedUserId = String(state.powerSelectedUserId) === String(button.dataset.id) ? '' : button.dataset.id;
+      render(false);
+      document.querySelector('.power-user-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (action === 'power-contact-user') {
+      state.powerSelectedUserId = button.dataset.id;
+      render(false);
+      document.getElementById('power-contact-subject')?.focus();
+      document.querySelector('.power-user-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (action === 'power-revoke-exemption') {
+      const reason = prompt('سبب إلغاء الإعفاء');
+      if (!reason) return;
+      button.disabled = true;
+      await api(`/api/admin/power/fee-exemptions/${encodeURIComponent(button.dataset.id)}/revoke`, { method: 'POST', body: { reason } });
+      await loadPowerOverview({ silent: true }).catch(() => {});
+      await loadPowerAccounting({ silent: true }).catch(() => {});
+      render(false); toast('اتلغى الإعفاء'); return;
+    }
+    if (action === 'accounting-csv') {
+      button.disabled = true;
+      await downloadAccountingCsv();
+      toast('نزل ملف المحاسبة'); return;
+    }
     button.disabled = true;
     if (action === 'switch-role') {
       const result = await api('/api/me/active-role', { method: 'POST', body: { role: button.dataset.role } });
-      // Role switch rotates the session token; adopt the replacement or the
-      // next request would use the revoked token.
-      if (result.token) { state.token = result.token; safeStorageSet('ingobia_token', state.token); }
-      state.user = result.user; state.points = result.points; state.admin = null; state.adminDocumentPreview = null;
+      // Role switch rotates the session tokens; adopt the replacements or
+      // the next request would use the revoked ones.
+      adoptAuthResult(result);
+      state.admin = null; state.adminDocumentPreview = null;
+      state.powerOverview = null; state.powerAccounting = null; state.supportThread = null;
       await loadOrders();
       if (state.user.role === 'captain' && captainProfileIncomplete()) setView('profile');
       else if (PRIVILEGED_ROLES.includes(state.user.role)) setView('admin');
@@ -2413,8 +3648,9 @@ document.addEventListener('click', async (event) => {
       await window.ingobiaNativeNotifications?.unregister?.().catch(() => {});
       await api('/api/auth/logout', { method: 'POST', body: {} }).catch(() => {});
       await window.ingobiaGoogleSignOut?.().catch(() => {});
-      state.token=''; state.user=null; state.myOrders=[]; state.openOrders=[]; state.admin=null; state.savedAddresses=[]; state.recentPlaces=[]; state.geoStatus={}; state.addressPin=null; state.savedPassengers=[]; state.captainDocuments=[]; state.captainDocumentUploadsEnabled=false; state.myComplaints=[]; state.adminDocumentPreview=null;
-      safeStorageRemove('ingobia_token'); clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null; notifyAuthChanged(); setView('home');
+      clearSessionLocal();
+      state.savedAddresses=[]; state.recentPlaces=[]; state.geoStatus={}; state.addressPin=null; state.savedPassengers=[]; state.captainDocuments=[]; state.captainDocumentUploadsEnabled=false; state.myComplaints=[]; state.myCoupons=null;
+      clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null; setView('home');
     }
     if (action === 'search-places') {
       syncDraftFromForm();
@@ -2486,10 +3722,7 @@ document.addEventListener('click', async (event) => {
       await refresh('اتسجلت موافقتك على النسخة الحالية');
     }
     if (action === 'export-my-data') {
-      const response = await fetch(`${state.apiBase}/api/me/export`, { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} });
-      if (!response.ok || !(response.headers.get('content-type') || '').includes('application/json')) throw new Error('تعذر تنزيل بياناتك دلوقتي. جرّب تاني.');
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement('a'); link.href = url; link.download = 'ingobia-my-data.json'; link.click(); URL.revokeObjectURL(url);
+      await downloadApiFile('/api/me/export', 'ingobia-my-data.json', { expect: 'json', errorMessage: 'تعذر تنزيل بياناتك دلوقتي. جرّب تاني.' });
       toast('نزلت نسخة بياناتك');
     }
     if (action === 'delete-captain-document') {
@@ -2504,10 +3737,7 @@ document.addEventListener('click', async (event) => {
     }
     if (action === 'delete-passenger') { await api(`/api/me/passengers/${button.dataset.id}`, { method: 'DELETE' }); await refresh('اتحذف الراكب المحفوظ'); }
     if (action === 'admin-export') {
-      const response = await fetch(`${state.apiBase}/api/admin/export/${button.dataset.dataset}.csv`, { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} });
-      if (!response.ok) throw new Error('تعذر تنزيل التقرير');
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement('a'); link.href = url; link.download = `ingobia-${button.dataset.dataset}.csv`; link.click(); URL.revokeObjectURL(url);
+      await downloadApiFile(`/api/admin/export/${button.dataset.dataset}.csv`, `ingobia-${button.dataset.dataset}.csv`, { expect: 'csv', errorMessage: 'تعذر تنزيل التقرير' });
     }
     if (action === 'admin-request-verification-changes' || action === 'admin-reject-verification') {
       const note = prompt(action === 'admin-reject-verification' ? 'سبب رفض التحقق' : 'التعديل المطلوب من الكابتن');
@@ -2595,6 +3825,203 @@ document.addEventListener('submit', async (event) => {
     }
     if (form.id === 'saved-passenger-form') {
       await api('/api/me/passengers', { method:'POST', body:data }); await refresh('اتحفظ الراكب'); return;
+    }
+    if (form.id === 'support-new-form') {
+      const result = await api('/api/support/threads', { method: 'POST', body: {
+        subject: String(data.subject || '').trim(),
+        body: String(data.body || '').trim(),
+        category: data.category || 'general',
+        orderId: data.orderId || null,
+      } });
+      state.supportNewDraft = { subject: '', body: '', category: 'general', orderId: '' };
+      await loadSupportThreads({ silent: true, renderAfter: false }).catch(() => {});
+      const threadId = result.thread?.id || result.id;
+      if (threadId) await openSupportThread(threadId, { silent: true });
+      render(false);
+      toast('وصلت رسالتك لخدمة العملاء');
+      return;
+    }
+    if (form.id === 'power-contact-form') {
+      const result = await api('/api/support/threads', { method: 'POST', body: {
+        userId: form.dataset.user,
+        subject: String(data.subject || '').trim(),
+        body: String(data.body || '').trim(),
+        orderId: String(data.orderId || '').trim() || null,
+      } });
+      await loadSupportThreads({ silent: true, renderAfter: false }).catch(() => {});
+      const threadId = result.thread?.id || result.id;
+      if (threadId) await openSupportThread(threadId, { silent: true });
+      setView('support');
+      toast('اتبعتت رسالتك للمستخدم');
+      return;
+    }
+    if (form.id === 'support-message-form') {
+      const internal = Boolean(isSupportStaff() && data.internal);
+      await api(`/api/support/threads/${encodeURIComponent(state.supportThread.id)}/messages`, {
+        method: 'POST', body: { body: String(data.body || '').trim(), internal },
+      });
+      state.supportDraft = ''; state.supportInternal = false;
+      await openSupportThread(state.supportThread.id, { silent: true });
+      await loadSupportThreads({ silent: true, renderAfter: false }).catch(() => {});
+      render(false);
+      toast(internal ? 'اتحفظت الملاحظة الداخلية' : 'اتبعتت رسالتك');
+      return;
+    }
+    if (form.id === 'support-transfer-form') {
+      await api(`/api/support/threads/${encodeURIComponent(state.supportThread.id)}/transfer`, {
+        method: 'POST', body: { assigneeId: data.assigneeId },
+      });
+      await openSupportThread(state.supportThread.id, { silent: true });
+      await loadSupportThreads({ silent: true, renderAfter: false }).catch(() => {});
+      render(false); toast('اتحولت المحادثة'); return;
+    }
+    if (form.id === 'support-status-form') {
+      await api(`/api/support/threads/${encodeURIComponent(state.supportThread.id)}/status`, {
+        method: 'POST', body: { status: data.status },
+      });
+      await openSupportThread(state.supportThread.id, { silent: true });
+      await loadSupportThreads({ silent: true, renderAfter: false }).catch(() => {});
+      render(false); toast('اتحدثت حالة المحادثة'); return;
+    }
+    if (form.id === 'power-user-mode-form') {
+      const roles = new FormData(form).getAll('roles').map(String);
+      if (!roles.length) { toast('اختار وضع واحد على الأقل'); return; }
+      if (!roles.includes(data.activeRole)) { toast('الوضع الحالي لازم يكون من الأوضاع المسموحة'); return; }
+      await api(`/api/admin/power/users/${encodeURIComponent(form.dataset.user)}/action`, { method: 'POST', body: {
+        action: 'mode', roles, activeRole: data.activeRole, reason: String(data.reason || '').trim(),
+      } });
+      await loadPowerOverview({ silent: true }).catch(() => {});
+      await loadMe({ retries: 1 }).catch(() => {});
+      await loadOrders().catch(() => {});
+      render(false); toast('اتحدثت أوضاع الحساب'); return;
+    }
+    if (form.id === 'power-user-action-form') {
+      const action = data.action;
+      const permanent = data.duration === 'permanent';
+      const reason = String(data.reason || '').trim();
+      if (['ban', 'close'].includes(action) && !reason) { toast('اكتب سبب الحظر أو الإغلاق'); return; }
+      if (['ban', 'close', 'revoke_sessions'].includes(action)
+        && !confirm(action === 'revoke_sessions' ? 'تنهي كل جلسات الحساب ده؟' : 'تنفذ الإجراء ده على الحساب؟')) return;
+      await api(`/api/admin/power/users/${encodeURIComponent(form.dataset.user)}/action`, { method: 'POST', body: {
+        action,
+        durationHours: ['ban', 'close'].includes(action) && !permanent ? Number(data.duration) : null,
+        permanent: ['ban', 'close'].includes(action) ? permanent : false,
+        reason,
+      } });
+      await loadPowerOverview({ silent: true }).catch(() => {});
+      await loadOrders().catch(() => {});
+      render(false);
+      toast({ ban: 'اتحظر الحساب', close: 'اتقفل الحساب', reactivate: 'رجع الحساب نشط', revoke_sessions: 'انتهت جلسات الحساب', force_profile: 'طلبنا استكمال البيانات' }[action] || 'اتنفذ الإجراء');
+      return;
+    }
+    if (form.id === 'power-order-action-form') {
+      const action = data.action;
+      const orderId = String(data.orderId || '').trim();
+      const reason = String(data.reason || '').trim();
+      const captainId = String(data.captainId || '').trim();
+      const percent = data.percent === '' || data.percent === undefined ? null : Number(data.percent);
+      const managerNote = String(data.managerNote || '').trim();
+      if (!orderId) { toast('اكتب رقم الطلب'); document.getElementById('power-order-action-order')?.focus(); return; }
+      if (!reason) { toast('اكتب سبب الإجراء'); document.getElementById('power-order-action-reason')?.focus(); return; }
+      if (action === 'reassign' && !captainId) { toast('اختار الكابتن الجديد'); document.getElementById('power-order-action-captain')?.focus(); return; }
+      if (action === 'refund_fee') {
+        if (!(percent > 0)) { toast('اكتب نسبة تخفيض الرسوم'); document.getElementById('power-order-action-percent')?.focus(); return; }
+        if (isSupportRole() && percent > 50) { toast('خدمة العملاء تقدر تخفض الرسوم لحد 50٪ بس'); document.getElementById('power-order-action-percent')?.focus(); return; }
+        if (percent > 100) { toast('النسبة ما تزيدش عن 100٪'); document.getElementById('power-order-action-percent')?.focus(); return; }
+        if (isSupportRole() && !managerNote) { toast('اكتب ملاحظة للمدير، هي إلزامية لخدمة العملاء'); document.getElementById('power-order-action-manager-note')?.focus(); return; }
+      }
+      if (['cancel', 'refund_fee'].includes(action)
+        && !confirm(action === 'cancel' ? 'تلغي الطلب ده؟' : 'تنفذ تخفيض/استرداد رسوم الطلب ده؟')) return;
+      const body = {
+        action, reason,
+        captainId: action === 'reassign' ? captainId : null,
+        percent: action === 'refund_fee' ? percent : null,
+        managerNote: managerNote || null,
+      };
+      const signature = `${orderId}:${JSON.stringify(body)}`;
+      if (state.orderActionAttempt?.signature !== signature) {
+        state.orderActionAttempt = { signature, idempotencyKey: idempotencyKey() };
+      }
+      await api(`/api/admin/power/orders/${encodeURIComponent(orderId)}/action`, {
+        method: 'POST', body: { ...body, idempotencyKey: state.orderActionAttempt.idempotencyKey },
+      });
+      state.orderActionAttempt = null;
+      await loadPowerOverview({ silent: true }).catch(() => {});
+      await loadPowerAccounting({ silent: true }).catch(() => {});
+      await loadOrders().catch(() => {});
+      render(false);
+      toast({ cancel: 'اتلغى الطلب', reassign: 'اتعاد إسناد الطلب', escalate: 'اتصعّد الطلب للمدير', refund_fee: 'اتخفضت رسوم الطلب' }[action] || 'اتنفذ إجراء الطلب');
+      return;
+    }
+    if (form.id === 'fee-exemption-form') {
+      const body = {
+        userId: data.userId, kind: data.kind,
+        amount: data.amount === '' || data.amount === undefined ? null : Number(data.amount),
+        orders: data.orders === '' || data.orders === undefined ? null : Number(data.orders),
+        expiresAt: data.expiresAt ? new Date(data.expiresAt).toISOString() : null,
+        reason: String(data.reason || '').trim(),
+      };
+      if (body.kind === 'orders' && !(body.orders > 0)) { toast('اكتب عدد الطلبات المعفاة'); return; }
+      if (body.kind === 'time' && !body.expiresAt) { toast('اختار تاريخ انتهاء الإعفاء'); return; }
+      if (['percent', 'fixed'].includes(body.kind) && !(body.amount > 0)) { toast('اكتب قيمة الإعفاء'); return; }
+      const signature = JSON.stringify(body);
+      if (state.feeExemptionAttempt?.signature !== signature) {
+        state.feeExemptionAttempt = { signature, idempotencyKey: idempotencyKey() };
+      }
+      await api('/api/admin/power/fee-exemptions', { method: 'POST', body: { ...body, idempotencyKey: state.feeExemptionAttempt.idempotencyKey } });
+      state.feeExemptionAttempt = null;
+      await loadPowerOverview({ silent: true }).catch(() => {});
+      await loadPowerAccounting({ silent: true }).catch(() => {});
+      render(false); toast('اتمنح إعفاء الرسوم'); return;
+    }
+    if (form.id === 'order-fee-adjustment-form') {
+      const body = {
+        mode: isSupportRole() ? 'percent' : data.mode,
+        amount: data.amount === '' || data.amount === undefined ? null : Number(data.amount),
+        percent: data.percent === '' || data.percent === undefined ? null : Number(data.percent),
+        reason: String(data.reason || '').trim(),
+        managerNote: String(data.managerNote || '').trim() || null,
+      };
+      if (isSupportRole()) {
+        if (!(body.percent > 0)) { toast('اكتب نسبة التخفيض'); document.getElementById('fee-adjustment-percent')?.focus(); return; }
+        if (body.percent > 50) { toast('خدمة العملاء تقدر تخفض الرسوم لحد 50٪ بس'); document.getElementById('fee-adjustment-percent')?.focus(); return; }
+        if (!body.managerNote) { toast('اكتب ملاحظة للمدير، هي إلزامية لخدمة العملاء'); document.getElementById('fee-adjustment-manager-note')?.focus(); return; }
+        body.amount = null;
+      }
+      if (['reduce', 'refund', 'fixed'].includes(body.mode) && !(body.amount >= 0)) { toast('اكتب مبلغ التعديل'); return; }
+      if (body.mode === 'percent' && !(body.percent > 0)) { toast('اكتب نسبة التخفيض'); return; }
+      if (body.percent !== null && body.percent > 100) { toast('النسبة ما تزيدش عن 100٪'); return; }
+      const signature = `${data.orderId}:${JSON.stringify(body)}`;
+      if (state.feeAdjustmentAttempt?.signature !== signature) {
+        state.feeAdjustmentAttempt = { signature, idempotencyKey: idempotencyKey() };
+      }
+      await api(`/api/admin/power/orders/${encodeURIComponent(data.orderId)}/fee-adjustment`, {
+        method: 'POST', body: { ...body, idempotencyKey: state.feeAdjustmentAttempt.idempotencyKey },
+      });
+      state.feeAdjustmentAttempt = null;
+      await loadPowerOverview({ silent: true }).catch(() => {});
+      await loadPowerAccounting({ silent: true }).catch(() => {});
+      render(false); toast('اتعدلت رسوم الطلب'); return;
+    }
+    if (form.id === 'accounting-adjustment-form') {
+      const body = {
+        userId: data.userId || null,
+        orderId: String(data.orderId || '').trim() || null,
+        type: String(data.type || '').trim(),
+        amount: Number(data.amount),
+        reason: String(data.reason || '').trim(),
+      };
+      const signature = JSON.stringify(body);
+      if (state.accountingAttempt?.signature !== signature) {
+        state.accountingAttempt = { signature, idempotencyKey: idempotencyKey() };
+      }
+      await api('/api/admin/power/accounting/adjustments', {
+        method: 'POST', body: { ...body, idempotencyKey: state.accountingAttempt.idempotencyKey },
+      });
+      state.accountingAttempt = null;
+      await loadPowerAccounting({ silent: true }).catch(() => {});
+      await loadPowerOverview({ silent: true }).catch(() => {});
+      render(false); toast('اتسجلت التسوية'); return;
     }
     if (form.id === 'customer-profile-form') {
       const { address, ...profile } = data;
@@ -2726,8 +4153,9 @@ document.addEventListener('submit', async (event) => {
       if (!confirm('متأكد؟ حذف الحساب نهائي ولا يمكن التراجع عنه.')) return;
       await api('/api/me/delete-account', { method: 'POST', body: { confirmation: data.confirmation } });
       await window.ingobiaGoogleSignOut?.().catch(() => {});
-      state.token=''; state.user=null; state.myOrders=[]; state.openOrders=[]; state.admin=null; state.savedAddresses=[]; state.recentPlaces=[]; state.savedPassengers=[]; state.captainDocuments=[]; state.myComplaints=[]; state.adminDocumentPreview=null;
-      safeStorageRemove('ingobia_token'); clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null; window.ingobiaNativeNotifications?.forgetLocal?.(); notifyAuthChanged();
+      clearSessionLocal();
+      state.savedAddresses=[]; state.recentPlaces=[]; state.savedPassengers=[]; state.captainDocuments=[]; state.myComplaints=[]; state.myCoupons=null;
+      clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null;
       setView('home'); toast('اتحذف حسابك واتقفلت جلسات الدخول');
       return;
     }

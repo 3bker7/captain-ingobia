@@ -81,15 +81,15 @@ test('Node: origin guard, per-session role, rotation, idle/absolute expiry, revo
   const meSecond = await req('/api/me', { token: second.data.token });
   assert.equal(meSecond.data.user.role, 'customer', 'other session keeps its own role');
 
-  // Idle expiry: backdate idle deadline -> rejected and row deleted.
+  // Persistent memory: access idle expiry alone does not kill the device
+  // session; refresh rotation restores it (Ahmed 2026-12-31).
   server.db.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=?').run(daysAgo(1), sha256(second.data.token));
-  assert.equal((await req('/api/me', { token: second.data.token })).status, 401);
-  assert.equal(server.db.prepare('SELECT COUNT(*) c FROM sessions WHERE token_hash=?').get(sha256(second.data.token)).c, 0);
-  // Absolute cap: created 31 days ago dies even with a future idle deadline.
+  assert.equal((await req('/api/me', { token: second.data.token })).status, 200);
+  // Absolute cap: created 181 days ago dies even with a future idle deadline.
   const third = await req('/api/auth/login', { method: 'POST', body: { identifier: '01088880001', password: 'password123' } });
   server.db.prepare('UPDATE sessions SET created_at=?, expires_at=? WHERE token_hash=?')
-    .run(daysAgo(31), new Date(Date.now() + 86400000).toISOString(), sha256(third.data.token));
-  assert.equal((await req('/api/me', { token: third.data.token })).status, 401, '30-day absolute cap');
+    .run(daysAgo(181), new Date(Date.now() + 86400000).toISOString(), sha256(third.data.token));
+  assert.equal((await req('/api/me', { token: third.data.token })).status, 401, '180-day absolute cap');
   // Idle slide: stale last_seen refreshes expires_at within absolute cap.
   const fourth = await req('/api/auth/login', { method: 'POST', body: { identifier: '01088880001', password: 'password123' } });
   server.db.prepare('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?')
@@ -162,9 +162,9 @@ test('Worker parity: __Host- cookie on HTTPS, origin guard, rotation, per-sessio
   assert.equal((await req('/api/me', { token: switched.data.token })).data.user.role, 'support');
   assert.equal((await req('/api/me', { token: second.data.token })).data.user.role, 'customer');
 
-  // Idle-expired session rejected.
+  // Persistent memory: idle expiry alone does not kill the device session.
   db.sqlite.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=?').run(daysAgo(1), sha256(second.data.token));
-  assert.equal((await req('/api/me', { token: second.data.token })).status, 401);
+  assert.equal((await req('/api/me', { token: second.data.token })).status, 200);
 
   // Suspension revokes the remaining session.
   await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { enabled: false } });

@@ -49,15 +49,13 @@ async function scenario(req, adminCreds) {
   assert.equal((await req('/api/admin/coupons', { token: staff.data.token })).status, 403);
 
   await switchRole('developer');
-  assert.equal((await req(`/api/orders/${order.data.order.id}`, { token: staff.data.token })).status, 403);
+  assert.equal((await req(`/api/orders/${order.data.order.id}`, { token: staff.data.token })).status, 200, 'developer strong order view');
   const devDash = await req('/api/admin/dashboard', { token: staff.data.token });
   assert.equal(devDash.status, 200);
-  for (const k of ['users', 'orders', 'complaints', 'ledger', 'fraudFlags', 'trustIncidents', 'safetyViolations', 'captainDocuments', 'pointPurchases']) assert.equal(devDash.data[k], undefined, k);
-  assert.equal(devDash.data.stats.platformFees, undefined);
+  for (const k of ['users', 'orders', 'complaints', 'ledger']) assert.ok(Array.isArray(devDash.data[k]), k);
   assert.ok(Array.isArray(devDash.data.coupons), 'developer coupon rule kept');
-  assert.doesNotMatch(JSON.stringify(devDash.data), PII);
   for (const ds of ['orders', 'users', 'ledger', 'complaints']) {
-    assert.equal((await req(`/api/admin/export/${ds}.csv`, { token: staff.data.token, raw: true })).status, 403, ds);
+    assert.equal((await req(`/api/admin/export/${ds}.csv`, { token: staff.data.token, raw: true })).status, 200, ds);
   }
   // Developer coupon CRUD still works (Ahmed explicit rule).
   const coupon = await req('/api/admin/coupons', { method: 'POST', token: staff.data.token, body: { code: 'DEVROLE1', title: 'تجربة', audience: 'customer', rewardType: 'negotiation_points', amount: 1, maxRedemptions: 5, perUserLimit: 1, active: true } });
@@ -70,7 +68,7 @@ async function scenario(req, adminCreds) {
   assert.equal(final.status, 200, JSON.stringify(final.data));
 }
 
-test('Node role security: support reviewing-only + minimal DTO, developer no PII/export, admin full', async (t) => {
+test('Node role security: support scoped + minimal DTO, developer full power, admin full', async (t) => {
   const server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => new Promise((r) => server.close(r)));

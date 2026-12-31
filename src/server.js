@@ -41,6 +41,9 @@ const RATE_LIMITS = {
   'fcm-device': { limit: 30, windowMs: 60 * 60 * 1000 },
   export: { limit: 5, windowMs: 60 * 60 * 1000 },
   'admin-export': { limit: 10, windowMs: 60 * 60 * 1000 },
+  'support-chat': { limit: 60, windowMs: 60 * 60 * 1000 },
+  'places-reverse': { limit: 30, windowMs: 60 * 60 * 1000 },
+  refresh: { limit: 120, windowMs: 15 * 60 * 1000 },
 };
 const API_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const WEB_CSP = [
@@ -91,8 +94,31 @@ function mutationOriginAllowed(method, pathname, origin) {
   if (/^\/api\/webhooks\//.test(pathname)) return true;
   return Boolean(allowedCorsOrigin(origin));
 }
-const SESSION_IDLE_MS = 1000 * 60 * 60 * 24 * 7;
-const SESSION_ABSOLUTE_MS = 1000 * 60 * 60 * 24 * 30;
+const SESSION_IDLE_MS = 1000 * 60 * 60 * 24 * 30;
+const SESSION_ABSOLUTE_MS = 1000 * 60 * 60 * 24 * 180;
+const REFRESH_ABSOLUTE_MS = SESSION_ABSOLUTE_MS;
+const REFRESH_COOKIE = '__Host-ingobia_refresh';
+const LEGACY_REFRESH_COOKIE = 'ingobia_refresh';
+const CAPABILITY_CATALOG = [
+  ['dashboard.view','لوحة المتابعة','عام'],['users.view','عرض المستخدمين','المستخدمون'],['users.view_limited','عرض محدود للمستخدمين','المستخدمون'],
+  ['users.manage','إدارة الحسابات','المستخدمون'],['users.mode','تبديل وضع الحساب','المستخدمون'],['users.ban','الحظر والإغلاق','المستخدمون'],
+  ['users.sessions','إنهاء جلسات المستخدمين','المستخدمون'],['verification.review','مراجعة التحقق','التحقق'],['documents.view','عرض المستندات','التحقق'],['documents.review','مراجعة المستندات','التحقق'],
+  ['orders.view','عرض الطلبات','الطلبات'],['orders.view_limited','عرض محدود للطلبات','الطلبات'],['orders.manage','إدارة الطلبات','الطلبات'],
+  ['complaints.view','عرض الشكاوى','الدعم'],['complaints.manage','معالجة الشكاوى','الدعم'],['support.view','صندوق شات الدعم','الدعم'],['support.reply','الرد في شات الدعم','الدعم'],['support.assign','تعيين وتحويل المحادثات','الدعم'],['support.notes','ملاحظات داخلية','الدعم'],['support.manage','إدارة شات الدعم','الدعم'],['support.contact','التواصل الاستباقي مع العملاء والكباتن','الدعم'],['support.escalate','تصعيد للمدير','الدعم'],
+  ['accounting.view','عرض المحاسبة','المحاسبة'],['accounting.adjust','تسويات محاسبية','المحاسبة'],['accounting.export','تصدير المحاسبة','المحاسبة'],
+  ['fees.view','عرض الرسوم','الرسوم'],['fees.exempt','منح إعفاءات الرسوم','الرسوم'],['fees.adjust','تعديل رسم طلب','الرسوم'],['fees.tiers','شرائح الرسوم','الرسوم'],
+  ['points.manage','إدارة النقاط والشراء','النقاط'],['coupons.view','عرض الكوبونات','الكوبونات'],['coupons.manage','إنشاء وتعديل الكوبونات','الكوبونات'],
+  ['referrals.manage','إدارة الدعوات','الدعوات'],['trust.manage','الثقة والوقائع','الثقة'],['rank.view','عرض المستويات','الثقة'],
+  ['notifications.send','إرسال إشعارات','الإشعارات'],['exports.users','تصدير المستخدمين','التصدير'],['exports.orders','تصدير الطلبات','التصدير'],['exports.ledger','تصدير السجل المالي','التصدير'],['exports.complaints','تصدير الشكاوى','التصدير'],
+  ['audit.view','عرض سجل التدقيق','النظام'],['settings.view','عرض إعدادات النظام','النظام'],['settings.manage','تعديل إعدادات النظام','النظام'],['capabilities.manage','منح الصلاحيات','النظام'],['system.manage','إدارة النظام','النظام'],
+];
+const CAPABILITY_KEYS = CAPABILITY_CATALOG.map(([key]) => key);
+const ROLE_CAPABILITY_DEFAULTS = {
+  admin: CAPABILITY_KEYS.filter((k) => !['capabilities.manage','system.manage','settings.manage'].includes(k)),
+  support: ['dashboard.view','users.view_limited','users.ban','orders.view_limited','orders.manage','complaints.view','complaints.manage','support.view','support.reply','support.assign','support.notes','support.manage','support.contact','support.escalate','fees.adjust','notifications.send','rank.view'],
+  developer: CAPABILITY_KEYS,
+};
+
 const SESSION_COOKIE = '__Host-ingobia_session';
 const LEGACY_SESSION_COOKIE = 'ingobia_session';
 
@@ -330,6 +356,12 @@ function initDb(dbPath, options = {}) {
       reset_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
       PRIMARY KEY(bucket, key_hash, window_start)
     );
+
+    CREATE TABLE IF NOT EXISTS capability_grants (id TEXT PRIMARY KEY, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, capability TEXT NOT NULL, granted_by TEXT, reason TEXT, expires_at TEXT, revoked_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(subject_type,subject_id,capability));
+    CREATE TABLE IF NOT EXISTS support_threads (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, order_id TEXT, subject TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'general', status TEXT NOT NULL DEFAULT 'open', assigned_to TEXT, assigned_at TEXT, sla_due_at TEXT, first_response_at TEXT, last_message_at TEXT, user_unread INTEGER NOT NULL DEFAULT 0, staff_unread INTEGER NOT NULL DEFAULT 0, closed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS support_messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, sender_id TEXT NOT NULL, sender_role TEXT NOT NULL, body TEXT NOT NULL, is_internal INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS fee_exemptions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, orders_total INTEGER NOT NULL DEFAULT 0, orders_remaining INTEGER NOT NULL DEFAULT 0, starts_at TEXT, expires_at TEXT, status TEXT NOT NULL DEFAULT 'active', reason TEXT NOT NULL, created_by TEXT, revoked_by TEXT, revoked_at TEXT, idempotency_key TEXT UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_by TEXT, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS fraud_flags (
       id TEXT PRIMARY KEY, user_id TEXT, order_id TEXT, reason TEXT NOT NULL,
       severity TEXT NOT NULL DEFAULT 'medium', status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL
@@ -352,7 +384,7 @@ function initDb(dbPath, options = {}) {
     ['notifications','read_at','TEXT'], ['complaints','resolution_note','TEXT'],
     ['complaints','resolution_outcome','TEXT'], ['complaints','resolved_by','TEXT'], ['complaints','resolved_at','TEXT'], ['complaints','sla_due_at','TEXT'], ['complaints','first_response_at','TEXT'], ['complaints','assigned_to','TEXT'], ['complaints','assigned_at','TEXT'],
     ['coupon_redemptions','idempotency_key','TEXT'],
-    ['sessions','active_role','TEXT'], ['sessions','last_seen_at','TEXT'],
+    ['sessions','active_role','TEXT'], ['sessions','last_seen_at','TEXT'], ['sessions','refresh_hash','TEXT'], ['sessions','prev_refresh_hash','TEXT'], ['sessions','refresh_expires_at','TEXT'], ['sessions','device_label','TEXT'], ['sessions','revoked_at','TEXT'], ['users','ban_until','TEXT'], ['users','ban_reason','TEXT'], ['users','closed_at','TEXT'], ['users','force_profile_completion',"INTEGER NOT NULL DEFAULT 0"],
     ['captain_documents','expires_at','TEXT'], ['captain_documents','superseded_at','TEXT'],
     ['captain_documents','image_width','INTEGER'], ['captain_documents','image_height','INTEGER'],
   ]) {
@@ -361,11 +393,9 @@ function initDb(dbPath, options = {}) {
   }
   // Legacy sessions: idle clock starts at creation, idle expiry capped at
   // now+7d so pre-hardening 30-day tokens cannot outlive the new policy.
-  db.prepare(`UPDATE sessions SET last_seen_at=created_at,
-    expires_at=CASE WHEN expires_at>? THEN ? ELSE expires_at END
-    WHERE last_seen_at IS NULL`)
-    .run(new Date(Date.now() + SESSION_IDLE_MS).toISOString(),
-      new Date(Date.now() + SESSION_IDLE_MS).toISOString());
+  db.prepare(`UPDATE sessions SET last_seen_at=COALESCE(last_seen_at,created_at),
+    refresh_expires_at=COALESCE(refresh_expires_at,?) WHERE refresh_expires_at IS NULL OR last_seen_at IS NULL`)
+    .run(new Date(Date.now() + REFRESH_ABSOLUTE_MS).toISOString());
   const purchaseColumns = db.prepare('PRAGMA table_info(point_purchases)').all().map((c) => c.name);
   for (const [name, definition] of [
     ['provider','TEXT'], ['provider_checkout_id','TEXT'], ['provider_status','TEXT'],
@@ -398,6 +428,13 @@ function initDb(dbPath, options = {}) {
     CREATE INDEX IF NOT EXISTS idx_orders_cancelled_by ON orders(cancelled_by,status);
     CREATE INDEX IF NOT EXISTS idx_users_multi_role ON users(multi_role_enabled, active_role);
     CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_reset ON rate_limit_counters(reset_at);
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id,last_seen_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_refresh ON sessions(refresh_hash) WHERE refresh_hash IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_capability_subject ON capability_grants(subject_type,subject_id,revoked_at,expires_at);
+    CREATE INDEX IF NOT EXISTS idx_support_threads_user ON support_threads(user_id,updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_support_threads_status ON support_threads(status,assigned_to,updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_support_messages_thread ON support_messages(thread_id,created_at);
+    CREATE INDEX IF NOT EXISTS idx_fee_exemptions_user ON fee_exemptions(user_id,status,expires_at);
   `);
   const tierCount = db.prepare('SELECT COUNT(*) AS c FROM fee_tiers WHERE active=1').get().c;
   if (!tierCount) {
@@ -1093,6 +1130,7 @@ function createApp(options = {}) {
       createdAt: user.created_at, stats, trust, activityRank: domain.activityRank(stats, statsRole),
       rankingScore: statsRole === 'captain' ? domain.captainScore(stats) : trust.score,
       rankingEligible: statsRole === 'captain' && (stats.effectiveCompletedOrders ?? stats.completedOrders) >= domain.RANKING_MIN_COMPLETED,
+      capabilities: capabilitiesFor({ ...user, role: activeRole }), banUntil: user.ban_until || null, banReason: user.ban_reason || null, closedAt: user.closed_at || null, forceProfileCompletion: Boolean(user.force_profile_completion),
     };
   }
 
@@ -1188,6 +1226,55 @@ function createApp(options = {}) {
     if (!user) throw httpError(401, 'سجّل الدخول أولًا');
     if (!roles.includes(user.role)) throw httpError(403, 'ليس لديك صلاحية لهذا الإجراء');
     if (user.status !== 'active') throw httpError(403, 'الحساب موقوف');
+  }
+  function capabilitiesFor(user) {
+    if (!user || !PRIVILEGED_ROLES.includes(user.role)) return [];
+    const caps = new Set(ROLE_CAPABILITY_DEFAULTS[user.role] || []);
+    const grants = all(`SELECT * FROM capability_grants WHERE revoked_at IS NULL
+      AND (expires_at IS NULL OR expires_at>?)
+      AND ((subject_type='role' AND subject_id=?) OR (subject_type='user' AND subject_id=?))`, nowIso(), user.role, user.id);
+    for (const g of grants) if (CAPABILITY_KEYS.includes(g.capability)) caps.add(g.capability);
+    // Ahmed rule: support never creates/edits coupons, even via a grant.
+    if (user.role === 'support') caps.delete('coupons.manage');
+    return [...caps];
+  }
+  function hasCap(user, cap) { return Boolean(user && capabilitiesFor(user).includes(cap)); }
+  function requireCap(user, cap) {
+    requireRole(user, PRIVILEGED_ROLES);
+    if (!hasCap(user, cap)) { const e = httpError(403, 'هذا الإجراء خارج صلاحياتك الممنوحة'); e.code = 'capability_required'; e.capability = cap; throw e; }
+  }
+  function isSuperAccount(target) { return Boolean(target && (baseRole(target) === 'developer' || grantedRoles(target).includes('developer'))); }
+  function cleanReason(body, required = true) {
+    const reason = String(body?.reason || body?.note || '').trim().slice(0, 500);
+    if (required && reason.length < 3) throw httpError(422, 'اكتب سببًا واضحًا للإجراء', 'reason_required');
+    return reason || null;
+  }
+  function supportThreadView(t, viewer) {
+    if (!t) return null;
+    const owner = one('SELECT id,name,role,status,verification_status FROM users WHERE id=?', t.user_id);
+    return { id: t.id, userId: t.user_id, user: owner ? { id: owner.id, name: owner.name, role: owner.role, status: owner.status, verificationStatus: owner.verification_status } : null,
+      orderId: t.order_id, subject: t.subject, category: t.category, status: t.status, assignedTo: t.assigned_to,
+      slaDueAt: t.sla_due_at, firstResponseAt: t.first_response_at, lastMessageAt: t.last_message_at,
+      unread: viewer && viewer.id === t.user_id ? t.user_unread : t.staff_unread,
+      userUnread: t.user_unread, staffUnread: t.staff_unread, closedAt: t.closed_at, createdAt: t.created_at, updatedAt: t.updated_at };
+  }
+  function accountingSummary(from = null, to = null, userId = null) {
+    const where = ['1=1']; const params = [];
+    if (from) { where.push('created_at>=?'); params.push(from); }
+    if (to) { where.push('created_at<=?'); params.push(to); }
+    if (userId) { where.push('user_id=?'); params.push(userId); }
+    const w = where.join(' AND ');
+    const byType = all(`SELECT type, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} GROUP BY type ORDER BY type`, ...params);
+    const get = (types) => byType.filter((r) => types.includes(r.type)).reduce((a, r) => a + Number(r.total || 0), 0);
+    const day = all(`SELECT substr(created_at,1,10) period, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} GROUP BY period ORDER BY period DESC LIMIT 62`, ...params);
+    const month = all(`SELECT substr(created_at,1,7) period, COUNT(*) c, COALESCE(SUM(amount),0) total FROM ledger WHERE ${w} GROUP BY period ORDER BY period DESC LIMIT 24`, ...params);
+    const balances = all(`SELECT user_id, COALESCE(SUM(amount),0) balance, COUNT(*) entries FROM ledger WHERE ${w} AND user_id IS NOT NULL GROUP BY user_id ORDER BY ABS(balance) DESC LIMIT 200`, ...params);
+    return { byType, daily: day, monthly: month, balances,
+      platformFees: -get(['platform_fee']), feeAdjustments: get(['fee_waiver','fee_reduction','fee_refund','fee_adjustment']),
+      fareCredits: -get(['coupon_fare_credit_applied']), pointPurchases: get(['negotiation_points_purchase']),
+      pointRefunds: get(['negotiation_points_refund']), couponCosts: get(byType.map((r) => r.type).filter((t) => t.startsWith('coupon_'))),
+      exemptionsGranted: one("SELECT COUNT(*) c FROM fee_exemptions WHERE status='active'").c,
+      totalLedger: byType.reduce((a, r) => a + Number(r.total || 0), 0) };
   }
   function getOrder(orderId) {
     const order = one('SELECT * FROM orders WHERE id=?', orderId);
@@ -1288,6 +1375,20 @@ function createApp(options = {}) {
     if (standardFee > 0 && captain.fee_exempt_orders > 0) {
       const exempt = run('UPDATE users SET fee_exempt_orders=fee_exempt_orders-1 WHERE id=? AND fee_exempt_orders>0', captain.id);
       if (exempt.changes) { chargedFee = 0; exemptApplied = 1; }
+    }
+    if (chargedFee > 0) {
+      const grant = one(`SELECT * FROM fee_exemptions WHERE user_id=? AND status='active'
+        AND (starts_at IS NULL OR starts_at<=?) AND (expires_at IS NULL OR expires_at>?)
+        AND (kind<>'orders' OR orders_remaining>0) ORDER BY created_at ASC LIMIT 1`, captain.id, nowIso(), nowIso());
+      if (grant) {
+        if (grant.kind === 'orders') {
+          const used = run("UPDATE fee_exemptions SET orders_remaining=orders_remaining-1, status=CASE WHEN orders_remaining-1<=0 THEN 'exhausted' ELSE status END, updated_at=? WHERE id=? AND status='active' AND orders_remaining>0", nowIso(), grant.id);
+          if (used.changes) { chargedFee = 0; exemptApplied = 1; }
+        } else if (grant.kind === 'time') { chargedFee = 0; exemptApplied = 1; }
+        else if (grant.kind === 'percent') chargedFee = domain.money(chargedFee * Math.max(0, 100 - Math.min(100, grant.amount)) / 100);
+        else if (grant.kind === 'fixed') chargedFee = domain.money(Math.max(0, chargedFee - grant.amount));
+        if (chargedFee < standardFee) run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), captain.id, order.id, 'fee_exemption_applied', domain.money(standardFee - chargedFee), `order:${order.id}:fee_exemption:${grant.id}`, JSON.stringify({ exemptionId: grant.id, kind: grant.kind, standardFee, chargedFee }), nowIso());
+      }
     }
     const customer = one('SELECT * FROM users WHERE id=?', order.customer_id);
     const fareCreditApplied = domain.money(Math.min(customer.fare_credit_balance || 0, order.final_fare));
@@ -1663,6 +1764,8 @@ function createApp(options = {}) {
       }
       const token = bearerToken(req) || sessionCookieValue(req);
       if (token) run('DELETE FROM sessions WHERE token_hash=?', sha256(token));
+      const refresh = body.refreshToken || refreshCookieValue(req);
+      if (refresh) run('DELETE FROM sessions WHERE refresh_hash=?', sha256(refresh));
       if (user) audit(user.id, 'user', user.id, 'logout', {});
       res.setHeader('Set-Cookie', clearSessionCookies(req));
       return sendJson(res, 200, { ok: true });
@@ -1677,28 +1780,20 @@ function createApp(options = {}) {
         throw error;
       }
       const previousRole = user.role;
-      const rotatedToken = crypto.randomBytes(32).toString('base64url');
+      let issued;
       tx(() => {
-        // Rotate: the old token dies here; the new session carries nextRole
-        // alone, so other devices keep their own role. Absolute lifetime is
-        // preserved from the original session creation.
         const current = one('SELECT * FROM sessions WHERE token_hash=?', sha256(sessionToken(req) || ''));
-        run('DELETE FROM sessions WHERE token_hash=?', sha256(sessionToken(req) || ''));
-        const createdAt = current?.created_at || nowIso();
-        const absoluteExpiry = Date.parse(createdAt) + SESSION_ABSOLUTE_MS;
-        const idleExpiry = Math.min(Date.now() + SESSION_IDLE_MS, absoluteExpiry);
-        run('INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at) VALUES(?,?,?,?,?,?)',
-          sha256(rotatedToken), user.id, new Date(idleExpiry).toISOString(), createdAt, nextRole, nowIso());
         run('UPDATE users SET active_role=? WHERE id=?', nextRole, user.id);
         if (nextRole === 'captain') {
           run('INSERT OR IGNORE INTO point_wallets VALUES(?,0)', user.id);
           run("UPDATE users SET verification_status='pending' WHERE id=? AND verification_status='not_required'", user.id);
         }
+        issued = issueSession({ ...user, role: nextRole }, req, current);
         audit(user.id, 'user', user.id, 'role_switched', { from: previousRole, to: nextRole, baseRole: baseRole(user) });
       });
       const updated = withEffectiveRole(one('SELECT * FROM users WHERE id=?', user.id), nextRole);
-      res.setHeader('Set-Cookie', sessionCookie(req, rotatedToken));
-      return sendJson(res, 200, { user: publicUser(updated), token: rotatedToken, points: updated.role === 'captain' ? pointState(updated.id) : null });
+      res.setHeader('Set-Cookie', [sessionCookie(req, issued.token), refreshCookie(req, issued.refreshToken)]);
+      return sendJson(res, 200, { user: publicUser(updated), token: issued.token, refreshToken: issued.refreshToken, points: updated.role === 'captain' ? pointState(updated.id) : null });
     }
     if (method === 'GET' && pathname === '/api/me') {
       requireRole(user, SWITCHABLE_ROLES);
@@ -2145,7 +2240,7 @@ function createApp(options = {}) {
       if (method === 'GET' && !action) {
         requireRole(user, SWITCHABLE_ROLES);
         const order = getOrder(orderId);
-        const canView = user.role === 'admin' || order.customer_id === user.id || order.captain_id === user.id ||
+        const canView = hasCap(user, 'orders.view') || user.role === 'admin' || order.customer_id === user.id || order.captain_id === user.id ||
           (user.role === 'captain' && ['published', 'offers_available', 'negotiating'].includes(order.status));
         if (!canView) throw httpError(403, 'لا يمكنك عرض هذا الطلب');
         return sendJson(res, 200, { order: orderView(order, user) });
@@ -2642,19 +2737,494 @@ function createApp(options = {}) {
       return sendJson(res, 200, { places, attribution: '© OpenStreetMap contributors', fallback: places.length ? null : 'manual' });
     }
 
+    if (method === 'GET' && pathname === '/api/places/reverse') {
+      requireRole(user, SWITCHABLE_ROLES);
+      rateLimit(req, 'places-reverse', user.id);
+      const lat = Number(url.searchParams.get('lat')); const lng = Number(url.searchParams.get('lng'));
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) throw httpError(422, 'إحداثيات الموقع غير صحيحة');
+      const cacheKey = `reverse:${lat.toFixed(4)},${lng.toFixed(4)}`;
+      const cached = one('SELECT value FROM system_settings WHERE key=?', cacheKey);
+      if (cached) return sendJson(res, 200, { ...JSON.parse(cached.value), cached: true, attribution: '© OpenStreetMap contributors' });
+      // Nominatim public policy: <=1 req/s for the whole app, identifying
+      // User-Agent, attribution, cache results, no bulk/autocomplete.
+      const last = one("SELECT value FROM system_settings WHERE key='nominatim:last_call'");
+      if (last && Date.now() - Number(JSON.parse(last.value)) < 1100) {
+        return sendJson(res, 200, { address: null, fallback: 'manual', fallbackReason: 'rate_limited', attribution: '© OpenStreetMap contributors' });
+      }
+      run("INSERT INTO system_settings VALUES('nominatim:last_call',?,NULL,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at", JSON.stringify(Date.now()), nowIso());
+      const params = new URLSearchParams({ format: 'jsonv2', lat: String(lat), lon: String(lng), 'accept-language': 'ar', zoom: '18' });
+      const response = await fetch(`https://nominatim.openstreetmap.org/reverse?${params}`, {
+        headers: { 'User-Agent': 'CaptainIngobia/0.1 (https://ingobia.pages.dev)' },
+        signal: AbortSignal.timeout(6000),
+      }).catch(() => null);
+      if (!response || !response.ok) return sendJson(res, 200, { address: null, fallback: 'manual', fallbackReason: 'reverse_unavailable', attribution: '© OpenStreetMap contributors' });
+      const data = await response.json().catch(() => ({}));
+      const payload = { address: data.display_name || null, lat, lng, provider: 'OpenStreetMap' };
+      if (payload.address) run('INSERT INTO system_settings VALUES(?,?,NULL,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at', cacheKey, JSON.stringify(payload), nowIso());
+      return sendJson(res, 200, { ...payload, attribution: '© OpenStreetMap contributors', fallback: payload.address ? null : 'manual' });
+    }
+    if (method === 'POST' && pathname === '/api/auth/refresh') {
+      rateLimit(req, 'refresh');
+      const presented = String(body.refreshToken || refreshCookieValue(req) || '');
+      if (!presented) throw httpError(401, 'انتهت الجلسة، سجّل الدخول مرة أخرى', 'session_expired');
+      const hash = sha256(presented);
+      const session = one('SELECT * FROM sessions WHERE refresh_hash=?', hash);
+      if (!session) {
+        const reused = one('SELECT * FROM sessions WHERE prev_refresh_hash=?', hash);
+        if (reused) { run('DELETE FROM sessions WHERE user_id=?', reused.user_id); audit(reused.user_id, 'user', reused.user_id, 'refresh_reuse_detected', {}); }
+        throw httpError(401, 'انتهت الجلسة، سجّل الدخول مرة أخرى', 'session_revoked');
+      }
+      if (Date.parse(session.refresh_expires_at || session.created_at) <= Date.now()
+        || Date.parse(session.created_at) + SESSION_ABSOLUTE_MS <= Date.now()) {
+        run('DELETE FROM sessions WHERE token_hash=?', session.token_hash);
+        throw httpError(401, 'انتهت الجلسة، سجّل الدخول مرة أخرى', 'session_expired');
+      }
+      let account = one('SELECT * FROM users WHERE id=?', session.user_id);
+      if (account?.status === 'suspended' && account.ban_until && Date.parse(account.ban_until) <= Date.now() && !account.closed_at) {
+        run("UPDATE users SET status='active', ban_until=NULL, ban_reason=NULL WHERE id=?", account.id);
+        account = one('SELECT * FROM users WHERE id=?', session.user_id);
+      }
+      if (!account || account.status !== 'active' || account.deleted_at || account.closed_at) {
+        run('DELETE FROM sessions WHERE token_hash=?', session.token_hash);
+        throw httpError(403, 'الحساب موقوف أو مغلق', 'account_banned');
+      }
+      const authed = withEffectiveRole(account, session.active_role);
+      const issued = tx(() => issueSession(authed, req, session));
+      res.setHeader('Set-Cookie', [sessionCookie(req, issued.token), refreshCookie(req, issued.refreshToken)]);
+      return sendJson(res, 200, { user: publicUser(authed), token: issued.token, refreshToken: issued.refreshToken, points: authed.role === 'captain' ? pointState(authed.id) : null });
+    }
+    if (pathname === '/api/me/sessions' && method === 'GET') {
+      requireRole(user, SWITCHABLE_ROLES);
+      const currentHash = sha256(sessionToken(req) || '');
+      return sendJson(res, 200, { sessions: all('SELECT * FROM sessions WHERE user_id=? ORDER BY last_seen_at DESC', user.id).map((s) => ({
+        id: s.token_hash.slice(0, 16), deviceLabel: s.device_label || 'جهاز', activeRole: s.active_role,
+        createdAt: s.created_at, lastSeenAt: s.last_seen_at, expiresAt: s.expires_at,
+        refreshExpiresAt: s.refresh_expires_at, current: s.token_hash === currentHash })) });
+    }
+    if (pathname === '/api/me/sessions/revoke-others' && method === 'POST') {
+      requireRole(user, SWITCHABLE_ROLES);
+      const currentHash = sha256(sessionToken(req) || '');
+      const changed = run('DELETE FROM sessions WHERE user_id=? AND token_hash<>?', user.id, currentHash);
+      audit(user.id, 'user', user.id, 'sessions_revoked_others', { count: changed.changes });
+      return sendJson(res, 200, { ok: true, revoked: changed.changes });
+    }
+    const ownSession = pathname.match(/^\/api\/me\/sessions\/([a-f0-9]{16})$/);
+    if (ownSession && method === 'DELETE') {
+      requireRole(user, SWITCHABLE_ROLES);
+      const target = all('SELECT * FROM sessions WHERE user_id=?', user.id).find((s) => s.token_hash.startsWith(ownSession[1]));
+      if (!target) throw httpError(404, 'الجلسة غير موجودة');
+      run('DELETE FROM sessions WHERE token_hash=?', target.token_hash);
+      audit(user.id, 'user', user.id, 'session_revoked', { session: ownSession[1] });
+      return sendJson(res, 200, { ok: true });
+    }
+    // ---- Support chat ----
+    if (method === 'POST' && pathname === '/api/support/appeal') {
+      rateLimit(req, 'support-chat', String(body.identifier || '').slice(0, 80));
+      const identifier = String(body.identifier || '').trim();
+      const text = String(body.body || body.message || '').trim().slice(0, 2000);
+      if (!identifier || text.length < 5) throw httpError(422, 'اكتب بريدك أو رقمك وسبب الاعتراض');
+      const target = one('SELECT * FROM users WHERE email=? OR phone=?', identifier.toLowerCase(), identifier.replace(/[\s-]/g, ''));
+      if (target && ['suspended','closed'].includes(target.status)) {
+        const threadId = id('sup'); const stamp = nowIso();
+        tx(() => {
+          run(`INSERT INTO support_threads(id,user_id,subject,category,status,sla_due_at,last_message_at,staff_unread,created_at,updated_at)
+            VALUES(?,?,'اعتراض على إيقاف الحساب','appeal','open',?,?,?,?,?)`, threadId, target.id,
+            new Date(Date.now() + 24 * 3600 * 1000).toISOString(), stamp, 1, stamp, stamp);
+          run('INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', id('msg'), threadId, target.id, baseRole(target), text, 0, stamp);
+          audit(target.id, 'support_thread', threadId, 'ban_appeal_created', { banUntil: target.ban_until || null });
+          for (const mgr of all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support') OR (multi_role_enabled=1 AND granted_roles LIKE '%\"support\"%')) LIMIT 50")) notify(mgr.id, 'اعتراض على إيقاف حساب', 'وصل اعتراض جديد يحتاج مراجعة.');
+        });
+      }
+      return sendJson(res, 200, { ok: true, message: 'لو الحساب موقوف، الاعتراض وصل لفريق الدعم للمراجعة.' });
+    }
+    if (pathname === '/api/support/threads' && method === 'GET') {
+      requireRole(user, SWITCHABLE_ROLES);
+      const staff = PRIVILEGED_ROLES.includes(user.role) && hasCap(user, 'support.view');
+      const rows = staff
+        ? all('SELECT * FROM support_threads ORDER BY CASE status WHEN \'open\' THEN 0 WHEN \'pending\' THEN 1 ELSE 2 END, updated_at DESC LIMIT 200')
+        : all('SELECT * FROM support_threads WHERE user_id=? ORDER BY updated_at DESC LIMIT 100', user.id);
+      return sendJson(res, 200, { threads: rows.map((t) => supportThreadView(t, user)),
+        cannedReplies: staff ? ['أهلًا بيك، بنراجع طلبك دلوقتي.', 'محتاجين توضيح أكتر عشان نقدر نساعدك.', 'تم حل المشكلة، لو احتجت حاجة تانية احنا موجودين.'] : [] });
+    }
+    if (pathname === '/api/support/threads' && method === 'POST') {
+      requireRole(user, SWITCHABLE_ROLES);
+      rateLimit(req, 'support-chat', user.id);
+      const subject = String(body.subject || '').trim().slice(0, 140);
+      const text = String(body.body || body.message || '').trim().slice(0, 2000);
+      if (subject.length < 3 || text.length < 2) throw httpError(422, 'اكتب عنوانًا ورسالتك لخدمة العملاء');
+      const orderId = body.orderId || null;
+      if (orderId) { const o = getOrder(orderId); if (![o.customer_id, o.captain_id].includes(user.id) && !PRIVILEGED_ROLES.includes(user.role)) throw httpError(403, 'الطلب ده مش بتاعك'); }
+      let ownerId = user.id; let proactive = false;
+      if (body.userId && body.userId !== user.id) {
+        requireCap(user, 'support.contact');
+        if (!one('SELECT id FROM users WHERE id=?', body.userId)) throw httpError(404, 'المستخدم غير موجود');
+        ownerId = body.userId; proactive = true;
+      }
+      const threadId = id('sup'); const stamp = nowIso();
+      tx(() => {
+        run(`INSERT INTO support_threads(id,user_id,order_id,subject,category,status,assigned_to,sla_due_at,last_message_at,user_unread,staff_unread,created_at,updated_at)
+          VALUES(?,?,?,?,?,'open',?,?,?,?,?,?,?)`, threadId, ownerId, orderId, subject, String(body.category || 'general').slice(0, 40),
+          proactive ? user.id : null, new Date(Date.now() + 24 * 3600 * 1000).toISOString(), stamp, proactive ? 1 : 0, proactive ? 0 : 1, stamp, stamp);
+        if (proactive) notify(ownerId, 'رسالة من خدمة العملاء', subject);
+        run('INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', id('msg'), threadId, user.id, user.role, text, 0, stamp);
+        audit(user.id, 'support_thread', threadId, 'created', { orderId });
+        for (const staff of all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support','developer') OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"support\"%' OR granted_roles LIKE '%\"admin\"%'))) LIMIT 50")) {
+          if (staff.id !== user.id) notify(staff.id, 'محادثة دعم جديدة', subject);
+        }
+      });
+      return sendJson(res, 201, { thread: supportThreadView(one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
+    }
+    const supportThreadMatch = pathname.match(/^\/api\/support\/threads\/([^/]+)(?:\/(messages|claim|transfer|status|read))?$/);
+    if (supportThreadMatch) {
+      requireRole(user, SWITCHABLE_ROLES);
+      const [, threadId, action] = supportThreadMatch;
+      const thread = one('SELECT * FROM support_threads WHERE id=?', threadId);
+      if (!thread) throw httpError(404, 'المحادثة غير موجودة');
+      const staff = PRIVILEGED_ROLES.includes(user.role) && hasCap(user, 'support.view');
+      if (thread.user_id !== user.id && !staff) throw httpError(403, 'المحادثة دي مش بتاعتك');
+      if (!action && method === 'GET') {
+        const messages = all('SELECT * FROM support_messages WHERE thread_id=? ORDER BY created_at ASC LIMIT 500', threadId)
+          .filter((m) => staff || !m.is_internal)
+          .map((m) => ({ id: m.id, senderId: m.sender_id, senderRole: m.sender_role, body: m.body, internal: Boolean(m.is_internal), createdAt: m.created_at }));
+        const order = thread.order_id ? one('SELECT * FROM orders WHERE id=?', thread.order_id) : null;
+        return sendJson(res, 200, { thread: supportThreadView(thread, user), messages,
+          order: order ? (staff && !hasCap(user, 'orders.view') ? supportOrderView(order) : orderView(order, user)) : null,
+          cannedReplies: staff ? ['أهلًا بيك، بنراجع طلبك دلوقتي.', 'محتاجين توضيح أكتر عشان نقدر نساعدك.', 'تم حل المشكلة، لو احتجت حاجة تانية احنا موجودين.'] : [] });
+      }
+      if (action === 'messages' && method === 'POST') {
+        rateLimit(req, 'support-chat', user.id);
+        const text = String(body.body || body.message || '').trim().slice(0, 2000);
+        if (text.length < 1) throw httpError(422, 'اكتب رسالتك');
+        const internal = Boolean(body.internal);
+        if (internal && !(staff && hasCap(user, 'support.notes'))) throw httpError(403, 'الملاحظات الداخلية لفريق الدعم فقط');
+        if (!staff && thread.status === 'closed') throw httpError(409, 'المحادثة مغلقة، افتح محادثة جديدة أو اطلب إعادة فتحها');
+        if (staff && !hasCap(user, 'support.reply')) requireCap(user, 'support.reply');
+        const stamp = nowIso();
+        tx(() => {
+          run('INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', id('msg'), threadId, user.id, user.role, text, internal ? 1 : 0, stamp);
+          if (staff && !internal) {
+            run(`UPDATE support_threads SET status=CASE WHEN status='closed' THEN 'open' ELSE 'pending' END,
+              first_response_at=COALESCE(first_response_at,?), assigned_to=COALESCE(assigned_to,?),
+              user_unread=user_unread+1, last_message_at=?, updated_at=? WHERE id=?`, stamp, user.id, stamp, stamp, threadId);
+            if (thread.user_id !== user.id) notify(thread.user_id, 'رد من خدمة العملاء', thread.subject);
+          } else if (!staff) {
+            run(`UPDATE support_threads SET status='open', staff_unread=staff_unread+1, last_message_at=?, updated_at=? WHERE id=?`, stamp, stamp, threadId);
+            if (thread.assigned_to && thread.assigned_to !== user.id) notify(thread.assigned_to, 'رسالة دعم جديدة', thread.subject);
+          } else {
+            run('UPDATE support_threads SET updated_at=? WHERE id=?', stamp, threadId);
+          }
+          audit(user.id, 'support_thread', threadId, internal ? 'internal_note' : 'message', {});
+        });
+        return sendJson(res, 201, { ok: true, thread: supportThreadView(one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
+      }
+      if (action === 'read' && method === 'POST') {
+        if (thread.user_id === user.id && !staff) run('UPDATE support_threads SET user_unread=0 WHERE id=?', threadId);
+        else if (staff) run('UPDATE support_threads SET staff_unread=0 WHERE id=?', threadId);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (['claim','transfer','status'].includes(action) && method === 'POST') {
+        if (!staff) throw httpError(403, 'الإجراء ده لفريق الدعم');
+        if (action === 'claim') {
+          requireCap(user, 'support.assign');
+          run("UPDATE support_threads SET assigned_to=?, assigned_at=?, status=CASE WHEN status='closed' THEN 'open' ELSE status END, updated_at=? WHERE id=?", user.id, nowIso(), nowIso(), threadId);
+        } else if (action === 'transfer') {
+          requireCap(user, 'support.assign');
+          const assignee = one('SELECT * FROM users WHERE id=? AND status=\'active\'', String(body.assigneeId || ''));
+          if (!assignee || !(PRIVILEGED_ROLES.includes(baseRole(assignee)) || grantedRoles(assignee).some((r) => PRIVILEGED_ROLES.includes(r)))) throw httpError(422, 'اختر عضو فريق صحيح');
+          run('UPDATE support_threads SET assigned_to=?, assigned_at=?, updated_at=? WHERE id=?', assignee.id, nowIso(), nowIso(), threadId);
+          notify(assignee.id, 'اتحولت ليك محادثة دعم', thread.subject);
+        } else {
+          requireCap(user, 'support.manage');
+          const status = String(body.status || '');
+          if (!['open','pending','closed'].includes(status)) throw httpError(422, 'حالة المحادثة غير صحيحة');
+          run('UPDATE support_threads SET status=?, closed_at=?, updated_at=? WHERE id=?', status, status === 'closed' ? nowIso() : null, nowIso(), threadId);
+          if (thread.user_id !== user.id) notify(thread.user_id, status === 'closed' ? 'اتقفلت محادثة الدعم' : 'اتفتحت محادثة الدعم تاني', thread.subject);
+        }
+        audit(user.id, 'support_thread', threadId, action, { status: body.status || null, assigneeId: body.assigneeId || null });
+        return sendJson(res, 200, { ok: true, thread: supportThreadView(one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
+      }
+    }
+    // ---- Power: capabilities / users / accounting / fees ----
+    if (pathname.startsWith('/api/admin/power/')) {
+      requireRole(user, PRIVILEGED_ROLES);
+      rateLimit(req, 'admin', user.id);
+      if (method === 'GET' && pathname === '/api/admin/power/overview') {
+        requireCap(user, 'dashboard.view');
+        const canUsers = hasCap(user, 'users.view') || hasCap(user, 'users.view_limited');
+        return sendJson(res, 200, {
+          capabilities: CAPABILITY_CATALOG.map(([key, label, group]) => ({ key, label, group })),
+          myCapabilities: capabilitiesFor(user),
+          grants: hasCap(user, 'capabilities.manage') || user.role === 'admin'
+            ? all('SELECT * FROM capability_grants ORDER BY updated_at DESC LIMIT 500') : [],
+          users: canUsers ? all('SELECT * FROM users ORDER BY created_at DESC LIMIT 300').map((u) => hasCap(user, 'users.view') ? publicUser(u) : supportUserView(u)) : [],
+          accounting: hasCap(user, 'accounting.view') ? accountingSummary(url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('userId')) : null,
+          ledger: hasCap(user, 'accounting.view') ? all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 200') : [],
+          feeExemptions: hasCap(user, 'fees.view') || hasCap(user, 'fees.exempt') ? all('SELECT * FROM fee_exemptions ORDER BY created_at DESC LIMIT 200') : [],
+          support: { open: one("SELECT COUNT(*) c FROM support_threads WHERE status='open'").c, pending: one("SELECT COUNT(*) c FROM support_threads WHERE status='pending'").c, unassigned: one("SELECT COUNT(*) c FROM support_threads WHERE assigned_to IS NULL AND status<>'closed'").c },
+          settings: hasCap(user, 'settings.view') ? all('SELECT * FROM system_settings ORDER BY key') : [],
+          audit: hasCap(user, 'audit.view') ? all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100') : [],
+        });
+      }
+      if (method === 'POST' && pathname === '/api/admin/power/capabilities') {
+        requireCap(user, 'capabilities.manage');
+        const subjectType = String(body.subjectType || ''); const subjectId = String(body.subjectId || '');
+        const capability = String(body.capability || ''); const action = String(body.action || 'grant');
+        const reason = cleanReason(body);
+        if (!['role','user'].includes(subjectType) || !CAPABILITY_KEYS.includes(capability) || !['grant','revoke'].includes(action)) throw httpError(422, 'بيانات الصلاحية غير صحيحة');
+        if (subjectType === 'role' && !PRIVILEGED_ROLES.includes(subjectId)) throw httpError(422, 'الدور غير صحيح');
+        if (subjectType === 'user' && !one('SELECT id FROM users WHERE id=?', subjectId)) throw httpError(404, 'المستخدم غير موجود');
+        if (capability === 'coupons.manage' && subjectType === 'role' && subjectId === 'support') throw httpError(403, 'إنشاء الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
+        if (user.role !== 'developer' && !hasCap(user, capability)) throw httpError(403, 'لا يمكنك منح صلاحية لا تملكها');
+        if (subjectType === 'user' && subjectId === user.id && user.role !== 'developer') throw httpError(403, 'لا يمكنك منح نفسك صلاحيات');
+        const expiresAt = body.expiresAt || null;
+        if (expiresAt && !(Date.parse(expiresAt) > Date.now())) throw httpError(422, 'تاريخ انتهاء الصلاحية غير صحيح');
+        tx(() => {
+          if (action === 'grant') run(`INSERT INTO capability_grants(id,subject_type,subject_id,capability,granted_by,reason,expires_at,revoked_at,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT(subject_type,subject_id,capability)
+            DO UPDATE SET granted_by=excluded.granted_by, reason=excluded.reason, expires_at=excluded.expires_at, revoked_at=NULL, updated_at=excluded.updated_at`,
+            id('cap'), subjectType, subjectId, capability, user.id, reason, expiresAt, nowIso(), nowIso());
+          else run('UPDATE capability_grants SET revoked_at=?, reason=?, updated_at=? WHERE subject_type=? AND subject_id=? AND capability=?', nowIso(), reason, nowIso(), subjectType, subjectId, capability);
+          audit(user.id, 'capability', `${subjectType}:${subjectId}`, action, { capability, reason, expiresAt });
+          if (subjectType === 'user') notify(subjectId, 'تحديث صلاحيات حسابك', action === 'grant' ? 'اتضافت ليك صلاحية جديدة.' : 'اتسحبت منك صلاحية.');
+        });
+        return sendJson(res, 200, { ok: true, grants: all('SELECT * FROM capability_grants ORDER BY updated_at DESC LIMIT 500') });
+      }
+      const powerUser = pathname.match(/^\/api\/admin\/power\/users\/([^/]+)\/action$/);
+      if (method === 'POST' && powerUser) {
+        const target = one('SELECT * FROM users WHERE id=?', powerUser[1]);
+        if (!target) throw httpError(404, 'المستخدم غير موجود');
+        const action = String(body.action || ''); const reason = cleanReason(body);
+        const capFor = { mode: 'users.mode', ban: 'users.ban', close: 'users.ban', reactivate: 'users.ban', revoke_sessions: 'users.sessions', force_profile: 'users.manage' }[action];
+        if (!capFor) throw httpError(422, 'الإجراء غير صحيح');
+        requireCap(user, capFor);
+        if (['ban','close'].includes(action) && isSuperAccount(target) && target.id !== user.id) throw httpError(403, 'حساب المطور محمي من الحظر والإغلاق', 'super_account_protected');
+        if (target.id === user.id && ['ban','close'].includes(action)) throw httpError(403, 'لا يمكنك حظر أو إغلاق حسابك بنفسك');
+        tx(() => {
+          if (action === 'mode') {
+            const roles = [...new Set((Array.isArray(body.roles) ? body.roles : [body.activeRole || body.role]).filter((r) => SWITCHABLE_ROLES.includes(r)))];
+            if (!roles.length) throw httpError(422, 'اختر وضع الحساب');
+            if (roles.includes('developer') && user.role !== 'developer') throw httpError(403, 'منح وضع المطور للمطور فقط');
+            if (roles.includes('admin') && !['admin','developer'].includes(user.role)) throw httpError(403, 'منح وضع المدير للمدير والمطور فقط');
+            const activeRole = roles.includes(body.activeRole) ? body.activeRole : roles[0];
+            const base = ['customer','captain','admin'].includes(roles[0]) ? roles[0] : baseRole(target);
+            run('UPDATE users SET role=?, multi_role_enabled=?, granted_roles=?, active_role=?, verification_status=CASE WHEN ? THEN (CASE WHEN verification_status=\'not_required\' THEN \'pending\' ELSE verification_status END) ELSE verification_status END WHERE id=?',
+              base, roles.length > 1 || PRIVILEGED_ROLES.includes(activeRole) ? 1 : 0, JSON.stringify(roles), activeRole, roles.includes('captain') ? 1 : 0, target.id);
+            if (roles.includes('captain')) run('INSERT OR IGNORE INTO point_wallets VALUES(?,0)', target.id);
+            run('UPDATE sessions SET active_role=? WHERE user_id=?', activeRole, target.id);
+          } else if (action === 'ban') {
+            const permanent = Boolean(body.permanent);
+            const hours = Number(body.durationHours || 0);
+            if (!permanent && !(hours > 0 && hours <= 24 * 365)) throw httpError(422, 'حدد مدة الحظر بالساعات أو اختر دائم');
+            run("UPDATE users SET status='suspended', ban_until=?, ban_reason=?, suspension_reason=? WHERE id=?",
+              permanent ? null : new Date(Date.now() + hours * 3600 * 1000).toISOString(), reason, reason, target.id);
+            run('DELETE FROM sessions WHERE user_id=?', target.id);
+          } else if (action === 'close') {
+            run("UPDATE users SET status='closed', closed_at=?, ban_reason=? WHERE id=?", nowIso(), reason, target.id);
+            run('DELETE FROM sessions WHERE user_id=?', target.id);
+          } else if (action === 'reactivate') {
+            run("UPDATE users SET status='active', ban_until=NULL, ban_reason=NULL, closed_at=NULL, suspension_reason=NULL WHERE id=?", target.id);
+          } else if (action === 'revoke_sessions') {
+            run('DELETE FROM sessions WHERE user_id=?', target.id);
+          } else if (action === 'force_profile') {
+            run('UPDATE users SET force_profile_completion=? WHERE id=?', body.enabled === false ? 0 : 1, target.id);
+          }
+          audit(user.id, 'user', target.id, `power_${action}`, { reason, roles: body.roles || null, activeRole: body.activeRole || null, durationHours: body.durationHours || null, permanent: Boolean(body.permanent) });
+          if (target.id !== user.id) notify(target.id, 'تحديث على حسابك', { mode: 'اتغير وضع حسابك.', ban: 'اتوقف حسابك مؤقتًا. تواصل مع خدمة العملاء للمراجعة.', close: 'اتقفل حسابك. تواصل مع خدمة العملاء للمراجعة.', reactivate: 'رجع حسابك نشطًا.', revoke_sessions: 'اتقفلت جلسات حسابك على الأجهزة.', force_profile: 'محتاج تكمل بيانات حسابك.' }[action]);
+        });
+        return sendJson(res, 200, { ok: true, user: publicUser(one('SELECT * FROM users WHERE id=?', target.id)) });
+      }
+      if (method === 'POST' && pathname === '/api/admin/power/fee-exemptions') {
+        requireCap(user, 'fees.exempt');
+        const target = one('SELECT * FROM users WHERE id=?', String(body.userId || ''));
+        if (!target) throw httpError(404, 'المستخدم غير موجود');
+        const kind = String(body.kind || 'orders'); const reason = cleanReason(body);
+        if (!['orders','time','percent','fixed'].includes(kind)) throw httpError(422, 'نوع الإعفاء غير صحيح');
+        const orders = Math.floor(Number(body.orders || body.amount || 0));
+        const amount = Number(body.amount || 0);
+        if (kind === 'orders' && !(orders > 0 && orders <= 10000)) throw httpError(422, 'عدد طلبات الإعفاء غير صحيح');
+        if (kind === 'percent' && !(amount > 0 && amount <= 100)) throw httpError(422, 'نسبة الإعفاء من 1 إلى 100');
+        if (kind === 'fixed' && !(amount > 0)) throw httpError(422, 'مبلغ الإعفاء غير صحيح');
+        const expiresAt = body.expiresAt || null;
+        if (kind === 'time' && !(expiresAt && Date.parse(expiresAt) > Date.now())) throw httpError(422, 'حدد تاريخ انتهاء الإعفاء');
+        const key = String(req.headers['idempotency-key'] || body.idempotencyKey || '').trim() || null;
+        if (key) { const existing = one('SELECT * FROM fee_exemptions WHERE idempotency_key=?', key); if (existing) return sendJson(res, 200, { ok: true, exemption: existing, duplicatePrevented: true }); }
+        const exemptionId = id('feeex');
+        tx(() => {
+          run(`INSERT INTO fee_exemptions(id,user_id,kind,amount,orders_total,orders_remaining,starts_at,expires_at,status,reason,created_by,idempotency_key,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?, 'active',?,?,?,?,?)`, exemptionId, target.id, kind, kind === 'orders' ? orders : amount,
+            kind === 'orders' ? orders : 0, kind === 'orders' ? orders : 0, body.startsAt || null, expiresAt, reason, user.id, key, nowIso(), nowIso());
+          if (kind === 'orders') run('UPDATE users SET fee_exempt_orders=fee_exempt_orders+? WHERE id=?', orders, target.id);
+          run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), target.id, null, 'fee_exemption_granted', 0, `fee_exemption:${exemptionId}`, JSON.stringify({ kind, amount, orders, expiresAt, reason }), nowIso());
+          audit(user.id, 'fee_exemption', exemptionId, 'granted', { userId: target.id, kind, amount, orders, expiresAt, reason });
+          notify(target.id, 'إعفاء من رسوم المنصة', kind === 'orders' ? `حصلت على إعفاء رسوم ${orders} طلب.` : 'حصلت على إعفاء من رسوم المنصة لفترة محددة.');
+        });
+        return sendJson(res, 201, { ok: true, exemption: one('SELECT * FROM fee_exemptions WHERE id=?', exemptionId) });
+      }
+      const feeExRevoke = pathname.match(/^\/api\/admin\/power\/fee-exemptions\/([^/]+)\/revoke$/);
+      if (method === 'POST' && feeExRevoke) {
+        requireCap(user, 'fees.exempt');
+        const grant = one('SELECT * FROM fee_exemptions WHERE id=?', feeExRevoke[1]);
+        if (!grant) throw httpError(404, 'الإعفاء غير موجود');
+        const reason = cleanReason(body);
+        tx(() => {
+          const changed = run("UPDATE fee_exemptions SET status='revoked', revoked_by=?, revoked_at=?, updated_at=? WHERE id=? AND status='active'", user.id, nowIso(), nowIso(), grant.id);
+          if (changed.changes && grant.kind === 'orders' && grant.orders_remaining > 0) {
+            run('UPDATE users SET fee_exempt_orders=MAX(0,fee_exempt_orders-?) WHERE id=?', grant.orders_remaining, grant.user_id);
+          }
+          audit(user.id, 'fee_exemption', grant.id, 'revoked', { reason });
+        });
+        return sendJson(res, 200, { ok: true, exemption: one('SELECT * FROM fee_exemptions WHERE id=?', grant.id) });
+      }
+      const feeAdjust = pathname.match(/^\/api\/admin\/power\/orders\/([^/]+)\/fee-adjustment$/);
+      if (method === 'POST' && feeAdjust) {
+        requireCap(user, 'fees.adjust');
+        const order = getOrder(feeAdjust[1]);
+        const mode = String(body.mode || 'waive'); const reason = cleanReason(body);
+        if (!['waive','reduce','refund','percent','fixed'].includes(mode)) throw httpError(422, 'نوع تعديل الرسوم غير صحيح');
+        const currentFee = Number(order.platform_fee ?? domain.feeForFare(order.final_fare || order.proposed_fare, feeTiers()) ?? 0);
+        let reduction = currentFee;
+        if (mode === 'percent') reduction = domain.money(currentFee * Math.min(100, Math.max(0, Number(body.percent || body.amount || 0))) / 100);
+        if (['reduce','fixed'].includes(mode)) reduction = Math.min(currentFee, Math.max(0, Number(body.amount || 0)));
+        if (!(reduction > 0)) throw httpError(422, 'قيمة تعديل الرسوم غير صحيحة');
+        const managerNote = String(body.managerNote || '').trim().slice(0, 500);
+        if (user.role === 'support') {
+          if (reduction > currentFee * 0.5 + 0.001) throw httpError(403, 'خصم خدمة العملاء بحد أقصى 50% من رسوم المنصة، والأكتر يحتاج مدير أو مطور', 'support_fee_discount_limit');
+          if (managerNote.length < 3) throw httpError(422, 'ملاحظة للمدير إلزامية مع خصم خدمة العملاء', 'manager_note_required');
+        }
+        const key = String(req.headers['idempotency-key'] || body.idempotencyKey || '').trim();
+        if (!key) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
+        const reference = `fee_adjustment:${key}`;
+        if (one('SELECT id FROM ledger WHERE reference=?', reference)) return sendJson(res, 200, { ok: true, duplicatePrevented: true, order: orderView(getOrder(order.id), user) });
+        tx(() => {
+          run('UPDATE orders SET platform_fee=MAX(0,COALESCE(platform_fee,?)-?), updated_at=? WHERE id=?', currentFee, reduction, nowIso(), order.id);
+          run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), order.captain_id, order.id,
+            mode === 'refund' ? 'fee_refund' : mode === 'waive' ? 'fee_waiver' : 'fee_reduction', reduction, reference,
+            JSON.stringify({ mode, currentFee, reduction, reason, managerNote: managerNote || null, by: user.id, byRole: user.role }), nowIso());
+          audit(user.id, 'order', order.id, 'fee_adjustment', { mode, reduction, reason, managerNote: managerNote || null });
+          if (user.role === 'support') for (const mgr of all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"admin\"%' OR granted_roles LIKE '%\"developer\"%'))) LIMIT 50")) if (mgr.id !== user.id) notify(mgr.id, 'خصم رسوم من خدمة العملاء', `خصم ${reduction} جنيه على طلب. ملاحظة: ${managerNote}`, order.id);
+          if (order.captain_id) notify(order.captain_id, 'تعديل رسوم طلب', `اتعدلت رسوم طلب بمقدار ${reduction} جنيه.`);
+        });
+        return sendJson(res, 200, { ok: true, reduction, order: orderView(getOrder(order.id), user) });
+      }
+      const powerOrder = pathname.match(/^\/api\/admin\/power\/orders\/([^/]+)\/action$/);
+      if (method === 'POST' && powerOrder) {
+        requireCap(user, 'orders.manage');
+        const order = getOrder(powerOrder[1]);
+        const action = String(body.action || ''); const reason = cleanReason(body);
+        if (!['cancel','reassign','escalate','refund_fee'].includes(action)) throw httpError(422, 'إجراء الطلب غير صحيح');
+        if (action === 'escalate') requireCap(user, 'support.escalate');
+        tx(() => {
+          if (action === 'cancel') {
+            if (['completed','cancelled'].includes(order.status)) throw httpError(409, 'لا يمكن إلغاء طلب مكتمل أو ملغي');
+            run("UPDATE orders SET status='cancelled', cancelled_by=?, updated_at=? WHERE id=?", user.id, nowIso(), order.id);
+            run("UPDATE offers SET status='rejected', updated_at=? WHERE order_id=? AND status='pending'", nowIso(), order.id);
+            run("UPDATE delivery_confirmation_codes SET status='superseded', updated_at=? WHERE order_id=? AND status IN ('active','locked','frozen')", nowIso(), order.id);
+          } else if (action === 'reassign') {
+            const captain = one('SELECT * FROM users WHERE id=?', String(body.captainId || ''));
+            if (!captain || !hasGrantedRole(captain, 'captain') || captain.verification_status !== 'verified') throw httpError(422, 'اختر كابتن موثق لإعادة التعيين');
+            if (['completed','cancelled'].includes(order.status)) throw httpError(409, 'لا يمكن إعادة تعيين طلب منتهي');
+            run("UPDATE orders SET captain_id=?, status='captain_selected', updated_at=? WHERE id=?", captain.id, nowIso(), order.id);
+            notify(captain.id, 'اتعينت على طلب من خدمة العملاء', reason, order.id);
+          } else if (action === 'escalate') {
+            for (const mgr of all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"admin\"%' OR granted_roles LIKE '%\"developer\"%' ))) LIMIT 50")) {
+              if (mgr.id !== user.id) notify(mgr.id, 'تصعيد طلب للمدير', reason, order.id);
+            }
+          } else if (action === 'refund_fee') {
+            const fee = Number(order.platform_fee || 0);
+            const pct = user.role === 'support' ? Math.min(50, Math.max(0, Number(body.percent ?? 50))) : Math.min(100, Math.max(0, Number(body.percent ?? 100)));
+            if (user.role === 'support' && Number(body.percent ?? 50) > 50) throw httpError(403, 'خصم خدمة العملاء بحد أقصى 50%', 'support_fee_discount_limit');
+            const managerNote = String(body.managerNote || '').trim();
+            if (user.role === 'support' && managerNote.length < 3) throw httpError(422, 'ملاحظة للمدير إلزامية', 'manager_note_required');
+            const reduction = domain.money(fee * pct / 100);
+            if (!(reduction > 0)) throw httpError(422, 'لا توجد رسوم لاستردادها');
+            const key = String(body.idempotencyKey || '').trim();
+            if (!key) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
+            if (!one('SELECT id FROM ledger WHERE reference=?', `fee_adjustment:${key}`)) {
+              run('UPDATE orders SET platform_fee=MAX(0,platform_fee-?), updated_at=? WHERE id=?', reduction, nowIso(), order.id);
+              run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), order.captain_id, order.id, 'fee_refund', reduction, `fee_adjustment:${key}`, JSON.stringify({ reason, managerNote, by: user.id, byRole: user.role }), nowIso());
+              if (user.role === 'support') for (const mgr of all("SELECT id FROM users WHERE status='active' AND role='admin' LIMIT 50")) notify(mgr.id, 'استرداد رسوم من خدمة العملاء', managerNote, order.id);
+            }
+          }
+          audit(user.id, 'order', order.id, `power_${action}`, { reason, captainId: body.captainId || null });
+          if (order.customer_id !== user.id) notify(order.customer_id, 'تحديث على طلبك من خدمة العملاء', reason, order.id);
+          if (order.captain_id && order.captain_id !== user.id) notify(order.captain_id, 'تحديث على طلبك من خدمة العملاء', reason, order.id);
+        });
+        return sendJson(res, 200, { ok: true, order: orderView(getOrder(order.id), user) });
+      }
+      if (method === 'GET' && pathname === '/api/admin/power/accounting') {
+        requireCap(user, 'accounting.view');
+        const userId = url.searchParams.get('userId'); const type = url.searchParams.get('type');
+        const rows = all(`SELECT * FROM ledger WHERE (? IS NULL OR user_id=?) AND (? IS NULL OR type=?)
+          AND (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?) ORDER BY created_at DESC LIMIT 500`,
+          userId, userId, type, type, url.searchParams.get('from'), url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('to'));
+        return sendJson(res, 200, { summary: accountingSummary(url.searchParams.get('from'), url.searchParams.get('to'), userId), ledger: rows,
+          statement: userId ? { user: publicUser(one('SELECT * FROM users WHERE id=?', userId)), balance: rows.reduce((a, r) => a + Number(r.amount || 0), 0) } : null });
+      }
+      if (method === 'GET' && pathname === '/api/admin/power/accounting/export.csv') {
+        requireCap(user, 'accounting.export');
+        rateLimit(req, 'admin-export', `${user.id}:accounting`);
+        const rows = all('SELECT id,user_id,order_id,type,amount,reference,created_at FROM ledger ORDER BY created_at DESC LIMIT 5000');
+        audit(user.id, 'ledger', 'export', 'accounting_exported', { rows: rows.length });
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="ingobia-accounting.csv"', 'Cache-Control': 'no-store' });
+        return res.end('\ufeff' + toCsv(rows, ['id','user_id','order_id','type','amount','reference','created_at']));
+      }
+      if (method === 'POST' && pathname === '/api/admin/power/accounting/adjustments') {
+        requireCap(user, 'accounting.adjust');
+        const reason = cleanReason(body);
+        const amount = domain.money(body.amount);
+        const type = String(body.type || 'adjustment_credit');
+        if (!['adjustment_credit','adjustment_debit','fee_waiver','fee_reduction','fee_refund','fee_adjustment','reversal'].includes(type)) throw httpError(422, 'نوع التسوية غير صحيح');
+        if (amount === null || amount === 0) throw httpError(422, 'مبلغ التسوية غير صحيح');
+        const key = String(req.headers['idempotency-key'] || body.idempotencyKey || '').trim();
+        if (!key) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
+        const reference = `accounting_adjustment:${key}`;
+        const existing = one('SELECT * FROM ledger WHERE reference=?', reference);
+        if (existing) return sendJson(res, 200, { ok: true, duplicatePrevented: true, entry: existing });
+        const entryId = id('led');
+        tx(() => {
+          run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', entryId, body.userId || null, body.orderId || null, type,
+            type === 'adjustment_debit' ? -Math.abs(amount) : amount, reference,
+            JSON.stringify({ reason, by: user.id, reversesReference: body.reversesReference || null }), nowIso());
+          audit(user.id, 'ledger', entryId, 'accounting_adjustment', { type, amount, reason, userId: body.userId || null, orderId: body.orderId || null });
+          if (body.userId) notify(body.userId, 'تسوية على حسابك', 'اتسجلت تسوية محاسبية على حسابك، راجع كشف حسابك أو كلم خدمة العملاء.');
+        });
+        return sendJson(res, 201, { ok: true, entry: one('SELECT * FROM ledger WHERE id=?', entryId), summary: accountingSummary() });
+      }
+      if (method === 'POST' && pathname === '/api/admin/power/settings') {
+        requireCap(user, 'settings.manage');
+        const key = String(body.key || '').trim().slice(0, 80);
+        if (!/^[a-z0-9_.-]+$/i.test(key)) throw httpError(422, 'اسم الإعداد غير صحيح');
+        run(`INSERT INTO system_settings VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
+          key, JSON.stringify(body.value ?? null), user.id, nowIso());
+        audit(user.id, 'system_setting', key, 'updated', { reason: cleanReason(body, false) });
+        return sendJson(res, 200, { ok: true, settings: all('SELECT * FROM system_settings ORDER BY key') });
+      }
+      throw httpError(404, 'المسار غير موجود');
+    }
     if (pathname.startsWith('/api/admin/')) {
       requireRole(user, PRIVILEGED_ROLES);
       rateLimit(req, 'admin', user.id);
-      const supportAllowed = (method === 'GET' && pathname === '/api/admin/dashboard')
-        || (method === 'POST' && /^\/api\/admin\/complaints\/[^/]+\/status$/.test(pathname));
-      const developerAllowed = (method === 'GET' && pathname === '/api/admin/dashboard')
-        || pathname === '/api/admin/coupons' || /^\/api\/admin\/coupons\/[^/]+$/.test(pathname);
-      if ((user.role === 'support' && !supportAllowed) || (user.role === 'developer' && !developerAllowed)) {
-        throw httpError(403, 'هذا الإجراء خارج صلاحيات وضعك الحالي');
+      const capNeeded = pathname === '/api/admin/dashboard' ? 'dashboard.view'
+        : pathname.startsWith('/api/admin/coupons') ? (method === 'GET' ? 'coupons.view' : 'coupons.manage')
+        : pathname.startsWith('/api/admin/export/') ? `exports.${pathname.split('/').pop().replace('.csv','')}`
+        : /\/multi-role$/.test(pathname) ? 'users.mode'
+        : /\/documents\/[^/]+\/review$/.test(pathname) ? 'documents.review'
+        : pathname.startsWith('/api/admin/documents') ? 'documents.view'
+        : pathname.startsWith('/api/admin/point-purchases') ? 'points.manage'
+        : pathname.startsWith('/api/admin/fee-tiers') ? 'fees.tiers'
+        : pathname.startsWith('/api/admin/incidents') ? 'trust.manage'
+        : pathname.startsWith('/api/admin/complaints') ? 'complaints.manage'
+        : /\/(verify|reject-verification|request-verification-changes)$/.test(pathname) ? 'verification.review'
+        : /\/(suspend|activate|lift-order-suspension|lift-trust-probation)$/.test(pathname) ? 'users.ban'
+        : pathname.includes('/phone-verification/') ? 'verification.review'
+        : 'dashboard.view';
+      requireCap(user, capNeeded);
+      if (pathname.startsWith('/api/admin/coupons') && method !== 'GET' && !['admin','developer'].includes(user.role)) {
+        throw httpError(403, 'إنشاء وتعديل الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
       }
       const multiRoleGrant = pathname.match(/^\/api\/admin\/users\/([^/]+)\/multi-role$/);
       if (method === 'POST' && multiRoleGrant) {
-        if (user.role !== 'admin') throw httpError(403, 'منح الأدوار للإدارة فقط');
+        if (!['admin','developer'].includes(user.role)) throw httpError(403, 'منح الأدوار للإدارة والمطور فقط');
         const target = one('SELECT * FROM users WHERE id=?', multiRoleGrant[1]);
         if (!target) throw httpError(404, 'المستخدم غير موجود');
         const enabled = body.enabled !== false;
@@ -2759,7 +3329,7 @@ function createApp(options = {}) {
           audit: all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100'),
           ledger: all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 100'),
         };
-        if (user.role === 'support') {
+        if (!hasCap(user, 'accounting.view') && user.role === 'support') {
           delete dashboardPayload.stats.platformFees;
           delete dashboardPayload.stats.pendingPointPurchases;
           for (const key of ['captainDocuments','pointPurchases','providers','providerEvents','phoneVerificationChallenges','notificationDeliveries','feeTiers','coupons','audit','ledger','fraudFlags','trustIncidents','safetyViolations']) delete dashboardPayload[key];
@@ -2770,7 +3340,7 @@ function createApp(options = {}) {
           dashboardPayload.orders = orderIds.length ? all(`SELECT * FROM orders WHERE id IN (${orderIds.map(() => '?').join(',')})`, ...orderIds).map(supportOrderView) : [];
           dashboardPayload.users = partyIds.length ? all(`SELECT * FROM users WHERE id IN (${partyIds.map(() => '?').join(',')})`, ...partyIds).map(supportUserView) : [];
         }
-        if (user.role === 'developer') {
+        if (!hasCap(user, 'users.view') && user.role === 'developer') {
           delete dashboardPayload.stats.platformFees;
           delete dashboardPayload.stats.pendingPointPurchases;
           for (const key of ['users','orders','complaints','captainDocuments','pointPurchases','feeTiers','ledger','fraudFlags','trustIncidents','safetyViolations']) delete dashboardPayload[key];
@@ -2973,7 +3543,7 @@ function createApp(options = {}) {
         if (!['open', 'reviewing', 'proven', 'rejected', 'resolved'].includes(status)) throw httpError(422, 'حالة شكوى غير صحيحة');
         const complaint = one('SELECT * FROM complaints WHERE id=?', adminComplaint[1]);
         if (!complaint) throw httpError(404, 'الشكوى غير موجودة');
-        if (user.role === 'support' && (status !== 'reviewing' || body.outcome)) throw httpError(403, 'خدمة العملاء تراجع الشكوى فقط، والقرار النهائي للإدارة');
+        if (user.role === 'support' && !(hasCap(user, 'trust.manage')) && (status !== 'reviewing' || body.outcome)) throw httpError(403, 'خدمة العملاء تراجع الشكوى فقط، والقرار النهائي للإدارة');
         if (user.role === 'support' && complaint.assigned_to && complaint.assigned_to !== user.id) throw httpError(403, 'الشكوى مسندة لموظف دعم آخر');
         const terminal = ['proven','rejected','resolved'].includes(status);
         const note = String(body.note || '').trim().slice(0, 1000);
@@ -3019,33 +3589,46 @@ function createApp(options = {}) {
     const token = sessionToken(req);
     if (!token) return null;
     const session = one('SELECT * FROM sessions WHERE token_hash=?', sha256(token));
-    if (!session) return null;
+    if (!session || session.revoked_at) return null;
     const now = Date.now();
     const absoluteExpiry = Date.parse(session.created_at) + SESSION_ABSOLUTE_MS;
-    if (Date.parse(session.expires_at) <= now || absoluteExpiry <= now) {
+    if (absoluteExpiry <= now) { run('DELETE FROM sessions WHERE token_hash=?', session.token_hash); return null; }
+    // Access expiry alone does not kill the device session: refresh rotates it.
+    let account = one('SELECT * FROM users WHERE id=?', session.user_id);
+    if (account && account.status === 'suspended' && account.ban_until && Date.parse(account.ban_until) <= now && !account.closed_at) {
+      run("UPDATE users SET status='active', ban_until=NULL, ban_reason=NULL WHERE id=?", account.id);
+      account = one('SELECT * FROM users WHERE id=?', session.user_id);
+    }
+    if (!account || account.status !== 'active' || account.deleted_at || account.closed_at) {
       run('DELETE FROM sessions WHERE token_hash=?', session.token_hash);
       return null;
     }
-    const account = one('SELECT * FROM users WHERE id=?', session.user_id);
-    if (!account || account.status !== 'active' || account.deleted_at) {
-      run('DELETE FROM sessions WHERE token_hash=?', session.token_hash);
-      return null;
-    }
-    // Slide the 7-day idle window at most hourly to avoid a write per request.
     if (!session.last_seen_at || now - Date.parse(session.last_seen_at) > 60 * 60 * 1000) {
       run('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?',
         nowIso(), new Date(Math.min(now + SESSION_IDLE_MS, absoluteExpiry)).toISOString(), session.token_hash);
     }
-    return withEffectiveRole(account, session.active_role);
+    const authed = withEffectiveRole(account, session.active_role);
+    authed.sessionId = session.token_hash.slice(0, 16);
+    return authed;
+  }
+  function issueSession(user, req, existing = null) {
+    const token = crypto.randomBytes(32).toString('base64url');
+    const refreshToken = crypto.randomBytes(48).toString('base64url');
+    const createdAt = existing?.created_at || nowIso();
+    const absolute = Date.parse(createdAt) + SESSION_ABSOLUTE_MS;
+    const deviceLabel = String(req?.headers?.['x-device-label'] || req?.headers?.['user-agent'] || 'جهاز').slice(0, 120);
+    if (existing) run('DELETE FROM sessions WHERE token_hash=?', existing.token_hash);
+    run(`INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at,refresh_hash,prev_refresh_hash,refresh_expires_at,device_label)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`, sha256(token), user.id,
+      new Date(Math.min(Date.now() + SESSION_IDLE_MS, absolute)).toISOString(), createdAt, user.role, nowIso(),
+      sha256(refreshToken), existing?.refresh_hash || null, new Date(absolute).toISOString(), existing?.device_label || deviceLabel);
+    return { token, refreshToken };
   }
   function sendAuth(res, rawUser, status, req) {
     const user = withEffectiveRole(rawUser);
-    const token = crypto.randomBytes(32).toString('base64url');
-    const expires = new Date(Date.now() + SESSION_IDLE_MS).toISOString();
-    run('INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at) VALUES(?,?,?,?,?,?)',
-      sha256(token), user.id, expires, nowIso(), user.role, nowIso());
-    res.setHeader('Set-Cookie', sessionCookie(req, token));
-    return sendJson(res, status, { user: publicUser(user), token, points: user.role === 'captain' ? pointState(user.id) : null });
+    const { token, refreshToken } = issueSession(user, req);
+    res.setHeader('Set-Cookie', [sessionCookie(req, token), refreshCookie(req, refreshToken)]);
+    return sendJson(res, status, { user: publicUser(user), token, refreshToken, points: user.role === 'captain' ? pointState(user.id) : null });
   }
   function rateLimit(req, bucket, subject = '') {
     const config = RATE_LIMITS[bucket] || { limit: 100, windowMs: 15 * 60 * 1000 };
@@ -3172,11 +3755,19 @@ function sessionCookie(req, token) {
   const name = secure ? SESSION_COOKIE : LEGACY_SESSION_COOKIE;
   return `${name}=${token}; HttpOnly; Path=/; Max-Age=${SESSION_ABSOLUTE_MS / 1000}; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
+function refreshCookieValue(req) { return cookieValue(req, REFRESH_COOKIE) || cookieValue(req, LEGACY_REFRESH_COOKIE); }
+function refreshCookie(req, token) {
+  const secure = requestIsSecure(req);
+  const name = secure ? REFRESH_COOKIE : LEGACY_REFRESH_COOKIE;
+  return `${name}=${token}; HttpOnly; Path=/; Max-Age=${REFRESH_ABSOLUTE_MS / 1000}; SameSite=Lax${secure ? '; Secure' : ''}`;
+}
 function clearSessionCookies(req) {
   const secure = requestIsSecure(req);
   return [
     `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax; Secure`,
     `${LEGACY_SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${secure ? '; Secure' : ''}`,
+    `${REFRESH_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax; Secure`,
+    `${LEGACY_REFRESH_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${secure ? '; Secure' : ''}`,
   ];
 }
 function readRawBody(req) {
@@ -3261,4 +3852,4 @@ if (require.main === module) {
   createApp().listen(port, host, () => console.log(`انجوبيا تعمل على http://${host}:${port}`));
 }
 
-module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken, allowedCorsOrigin, mutationOriginAllowed, SESSION_IDLE_MS, SESSION_ABSOLUTE_MS, APP_VERSION, RATE_LIMITS, providers };
+module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken, allowedCorsOrigin, mutationOriginAllowed, SESSION_IDLE_MS, SESSION_ABSOLUTE_MS, REFRESH_ABSOLUTE_MS, CAPABILITY_CATALOG, ROLE_CAPABILITY_DEFAULTS, APP_VERSION, RATE_LIMITS, providers };
