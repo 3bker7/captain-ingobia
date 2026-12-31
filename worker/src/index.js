@@ -104,6 +104,22 @@ export const RATE_LIMITS = {
   'places-reverse': { limit: 30, windowMs: 60 * 60 * 1000 },
   refresh: { limit: 120, windowMs: 15 * 60 * 1000 },
 };
+const SUPPORT_MESSAGE_MAX = 4000;
+const SUPPORT_SUBJECT_MAX = 140;
+const SUPPORT_NOTIFY_BODY = 'افتح محادثة خدمة العملاء لعرض التفاصيل.';
+function supportText(value, { min = 1 } = {}) {
+  const text = String(value || '').trim();
+  if (text.length > SUPPORT_MESSAGE_MAX) throw httpError(422, `الرسالة أطول من الحد المسموح (${SUPPORT_MESSAGE_MAX} حرف)`, 'support_message_too_long');
+  if (text.length < min) throw httpError(422, 'اكتب رسالتك', 'support_message_required');
+  return text;
+}
+function supportCanAccess(user, thread, staff) {
+  if (!thread) return false;
+  if (thread.user_id === user.id) return true;
+  if (!staff) return false;
+  if (user.role === 'support') return !thread.assigned_to || thread.assigned_to === user.id;
+  return true;
+}
 const requestIds = new WeakMap();
 const requestEnvs = new WeakMap();
 const API_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -1254,6 +1270,24 @@ class ApiContext {
     this._feeTiers = null;
     this.providers = providerStatus(this.env);
   }
+  auditStatement(actorId, entity, entityId, action, metadata = {}) {
+    return ['INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)',
+      [newId('aud'), actorId, entity, entityId, action, JSON.stringify(metadata), nowIso()]];
+  }
+  async notifyStatements(userId, title, body, orderId = null, guard = null) {
+    if (!userId) return [];
+    const notificationId = newId('ntf'); const stamp = nowIso();
+    const deliveryStatus = this.providers.push.configured ? 'pending_provider' : 'skipped_provider_not_configured';
+    const devices = await this.db.all("SELECT id FROM push_devices WHERE user_id=? AND status='active'", userId);
+    return [
+      [`INSERT INTO notifications(id,user_id,title,body,order_id,is_read,created_at) SELECT ?,?,?,?,?,0,?${guard ? ` WHERE ${guard.sql}` : ''}`,
+        [notificationId, userId, title, body, orderId, stamp, ...(guard?.params || [])]],
+      ...devices.map((device) => [`INSERT OR IGNORE INTO notification_deliveries
+        (id,notification_id,user_id,device_id,channel,status,attempts,created_at,updated_at)
+        SELECT ?,?,?,?, 'fcm', ?,0,?,? WHERE EXISTS (SELECT 1 FROM notifications WHERE id=?)`,
+        [newId('dlv'), notificationId, userId, device.id, deliveryStatus, stamp, stamp, notificationId]]),
+    ];
+  }
   async audit(actorId, entity, entityId, action, metadata = {}) {
     await this.db.run(
       'INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)',
@@ -1734,7 +1768,7 @@ class ApiContext {
   async recordConsent(userId,role,source){const docs=role==='captain'?['privacy','captainGuide']:role==='customer'?['privacy','customerTerms']:[];if(docs.length)await this.db.batch(docs.map(d=>['INSERT OR IGNORE INTO consent_records VALUES(?,?,?,?,?,?)',[newId('con'),userId,d,LEGAL_DOCUMENTS[d].version,source,nowIso()]]));}
   complaintView(c){if(!c)return null;const terminal=['proven','rejected','resolved'].includes(c.status);const due=c.sla_due_at||new Date(new Date(c.created_at).getTime()+COMPLAINT_SLA_HOURS*3600000).toISOString();const ms=new Date(due)-Date.now();return{...c,slaDueAt:due,firstResponseAt:c.first_response_at||null,slaState:terminal?'closed':ms<0?'overdue':ms<=86400000?'due_soon':'on_time'};}
   supportUserView(u){return u?{id:u.id,name:u.name,role:baseRole(u),status:u.status,verificationStatus:u.verification_status}:null;}
-  supportOrderView(o){return o?{id:o.id,type:o.type,status:o.status,customerId:o.customer_id,captainId:o.captain_id,proposedFare:o.proposed_fare,finalFare:o.final_fare,createdAt:o.created_at,updatedAt:o.updated_at}:null;}
+  supportOrderView(o){return o?{id:o.id,type:o.type,status:o.status,proposedFare:o.proposed_fare,finalFare:o.final_fare,platformFee:o.platform_fee,createdAt:o.created_at,updatedAt:o.updated_at}:null;}
   supportComplaintView(c){const v=this.complaintView(c);return v?{id:v.id,orderId:v.order_id,reporterId:v.reporter_id,againstId:v.against_id,category:v.category,details:v.details,status:v.status,assignedTo:v.assigned_to||null,slaDueAt:v.slaDueAt,firstResponseAt:v.firstResponseAt,slaState:v.slaState,createdAt:v.created_at,updatedAt:v.updated_at}:null;}
   captainDocumentUploadsEnabled(){return this.env.CAPTAIN_DOCUMENT_UPLOADS_ENABLED==='1'||this.env.CAPTAIN_DOCUMENT_UPLOADS_ENABLED===true;}
   captainDocumentImageDimensions(bytes,mimeType){
@@ -1982,6 +2016,17 @@ class ApiContext {
       notificationDeliveries: await this.exportRows('SELECT id,notification_id,channel,status,attempts,next_attempt_at,created_at,updated_at FROM notification_deliveries WHERE user_id=? ORDER BY created_at DESC,id DESC', user.id),
       auditLog: await this.exportRows('SELECT id,entity,entity_id,action,created_at FROM audit_log WHERE actor_id=? ORDER BY created_at DESC,id DESC', user.id),
     };
+    const supportThreadRows = await this.exportRows('SELECT id,order_id,subject,category,status,first_response_at,last_message_at,closed_at,created_at,updated_at FROM support_threads WHERE user_id=? ORDER BY created_at DESC,id DESC', user.id);
+    collections.supportThreads = [];
+    for (const t of supportThreadRows) {
+      const msgs = await this.exportRows('SELECT sender_id,sender_role,body,created_at FROM support_messages WHERE thread_id=? AND is_internal=0 ORDER BY created_at,id', t.id);
+      collections.supportThreads.push({ id:t.id, orderId:t.order_id, subject:t.subject, category:t.category, status:t.status,
+        firstResponseAt:t.first_response_at, lastMessageAt:t.last_message_at, closedAt:t.closed_at, createdAt:t.created_at, updatedAt:t.updated_at,
+        messages: msgs.map((m) => ({ direction:m.sender_id===user.id?'sent_by_me':'support', senderRole:m.sender_role, body:m.body, createdAt:m.created_at })) });
+    }
+    collections.supportMessagesSent = (await this.exportRows(`SELECT m.id,m.thread_id,m.sender_role,m.body,m.is_internal,m.created_at FROM support_messages m
+      JOIN support_threads t ON t.id=m.thread_id WHERE m.sender_id=? AND t.user_id<>? ORDER BY m.created_at DESC,m.id DESC`, user.id, user.id))
+      .map((m) => ({ id:m.id, threadId:m.thread_id, senderRole:m.sender_role, body:m.body, internal:Boolean(m.is_internal), createdAt:m.created_at }));
     const balances = await this.db.one('SELECT fare_credit_balance,fee_exempt_orders FROM users WHERE id=?', user.id) || {};
     const wallet = await this.db.one('SELECT balance FROM point_wallets WHERE captain_id=?', user.id);
     return { exportedAt: nowIso(), account: await this.publicUser(user),
@@ -1989,7 +2034,7 @@ class ApiContext {
       ...collections,
       exportMeta: { complete: true, truncated: false, pageSize: 1000,
         counts: Object.fromEntries(Object.entries(collections).map(([k, v]) => [k, v.length])),
-        excluded: ['counterparty personal data', 'document images', 'password/session/push tokens', 'delivery code values and hashes', 'payment checkout references'] } };
+        excluded: ['counterparty personal data', 'document images', 'password/session/push tokens', 'delivery code values and hashes', 'payment checkout references', 'internal support notes written by others', 'support thread owner/staff identities'] } };
   }
   async deletionBlockers(user) {
     const blockers = [];
@@ -1997,6 +2042,8 @@ class ApiContext {
       blockers.push({ code:'active_order', message:'لا يمكن حذف الحساب أثناء وجود طلب نشط أو نزاع مفتوح' });
     if ((await this.db.one("SELECT COUNT(*) c FROM complaints WHERE (reporter_id=? OR against_id=?) AND status NOT IN ('proven','rejected','resolved')", user.id, user.id)).c)
       blockers.push({ code:'open_complaint', message:'لا يمكن حذف الحساب أثناء وجود شكوى مفتوحة؛ انتظر قرارها أو تواصل مع الدعم' });
+    if ((await this.db.one("SELECT COUNT(*) c FROM support_threads WHERE user_id=? AND status<>'closed'", user.id)).c)
+      blockers.push({ code:'open_support_thread', message:'لا يمكن حذف الحساب أثناء وجود محادثة دعم مفتوحة؛ انتظر إغلاقها أو اطلب إغلاقها من خدمة العملاء' });
     if ((await this.db.one("SELECT COUNT(*) c FROM point_purchases WHERE captain_id=? AND status IN ('pending','disputed')", user.id)).c)
       blockers.push({ code:'pending_point_purchase', message:'لا يمكن حذف الحساب أثناء وجود عملية شراء نقاط معلقة' });
     const balances = await this.db.one('SELECT fare_credit_balance,fee_exempt_orders FROM users WHERE id=?', user.id) || {};
@@ -2103,12 +2150,19 @@ class ApiContext {
   }
   async supportThreadView(t, viewer = this.user) {
     if (!t) return null;
-    const owner = await this.db.one('SELECT id,name,role,status,verification_status FROM users WHERE id=?', t.user_id);
-    return { id: t.id, userId: t.user_id, user: owner ? { id: owner.id, name: owner.name, role: owner.role, status: owner.status, verificationStatus: owner.verification_status } : null,
-      orderId: t.order_id, subject: t.subject, category: t.category, status: t.status, assignedTo: t.assigned_to,
+    const isOwner = viewer && viewer.id === t.user_id;
+    const staffViewer = viewer && PRIVILEGED_ROLES.includes(viewer.role) && !isOwner;
+    const owner = staffViewer ? await this.db.one('SELECT id,name,role,status,verification_status FROM users WHERE id=?', t.user_id) : null;
+    const assignee = staffViewer && t.assigned_to ? await this.db.one('SELECT id,name,role FROM users WHERE id=?', t.assigned_to) : null;
+    return { id: t.id, userId: staffViewer || isOwner ? t.user_id : null,
+      user: owner ? { id: owner.id, name: owner.name, role: owner.role, status: owner.status, verificationStatus: owner.verification_status } : null,
+      orderId: t.order_id, subject: t.subject, category: t.category, status: t.status,
+      assignedTo: staffViewer ? t.assigned_to : null,
+      assignee: assignee ? { id: assignee.id, name: assignee.name, role: assignee.role } : null,
+      assigneeName: assignee?.name || null,
       slaDueAt: t.sla_due_at, firstResponseAt: t.first_response_at, lastMessageAt: t.last_message_at,
-      unread: viewer && viewer.id === t.user_id ? t.user_unread : t.staff_unread,
-      userUnread: t.user_unread, staffUnread: t.staff_unread, closedAt: t.closed_at, createdAt: t.created_at, updatedAt: t.updated_at };
+      unread: isOwner ? t.user_unread : t.staff_unread,
+      closedAt: t.closed_at, createdAt: t.created_at, updatedAt: t.updated_at };
   }
   async accountingSummary(from = null, to = null, userId = null) {
     const where = ['1=1']; const params = [];
@@ -2963,7 +3017,7 @@ export async function handleRequest(request, env = {}) {
   if(method==='POST'&&pathname==='/api/me/consent'){ctx.requireRole(['customer','captain']);const versions=body.versions||{};const before=await ctx.consentState(user);for(const d of before.required)if(versions[d]!==LEGAL_DOCUMENTS[d].version)throw httpError(409,'تغيرت نسخة البنود، راجعها ثم وافق على النسخة الحالية');await ctx.recordConsent(user.id,user.role,'profile');await ctx.audit(user.id,'consent',user.id,'accepted_current_versions',{versions});return json(request,200,{consent:await ctx.consentState(user)});}
   if(method==='GET'&&pathname==='/api/me/complaints'){ctx.requireRole(SWITCHABLE_ROLES);const rows=await ctx.db.all('SELECT * FROM complaints WHERE reporter_id=? ORDER BY created_at DESC LIMIT 100',user.id);return json(request,200,{complaints:rows.map(c=>ctx.complaintView(c))});}
   if(method==='GET'&&pathname==='/api/me/export'){ctx.requireRole(SWITCHABLE_ROLES);await rateLimit(ctx, request,'export',user.id);const payload=await ctx.accountExport(user);await ctx.audit(user.id,'user',user.id,'data_exported',{orders:payload.orders.length,complete:true});return json(request,200,payload,{'Content-Disposition':'attachment; filename="ingobia-my-data.json"','Cache-Control':'no-store'});}
-  if(method==='POST'&&pathname==='/api/me/delete-account'){ctx.requireRole(['customer','captain']);if(String(body.confirmation||'')!=='حذف حسابي')throw httpError(422,'اكتب «حذف حسابي» للتأكيد');const blockers=await ctx.deletionBlockers(user);if(blockers.length){const e=httpError(409,blockers[0].message,blockers[0].code);e.blockers=blockers;throw e;}await ctx.db.batch([['DELETE FROM notification_deliveries WHERE user_id=? OR device_id IN (SELECT id FROM push_devices WHERE user_id=?) OR notification_id IN (SELECT id FROM notifications WHERE user_id=?)',[user.id,user.id,user.id]],['DELETE FROM notifications WHERE user_id=?',[user.id]],['DELETE FROM push_devices WHERE user_id=?',[user.id]],['DELETE FROM sessions WHERE user_id=?',[user.id]],['DELETE FROM auth_identities WHERE user_id=?',[user.id]],['DELETE FROM saved_passengers WHERE owner_id=?',[user.id]],['DELETE FROM saved_addresses WHERE owner_id=?',[user.id]],['DELETE FROM captain_documents WHERE captain_id=?',[user.id]],['DELETE FROM phone_verification_challenges WHERE user_id=?',[user.id]],['DELETE FROM point_wallets WHERE captain_id=? AND balance=0',[user.id]],['UPDATE orders SET passenger_name=NULL,passenger_phone=NULL,recipient_name=NULL,recipient_phone=NULL,invoice_data=NULL WHERE customer_id=? OR captain_id=?',[user.id,user.id]],[`UPDATE users SET name='حساب محذوف',phone=?,email=NULL,password_hash=?,status='deleted',deleted_at=?,vehicle_type=NULL,vehicle_plate=NULL,gender=NULL,verification_document_reference=NULL,verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL,referral_code=NULL,referred_by=NULL,order_suspended_until=NULL,suspension_reason=NULL,trust_probation_until=NULL,trust_restriction='none',trust_restriction_reason=NULL,phone_verified_at=NULL,phone_verification_status='unverified',multi_role_enabled=0,granted_roles=NULL,active_role=NULL WHERE id=?`,[`deleted:${user.id}`,`deleted:${bytesToHex(crypto.getRandomValues(new Uint8Array(24)))}`,nowIso(),user.id]]]);await ctx.audit(user.id,'user',user.id,'account_deleted_anonymized',{retained:'order_financial_audit_records'});return json(request,200,{ok:true,deleted:true},{'Set-Cookie':clearSessionCookies(request),'Cache-Control':'no-store'});}
+  if(method==='POST'&&pathname==='/api/me/delete-account'){ctx.requireRole(['customer','captain']);if(String(body.confirmation||'')!=='حذف حسابي')throw httpError(422,'اكتب «حذف حسابي» للتأكيد');const blockers=await ctx.deletionBlockers(user);if(blockers.length){const e=httpError(409,blockers[0].message,blockers[0].code);e.blockers=blockers;throw e;}await ctx.db.batch([['DELETE FROM notification_deliveries WHERE user_id=? OR device_id IN (SELECT id FROM push_devices WHERE user_id=?) OR notification_id IN (SELECT id FROM notifications WHERE user_id=?)',[user.id,user.id,user.id]],['DELETE FROM notifications WHERE user_id=?',[user.id]],['DELETE FROM push_devices WHERE user_id=?',[user.id]],['DELETE FROM sessions WHERE user_id=?',[user.id]],['DELETE FROM support_messages WHERE thread_id IN (SELECT id FROM support_threads WHERE user_id=?)',[user.id]],['DELETE FROM support_threads WHERE user_id=?',[user.id]],["UPDATE support_messages SET body='[رسالة من حساب محذوف]' WHERE sender_id=?",[user.id]],['UPDATE support_threads SET assigned_to=NULL, assigned_at=NULL WHERE assigned_to=?',[user.id]],['DELETE FROM auth_identities WHERE user_id=?',[user.id]],['DELETE FROM saved_passengers WHERE owner_id=?',[user.id]],['DELETE FROM saved_addresses WHERE owner_id=?',[user.id]],['DELETE FROM captain_documents WHERE captain_id=?',[user.id]],['DELETE FROM phone_verification_challenges WHERE user_id=?',[user.id]],['DELETE FROM point_wallets WHERE captain_id=? AND balance=0',[user.id]],['UPDATE orders SET passenger_name=NULL,passenger_phone=NULL,recipient_name=NULL,recipient_phone=NULL,invoice_data=NULL WHERE customer_id=? OR captain_id=?',[user.id,user.id]],[`UPDATE users SET name='حساب محذوف',phone=?,email=NULL,password_hash=?,status='deleted',deleted_at=?,vehicle_type=NULL,vehicle_plate=NULL,gender=NULL,verification_document_reference=NULL,verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL,referral_code=NULL,referred_by=NULL,order_suspended_until=NULL,suspension_reason=NULL,trust_probation_until=NULL,trust_restriction='none',trust_restriction_reason=NULL,phone_verified_at=NULL,phone_verification_status='unverified',multi_role_enabled=0,granted_roles=NULL,active_role=NULL WHERE id=?`,[`deleted:${user.id}`,`deleted:${bytesToHex(crypto.getRandomValues(new Uint8Array(24)))}`,nowIso(),user.id]]]);await ctx.audit(user.id,'user',user.id,'account_deleted_anonymized',{retained:'order_financial_audit_records'});return json(request,200,{ok:true,deleted:true},{'Set-Cookie':clearSessionCookies(request),'Cache-Control':'no-store'});}
   if(pathname==='/api/me/documents'&&method==='GET'){
     ctx.requireRole(['captain']);
     const state=await ctx.captainDocumentState(user);
@@ -4079,27 +4133,31 @@ export async function handleRequest(request, env = {}) {
   if (method === 'POST' && pathname === '/api/support/appeal') {
     await rateLimit(ctx, request, 'support-chat', String(body.identifier || '').slice(0, 80));
     const identifier = String(body.identifier || '').trim();
-    const text = String(body.body || body.message || '').trim().slice(0, 2000);
-    if (!identifier || text.length < 5) throw httpError(422, 'اكتب بريدك أو رقمك وسبب الاعتراض');
+    const text = supportText(body.body || body.message, { min: 5 });
+    if (!identifier) throw httpError(422, 'اكتب بريدك أو رقمك وسبب الاعتراض');
     const target = await ctx.db.one('SELECT * FROM users WHERE email=? OR phone=?', identifier.toLowerCase(), identifier.replace(/[\s-]/g, ''));
     if (target && ['suspended','closed'].includes(target.status)) {
       const threadId = newId('sup'); const stamp = nowIso();
-      await ctx.db.batch([
+      const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support') OR (multi_role_enabled=1 AND granted_roles LIKE '%\"support\"%')) LIMIT 50");
+      const statements = [
         [`INSERT INTO support_threads(id,user_id,subject,category,status,sla_due_at,last_message_at,staff_unread,created_at,updated_at)
           VALUES(?,?,'اعتراض على إيقاف الحساب','appeal','open',?,?,?,?,?)`, [threadId, target.id,
           new Date(Date.now() + 24 * 3600 * 1000).toISOString(), stamp, 1, stamp, stamp]],
         ['INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', [newId('msg'), threadId, target.id, baseRole(target), text, 0, stamp]],
-      ]);
-      await ctx.audit(target.id, 'support_thread', threadId, 'ban_appeal_created', { banUntil: target.ban_until || null });
-      const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support') OR (multi_role_enabled=1 AND granted_roles LIKE '%\"support\"%')) LIMIT 50");
-      for (const mgr of mgrs) await ctx.notify(mgr.id, 'اعتراض على إيقاف حساب', 'وصل اعتراض جديد يحتاج مراجعة.');
+        ctx.auditStatement(target.id, 'support_thread', threadId, 'ban_appeal_created', { banUntil: target.ban_until || null }),
+      ];
+      for (const mgr of mgrs) statements.push(...await ctx.notifyStatements(mgr.id, 'محادثة دعم جديدة', SUPPORT_NOTIFY_BODY));
+      await ctx.db.batch(statements);
     }
     return json(request, 200, { ok: true, message: 'لو الحساب موقوف، الاعتراض وصل لفريق الدعم للمراجعة.' });
   }
   if (pathname === '/api/support/threads' && method === 'GET') {
     ctx.requireRole(SWITCHABLE_ROLES);
     const staff = PRIVILEGED_ROLES.includes(user.role) && await ctx.hasCap('support.view');
-    const rows = staff
+    const rows = staff && user.role === 'support'
+      ? await ctx.db.all(`SELECT * FROM support_threads WHERE assigned_to IS NULL OR assigned_to=? OR user_id=?
+          ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, updated_at DESC LIMIT 200`, user.id, user.id)
+      : staff
       ? await ctx.db.all("SELECT * FROM support_threads ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, updated_at DESC LIMIT 200")
       : await ctx.db.all('SELECT * FROM support_threads WHERE user_id=? ORDER BY updated_at DESC LIMIT 100', user.id);
     return json(request, 200, { threads: await Promise.all(rows.map((t) => ctx.supportThreadView(t, user))),
@@ -4108,28 +4166,35 @@ export async function handleRequest(request, env = {}) {
   if (pathname === '/api/support/threads' && method === 'POST') {
     ctx.requireRole(SWITCHABLE_ROLES);
     await rateLimit(ctx, request, 'support-chat', user.id);
-    const subject = String(body.subject || '').trim().slice(0, 140);
-    const text = String(body.body || body.message || '').trim().slice(0, 2000);
-    if (subject.length < 3 || text.length < 2) throw httpError(422, 'اكتب عنوانًا ورسالتك لخدمة العملاء');
-    const orderId = body.orderId || null;
-    if (orderId) { const o = await ctx.getOrder(orderId); if (![o.customer_id, o.captain_id].includes(user.id) && !PRIVILEGED_ROLES.includes(user.role)) throw httpError(403, 'الطلب ده مش بتاعك'); }
+    const subject = String(body.subject || '').trim();
+    if (subject.length > SUPPORT_SUBJECT_MAX) throw httpError(422, `العنوان أطول من الحد المسموح (${SUPPORT_SUBJECT_MAX} حرف)`, 'support_subject_too_long');
+    const text = supportText(body.body || body.message, { min: 2 });
+    if (subject.length < 3) throw httpError(422, 'اكتب عنوانًا ورسالتك لخدمة العملاء');
     let ownerId = user.id; let proactive = false;
     if (body.userId && body.userId !== user.id) {
       await ctx.requireCap('support.contact');
       if (!(await ctx.db.one('SELECT id FROM users WHERE id=?', body.userId))) throw httpError(404, 'المستخدم غير موجود');
       ownerId = body.userId; proactive = true;
     }
+    const orderId = body.orderId || null;
+    if (orderId) { const o = await ctx.getOrder(orderId); if (![o.customer_id, o.captain_id].includes(ownerId)) throw httpError(403, 'الطلب ده مش مرتبط بصاحب المحادثة'); }
     const threadId = newId('sup'); const stamp = nowIso();
-    await ctx.db.batch([
+    const statements = [
       [`INSERT INTO support_threads(id,user_id,order_id,subject,category,status,assigned_to,sla_due_at,last_message_at,user_unread,staff_unread,created_at,updated_at)
         VALUES(?,?,?,?,?,'open',?,?,?,?,?,?,?)`, [threadId, ownerId, orderId, subject, String(body.category || 'general').slice(0, 40),
         proactive ? user.id : null, new Date(Date.now() + 24 * 3600 * 1000).toISOString(), stamp, proactive ? 1 : 0, proactive ? 0 : 1, stamp, stamp]],
       ['INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', [newId('msg'), threadId, user.id, user.role, text, 0, stamp]],
-    ]);
-    await ctx.audit(user.id, 'support_thread', threadId, 'created', { orderId, proactive, ownerId });
-    if (proactive) await ctx.notify(ownerId, 'رسالة من خدمة العملاء', subject);
-    const staffRows = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support','developer') OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"support\"%' OR granted_roles LIKE '%\"admin\"%'))) LIMIT 50");
-    for (const staff of staffRows) if (staff.id !== user.id) await ctx.notify(staff.id, 'محادثة دعم جديدة', subject);
+      ctx.auditStatement(user.id, 'support_thread', threadId, 'created', { orderId, proactive, ownerId }),
+    ];
+    if (proactive) {
+      statements.push(...await ctx.notifyStatements(ownerId, 'رسالة من خدمة العملاء', SUPPORT_NOTIFY_BODY));
+    } else {
+      const staffRows = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support','developer') OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"support\"%' OR granted_roles LIKE '%\"admin\"%' OR granted_roles LIKE '%\"developer\"%'))) LIMIT 50");
+      for (const staffRow of staffRows) {
+        if (staffRow.id !== user.id) statements.push(...await ctx.notifyStatements(staffRow.id, 'محادثة دعم جديدة', SUPPORT_NOTIFY_BODY));
+      }
+    }
+    await ctx.db.batch(statements);
     return json(request, 201, { thread: await ctx.supportThreadView(await ctx.db.one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
   }
   const supportThreadMatch = pathname.match(/^\/api\/support\/threads\/([^/]+)(?:\/(messages|claim|transfer|status|read))?$/);
@@ -4139,64 +4204,96 @@ export async function handleRequest(request, env = {}) {
     const thread = await ctx.db.one('SELECT * FROM support_threads WHERE id=?', threadId);
     if (!thread) throw httpError(404, 'المحادثة غير موجودة');
     const staff = PRIVILEGED_ROLES.includes(user.role) && await ctx.hasCap('support.view');
-    if (thread.user_id !== user.id && !staff) throw httpError(403, 'المحادثة دي مش بتاعتك');
+    if (!supportCanAccess(user, thread, staff)) throw httpError(403, 'المحادثة دي مش متاحة لحسابك', 'support_thread_forbidden');
+    const asStaff = staff && thread.user_id !== user.id;
     if (!action && method === 'GET') {
       const rows = await ctx.db.all('SELECT * FROM support_messages WHERE thread_id=? ORDER BY created_at ASC LIMIT 500', threadId);
-      const messages = rows.filter((m) => staff || !m.is_internal)
-        .map((m) => ({ id: m.id, senderId: m.sender_id, senderRole: m.sender_role, body: m.body, internal: Boolean(m.is_internal), createdAt: m.created_at }));
+      const messages = rows.filter((m) => asStaff || !m.is_internal)
+        .map((m) => ({ id: m.id, mine: m.sender_id === user.id, senderRole: m.sender_role, body: m.body, internal: Boolean(m.is_internal), createdAt: m.created_at }));
       const order = thread.order_id ? await ctx.db.one('SELECT * FROM orders WHERE id=?', thread.order_id) : null;
       return json(request, 200, { thread: await ctx.supportThreadView(thread, user), messages,
-        order: order ? (staff && !(await ctx.hasCap('orders.view')) ? ctx.supportOrderView(order) : await ctx.orderView(order, user)) : null,
-        cannedReplies: staff ? ['أهلًا بيك، بنراجع طلبك دلوقتي.', 'محتاجين توضيح أكتر عشان نقدر نساعدك.', 'تم حل المشكلة، لو احتجت حاجة تانية احنا موجودين.'] : [] });
+        order: order ? (asStaff ? ctx.supportOrderView(order) : await ctx.orderView(order, user)) : null,
+        cannedReplies: asStaff ? ['أهلًا بيك، بنراجع طلبك دلوقتي.', 'محتاجين توضيح أكتر عشان نقدر نساعدك.', 'تم حل المشكلة، لو احتجت حاجة تانية احنا موجودين.'] : [] });
     }
     if (action === 'messages' && method === 'POST') {
       await rateLimit(ctx, request, 'support-chat', user.id);
-      const text = String(body.body || body.message || '').trim().slice(0, 2000);
-      if (text.length < 1) throw httpError(422, 'اكتب رسالتك');
+      const text = supportText(body.body || body.message);
       const internal = Boolean(body.internal);
-      if (internal && !(staff && await ctx.hasCap('support.notes'))) throw httpError(403, 'الملاحظات الداخلية لفريق الدعم فقط');
-      if (!staff && thread.status === 'closed') throw httpError(409, 'المحادثة مغلقة، افتح محادثة جديدة أو اطلب إعادة فتحها');
-      if (staff) await ctx.requireCap('support.reply');
+      if (internal && !(asStaff && await ctx.hasCap('support.notes'))) throw httpError(403, 'الملاحظات الداخلية لفريق الدعم فقط');
+      // Closed: public replies never silently reopen; staff must reopen
+      // explicitly via status. Internal notes stay allowed after close
+      // for the audit trail and never reopen or notify the owner.
+      if (!internal && thread.status === 'closed') throw httpError(409, 'المحادثة مغلقة، افتح محادثة جديدة أو اطلب إعادة فتحها', 'support_thread_closed');
+      if (asStaff && !internal) await ctx.requireCap('support.reply');
       const stamp = nowIso();
-      await ctx.db.run('INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', newId('msg'), threadId, user.id, user.role, text, internal ? 1 : 0, stamp);
-      if (staff && !internal) {
-        await ctx.db.run(`UPDATE support_threads SET status=CASE WHEN status='closed' THEN 'open' ELSE 'pending' END,
+      // Conditional insert re-checks assignment/status inside the same D1
+      // batch, so a concurrent transfer/close cannot slip a message in.
+      const guard = user.role === 'support' && asStaff
+        ? 'EXISTS (SELECT 1 FROM support_threads WHERE id=? AND (assigned_to IS NULL OR assigned_to=?))'
+        : 'EXISTS (SELECT 1 FROM support_threads WHERE id=?)';
+      const guardParams = user.role === 'support' && asStaff ? [threadId, user.id] : [threadId];
+      const messageId = newId('msg');
+      const statements = [
+        [`INSERT INTO support_messages SELECT ?,?,?,?,?,?,? WHERE ${guard}${internal ? '' : " AND EXISTS (SELECT 1 FROM support_threads WHERE id=? AND status<>'closed')"}`,
+          [messageId, threadId, user.id, user.role, text, internal ? 1 : 0, stamp, ...guardParams, ...(internal ? [] : [threadId])]],
+      ];
+      if (asStaff && !internal) {
+        statements.push([`UPDATE support_threads SET status='pending',
           first_response_at=COALESCE(first_response_at,?), assigned_to=COALESCE(assigned_to,?),
-          user_unread=user_unread+1, last_message_at=?, updated_at=? WHERE id=?`, stamp, user.id, stamp, stamp, threadId);
-        if (thread.user_id !== user.id) await ctx.notify(thread.user_id, 'رد من خدمة العملاء', thread.subject);
-      } else if (!staff) {
-        await ctx.db.run("UPDATE support_threads SET status='open', staff_unread=staff_unread+1, last_message_at=?, updated_at=? WHERE id=?", stamp, stamp, threadId);
-        if (thread.assigned_to && thread.assigned_to !== user.id) await ctx.notify(thread.assigned_to, 'رسالة دعم جديدة', thread.subject);
+          user_unread=user_unread+1, last_message_at=?, updated_at=? WHERE id=? AND EXISTS (SELECT 1 FROM support_messages WHERE id=?)`,
+          [stamp, user.id, stamp, stamp, threadId, messageId]]);
+        if (thread.user_id !== user.id) statements.push(...await ctx.notifyStatements(thread.user_id, 'رد من خدمة العملاء', SUPPORT_NOTIFY_BODY, null, { sql: 'EXISTS (SELECT 1 FROM support_messages WHERE id=?)', params: [messageId] }));
+      } else if (!asStaff) {
+        statements.push([`UPDATE support_threads SET status='open', staff_unread=staff_unread+1, last_message_at=?, updated_at=?
+          WHERE id=? AND EXISTS (SELECT 1 FROM support_messages WHERE id=?)`, [stamp, stamp, threadId, messageId]]);
+        if (thread.assigned_to && thread.assigned_to !== user.id) statements.push(...await ctx.notifyStatements(thread.assigned_to, 'رسالة دعم جديدة', SUPPORT_NOTIFY_BODY, null, { sql: 'EXISTS (SELECT 1 FROM support_messages WHERE id=?)', params: [messageId] }));
       } else {
-        await ctx.db.run('UPDATE support_threads SET updated_at=? WHERE id=?', stamp, threadId);
+        statements.push([`UPDATE support_threads SET updated_at=? WHERE id=? AND EXISTS (SELECT 1 FROM support_messages WHERE id=?)`,
+          [stamp, threadId, messageId]]);
       }
-      await ctx.audit(user.id, 'support_thread', threadId, internal ? 'internal_note' : 'message', {});
+      statements.push([`INSERT INTO audit_log SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM support_messages WHERE id=?)`,
+        [newId('aud'), user.id, 'support_thread', threadId, internal ? 'internal_note' : 'message', JSON.stringify({}), stamp, messageId]]);
+      const results = await ctx.db.batch(statements);
+      if (!changesOf(results?.[0])) throw httpError(409, 'المحادثة اتغيرت، حدّث الصفحة وحاول تاني', 'support_thread_changed');
       return json(request, 201, { ok: true, thread: await ctx.supportThreadView(await ctx.db.one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
     }
     if (action === 'read' && method === 'POST') {
-      if (thread.user_id === user.id && !staff) await ctx.db.run('UPDATE support_threads SET user_unread=0 WHERE id=?', threadId);
-      else if (staff) await ctx.db.run('UPDATE support_threads SET staff_unread=0 WHERE id=?', threadId);
+      if (thread.user_id === user.id) await ctx.db.run('UPDATE support_threads SET user_unread=0 WHERE id=?', threadId);
+      else if (asStaff) await ctx.db.run('UPDATE support_threads SET staff_unread=0 WHERE id=?', threadId);
       return json(request, 200, { ok: true });
     }
     if (['claim','transfer','status'].includes(action) && method === 'POST') {
-      if (!staff) throw httpError(403, 'الإجراء ده لفريق الدعم');
+      if (!asStaff) throw httpError(403, 'الإجراء ده لفريق الدعم');
+      const stamp = nowIso();
+      const barrier = user.role === 'support' ? ' AND (assigned_to IS NULL OR assigned_to=?)' : '';
+      const barrierParams = user.role === 'support' ? [user.id] : [];
+      let statements;
       if (action === 'claim') {
         await ctx.requireCap('support.assign');
-        await ctx.db.run("UPDATE support_threads SET assigned_to=?, assigned_at=?, status=CASE WHEN status='closed' THEN 'open' ELSE status END, updated_at=? WHERE id=?", user.id, nowIso(), nowIso(), threadId);
+        statements = [[`UPDATE support_threads SET assigned_to=?, assigned_at=?, status=CASE WHEN status='closed' THEN 'open' ELSE status END, updated_at=? WHERE id=?${barrier}`,
+          [user.id, stamp, stamp, threadId, ...barrierParams]]];
       } else if (action === 'transfer') {
         await ctx.requireCap('support.assign');
         const assignee = await ctx.db.one("SELECT * FROM users WHERE id=? AND status='active'", String(body.assigneeId || ''));
         if (!assignee || !(PRIVILEGED_ROLES.includes(baseRole(assignee)) || grantedRoles(assignee).some((r) => PRIVILEGED_ROLES.includes(r)))) throw httpError(422, 'اختر عضو فريق صحيح');
-        await ctx.db.run('UPDATE support_threads SET assigned_to=?, assigned_at=?, updated_at=? WHERE id=?', assignee.id, nowIso(), nowIso(), threadId);
-        await ctx.notify(assignee.id, 'اتحولت ليك محادثة دعم', thread.subject);
+        statements = [[`UPDATE support_threads SET assigned_to=?, assigned_at=?, updated_at=? WHERE id=?${barrier}`,
+          [assignee.id, stamp, stamp, threadId, ...barrierParams]],
+          ...await ctx.notifyStatements(assignee.id, 'اتحولت ليك محادثة دعم', SUPPORT_NOTIFY_BODY, null, { sql: 'EXISTS (SELECT 1 FROM support_threads WHERE id=? AND assigned_to=?)', params: [threadId, assignee.id] })];
       } else {
         await ctx.requireCap('support.manage');
         const status = String(body.status || '');
         if (!['open','pending','closed'].includes(status)) throw httpError(422, 'حالة المحادثة غير صحيحة');
-        await ctx.db.run('UPDATE support_threads SET status=?, closed_at=?, updated_at=? WHERE id=?', status, status === 'closed' ? nowIso() : null, nowIso(), threadId);
-        if (thread.user_id !== user.id) await ctx.notify(thread.user_id, status === 'closed' ? 'اتقفلت محادثة الدعم' : 'اتفتحت محادثة الدعم تاني', thread.subject);
+        statements = [[`UPDATE support_threads SET status=?, closed_at=?, updated_at=? WHERE id=?${barrier}`,
+          [status, status === 'closed' ? stamp : null, stamp, threadId, ...barrierParams]]];
+        if (thread.user_id !== user.id) statements.push(...await ctx.notifyStatements(thread.user_id, status === 'closed' ? 'اتقفلت محادثة الدعم' : 'اتفتحت محادثة الدعم تاني', SUPPORT_NOTIFY_BODY, null, { sql: 'EXISTS (SELECT 1 FROM support_threads WHERE id=? AND status=?)', params: [threadId, status] }));
       }
-      await ctx.audit(user.id, 'support_thread', threadId, action, { status: body.status || null, assigneeId: body.assigneeId || null });
+      const auditGuard = action === 'claim' ? ['EXISTS (SELECT 1 FROM support_threads WHERE id=? AND assigned_to=?)', [threadId, user.id]]
+        : action === 'transfer' ? ['EXISTS (SELECT 1 FROM support_threads WHERE id=? AND assigned_to=?)', [threadId, String(body.assigneeId || '')]]
+        : ['EXISTS (SELECT 1 FROM support_threads WHERE id=? AND status=?)', [threadId, String(body.status || '')]];
+      statements.push([`INSERT INTO audit_log SELECT ?,?,?,?,?,?,? WHERE ${auditGuard[0]}`,
+        [newId('aud'), user.id, 'support_thread', threadId, action, JSON.stringify({ status: body.status || null, assigneeId: body.assigneeId || null }), stamp, ...auditGuard[1]]]);
+      const results = await ctx.db.batch(statements);
+      if (!changesOf(results?.[0])) throw httpError(409, 'المحادثة اتسندت لزميل تاني', 'support_thread_assigned');
       return json(request, 200, { ok: true, thread: await ctx.supportThreadView(await ctx.db.one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
     }
   }

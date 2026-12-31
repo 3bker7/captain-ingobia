@@ -2172,6 +2172,7 @@ function supportNewThreadHtml() {
       </div>
       <label for="support-new-body">اشرح اللي حصل</label>
       <textarea id="support-new-body" name="body" required maxlength="4000" placeholder="اكتب التفاصيل اللي تساعدنا نحل المشكلة بسرعة">${esc(draft.body)}</textarea>
+      <small>حتى 4000 حرف.</small>
       <button class="btn wide">ابعت لخدمة العملاء</button>
     </form></section>`;
 }
@@ -2224,7 +2225,9 @@ function supportThreadHtml() {
       ${staff && state.supportCannedReplies.length ? `<div class="canned-replies" aria-label="ردود جاهزة"><small>ردود جاهزة</small><div>${state.supportCannedReplies.map((reply, index) => `<button type="button" class="ghost small-btn" data-action="support-canned" data-index="${index}">${esc(typeof reply === 'string' ? reply.slice(0, 42) : (reply.title || reply.label || cannedReplyText(reply).slice(0, 42)))}</button>`).join('')}</div></div>` : ''}
       <form id="support-message-form">
         <label for="support-message-body">${staff ? 'ردك' : 'رسالتك لخدمة العملاء'}</label>
-        <textarea id="support-message-body" name="body" required maxlength="4000" placeholder="${state.supportInternal ? 'اكتب ملاحظة للفريق بس…' : 'اكتب رسالتك…'}">${esc(state.supportDraft)}</textarea>
+        ${closed ? `<div class="notice-card compact" role="status"><p>${staff ? 'المحادثة مغلقة. أعد فتحها من إدارة المحادثة قبل الرد، أو احفظ ملاحظة داخلية للفريق.' : 'المحادثة مغلقة. افتح محادثة جديدة لو محتاج مساعدة تانية.'}</p></div>` : ''}
+        <textarea id="support-message-body" name="body" required maxlength="4000" placeholder="${state.supportInternal ? 'اكتب ملاحظة للفريق بس…' : 'اكتب رسالتك…'}" ${closed && !staff ? 'disabled' : ''}>${esc(state.supportDraft)}</textarea>
+        <small>حتى 4000 حرف.</small>
         ${staff ? `<label class="check-row internal-toggle"><input type="checkbox" id="support-internal" name="internal" value="true" ${state.supportInternal ? 'checked' : ''}> ملاحظة داخلية للفريق بس، مش هتوصل للعميل</label>` : ''}
         <button class="btn wide">${state.supportInternal && staff ? 'احفظ الملاحظة الداخلية' : 'ابعت الرسالة'}</button>
       </form>
@@ -2234,7 +2237,7 @@ function supportView() {
   if (!state.user) return authView();
   if (state.supportThread?.id) return supportThreadHtml();
   return subviewHead('خدمة العملاء')
-    + `<p class="one-line support-intro">${isSupportStaff() ? 'كل محادثات العملاء والكباتن في مكان واحد، وبتتحدث لوحدها.' : 'كلّم فريق انجوبيا هنا، وردنا هيوصلك في نفس المحادثة.'}</p>`
+    + `<p class="one-line support-intro">${isSupportStaff() ? 'المحادثات المسندة ليك واللي لسه من غير مسؤول، وبتتحدث لوحدها.' : 'كلّم فريق انجوبيا هنا، وردنا هيوصلك في نفس المحادثة.'}</p>`
     + supportInboxHtml()
     + supportNewThreadHtml();
 }
@@ -2446,7 +2449,7 @@ function powerSelectedUserHtml() {
         <label for="power-contact-subject">عنوان الرسالة</label>
         <input id="power-contact-subject" name="subject" required maxlength="140" placeholder="مثال: متابعة بخصوص طلبك">
         <label for="power-contact-body">الرسالة</label>
-        <textarea id="power-contact-body" name="body" required maxlength="4000" placeholder="اكتب رسالة واضحة هتوصل للمستخدم في شات خدمة العملاء"></textarea>
+        <textarea id="power-contact-body" name="body" required maxlength="4000" placeholder="اكتب رسالة واضحة هتوصل للمستخدم في شات خدمة العملاء"></textarea><small>حتى 4000 حرف.</small>
         <label for="power-contact-order">طلب مرتبط <small>(اختياري)</small></label>
         <input id="power-contact-order" name="orderId" list="power-contact-order-ids" placeholder="رقم الطلب إن وجد">
         <datalist id="power-contact-order-ids">${powerOrders().slice(0, 100).map((order) => `<option value="${esc(order.id)}">${esc(order.details || '')}</option>`).join('')}</datalist>

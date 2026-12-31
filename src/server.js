@@ -976,7 +976,27 @@ function createApp(options = {}) {
   }
   // Separate least-privilege DTOs: support/developer never receive the admin payload.
   function supportUserView(u) { return u ? { id: u.id, name: u.name, role: baseRole(u), status: u.status, verificationStatus: u.verification_status } : null; }
-  function supportOrderView(o) { return o ? { id: o.id, type: o.type, status: o.status, customerId: o.customer_id, captainId: o.captain_id, proposedFare: o.proposed_fare, finalFare: o.final_fare, createdAt: o.created_at, updatedAt: o.updated_at } : null; }
+  const SUPPORT_MESSAGE_MAX = 4000;
+  const SUPPORT_SUBJECT_MAX = 140;
+  const SUPPORT_NOTIFY_BODY = 'افتح محادثة خدمة العملاء لعرض التفاصيل.';
+  function supportText(value, { min = 1 } = {}) {
+    const text = String(value || '').trim();
+    if (text.length > SUPPORT_MESSAGE_MAX) throw httpError(422, `الرسالة أطول من الحد المسموح (${SUPPORT_MESSAGE_MAX} حرف)`, 'support_message_too_long');
+    if (text.length < min) throw httpError(422, 'اكتب رسالتك', 'support_message_required');
+    return text;
+  }
+  // Chat context is always least-privilege for staff, even admin/developer
+  // with orders.view: no party ids/names/phones/addresses/details.
+  function supportOrderView(o) { return o ? { id: o.id, type: o.type, status: o.status, proposedFare: o.proposed_fare, finalFare: o.final_fare, platformFee: o.platform_fee, createdAt: o.created_at, updatedAt: o.updated_at } : null; }
+  // Support sees only unassigned or own-assigned threads; admin/developer
+  // oversight sees all. The thread owner always keeps access to their own.
+  function supportCanAccess(user, thread, staff) {
+    if (!thread) return false;
+    if (thread.user_id === user.id) return true;
+    if (!staff) return false;
+    if (user.role === 'support') return !thread.assigned_to || thread.assigned_to === user.id;
+    return true;
+  }
   function supportComplaintView(c) { const v = complaintView(c); return v ? { id: v.id, orderId: v.order_id, reporterId: v.reporter_id, againstId: v.against_id, category: v.category, details: v.details, status: v.status, assignedTo: v.assigned_to || null, slaDueAt: v.slaDueAt, firstResponseAt: v.firstResponseAt, slaState: v.slaState, createdAt: v.created_at, updatedAt: v.updated_at } : null; }
   const CAPTAIN_DOCUMENT_MAX_RETAINED = 24;
   const CAPTAIN_DOCUMENT_MAX_RETAINED_BYTES = 16_000_000;
@@ -1259,12 +1279,19 @@ function createApp(options = {}) {
   }
   function supportThreadView(t, viewer) {
     if (!t) return null;
-    const owner = one('SELECT id,name,role,status,verification_status FROM users WHERE id=?', t.user_id);
-    return { id: t.id, userId: t.user_id, user: owner ? { id: owner.id, name: owner.name, role: owner.role, status: owner.status, verificationStatus: owner.verification_status } : null,
-      orderId: t.order_id, subject: t.subject, category: t.category, status: t.status, assignedTo: t.assigned_to,
+    const isOwner = viewer && viewer.id === t.user_id;
+    const staffViewer = viewer && PRIVILEGED_ROLES.includes(viewer.role) && !isOwner;
+    const owner = staffViewer ? one('SELECT id,name,role,status,verification_status FROM users WHERE id=?', t.user_id) : null;
+    const assignee = staffViewer && t.assigned_to ? one('SELECT id,name,role FROM users WHERE id=?', t.assigned_to) : null;
+    return { id: t.id, userId: staffViewer || isOwner ? t.user_id : null,
+      user: owner ? { id: owner.id, name: owner.name, role: owner.role, status: owner.status, verificationStatus: owner.verification_status } : null,
+      orderId: t.order_id, subject: t.subject, category: t.category, status: t.status,
+      assignedTo: staffViewer ? t.assigned_to : null,
+      assignee: assignee ? { id: assignee.id, name: assignee.name, role: assignee.role } : null,
+      assigneeName: assignee?.name || null,
       slaDueAt: t.sla_due_at, firstResponseAt: t.first_response_at, lastMessageAt: t.last_message_at,
-      unread: viewer && viewer.id === t.user_id ? t.user_unread : t.staff_unread,
-      userUnread: t.user_unread, staffUnread: t.staff_unread, closedAt: t.closed_at, createdAt: t.created_at, updatedAt: t.updated_at };
+      unread: isOwner ? t.user_unread : t.staff_unread,
+      closedAt: t.closed_at, createdAt: t.created_at, updatedAt: t.updated_at };
   }
   function accountingSummary(from = null, to = null, userId = null) {
     const where = ['1=1']; const params = [];
@@ -1494,6 +1521,14 @@ function createApp(options = {}) {
       deliveryConfirmationCodes: exportRows('SELECT id,order_id,status,attempts,max_attempts,expires_at,consumed_at,locked_at,created_at,updated_at FROM delivery_confirmation_codes WHERE customer_id=? OR captain_id=? ORDER BY created_at DESC,id DESC', user.id, user.id),
       pushDevices: exportRows('SELECT id,provider,platform,status,last_seen_at,created_at,updated_at FROM push_devices WHERE user_id=? ORDER BY created_at DESC,id DESC', user.id),
       notificationDeliveries: exportRows('SELECT id,notification_id,channel,status,attempts,next_attempt_at,created_at,updated_at FROM notification_deliveries WHERE user_id=? ORDER BY created_at DESC,id DESC', user.id),
+      supportThreads: exportRows('SELECT id,order_id,subject,category,status,first_response_at,last_message_at,closed_at,created_at,updated_at FROM support_threads WHERE user_id=? ORDER BY created_at DESC,id DESC', user.id)
+        .map((t) => ({ id:t.id, orderId:t.order_id, subject:t.subject, category:t.category, status:t.status,
+          firstResponseAt:t.first_response_at, lastMessageAt:t.last_message_at, closedAt:t.closed_at, createdAt:t.created_at, updatedAt:t.updated_at,
+          messages: exportRows('SELECT sender_id,sender_role,body,created_at FROM support_messages WHERE thread_id=? AND is_internal=0 ORDER BY created_at,id', t.id)
+            .map((m) => ({ direction:m.sender_id===user.id?'sent_by_me':'support', senderRole:m.sender_role, body:m.body, createdAt:m.created_at })) })),
+      supportMessagesSent: exportRows(`SELECT m.id,m.thread_id,m.sender_role,m.body,m.is_internal,m.created_at FROM support_messages m
+        JOIN support_threads t ON t.id=m.thread_id WHERE m.sender_id=? AND t.user_id<>? ORDER BY m.created_at DESC,m.id DESC`, user.id, user.id)
+        .map((m) => ({ id:m.id, threadId:m.thread_id, senderRole:m.sender_role, body:m.body, internal:Boolean(m.is_internal), createdAt:m.created_at })),
       auditLog: exportRows('SELECT id,entity,entity_id,action,created_at FROM audit_log WHERE actor_id=? ORDER BY created_at DESC,id DESC', user.id),
     };
     const balances = one('SELECT fare_credit_balance,fee_exempt_orders FROM users WHERE id=?', user.id) || {};
@@ -1503,7 +1538,7 @@ function createApp(options = {}) {
       ...collections,
       exportMeta: { complete: true, truncated: false, pageSize: EXPORT_PAGE_SIZE,
         counts: Object.fromEntries(Object.entries(collections).map(([k, v]) => [k, v.length])),
-        excluded: ['counterparty personal data', 'document images', 'password/session/push tokens', 'delivery code values and hashes', 'payment checkout references'] } };
+        excluded: ['counterparty personal data', 'document images', 'password/session/push tokens', 'delivery code values and hashes', 'payment checkout references', 'internal support notes written by others', 'support thread owner/staff identities'] } };
   }
   function deletionBlockers(user) {
     const blockers = [];
@@ -1511,6 +1546,8 @@ function createApp(options = {}) {
       blockers.push({ code:'active_order', message:'لا يمكن حذف الحساب أثناء وجود طلب نشط أو نزاع مفتوح' });
     if (one(`SELECT COUNT(*) c FROM complaints WHERE (reporter_id=? OR against_id=?) AND status NOT IN ('proven','rejected','resolved')`, user.id, user.id).c)
       blockers.push({ code:'open_complaint', message:'لا يمكن حذف الحساب أثناء وجود شكوى مفتوحة؛ انتظر قرارها أو تواصل مع الدعم' });
+    if (one(`SELECT COUNT(*) c FROM support_threads WHERE user_id=? AND status<>'closed'`, user.id).c)
+      blockers.push({ code:'open_support_thread', message:'لا يمكن حذف الحساب أثناء وجود محادثة دعم مفتوحة؛ انتظر إغلاقها أو اطلب إغلاقها من خدمة العملاء' });
     if (one(`SELECT COUNT(*) c FROM point_purchases WHERE captain_id=? AND status IN ('pending','disputed')`, user.id).c)
       blockers.push({ code:'pending_point_purchase', message:'لا يمكن حذف الحساب أثناء وجود عملية شراء نقاط معلقة' });
     const balances = one('SELECT fare_credit_balance,fee_exempt_orders FROM users WHERE id=?', user.id) || {};
@@ -1903,6 +1940,10 @@ function createApp(options = {}) {
         run('DELETE FROM notifications WHERE user_id=?',user.id);
         run('DELETE FROM push_devices WHERE user_id=?',user.id);
         run('DELETE FROM sessions WHERE user_id=?',user.id);
+        run('DELETE FROM support_messages WHERE thread_id IN (SELECT id FROM support_threads WHERE user_id=?)',user.id);
+        run('DELETE FROM support_threads WHERE user_id=?',user.id);
+        run(`UPDATE support_messages SET body='[رسالة من حساب محذوف]' WHERE sender_id=?`,user.id);
+        run('UPDATE support_threads SET assigned_to=NULL, assigned_at=NULL WHERE assigned_to=?',user.id);
         run('DELETE FROM auth_identities WHERE user_id=?',user.id);
         run('DELETE FROM saved_passengers WHERE owner_id=?',user.id);
         run('DELETE FROM saved_addresses WHERE owner_id=?',user.id);
@@ -2845,8 +2886,8 @@ function createApp(options = {}) {
     if (method === 'POST' && pathname === '/api/support/appeal') {
       rateLimit(req, 'support-chat', String(body.identifier || '').slice(0, 80));
       const identifier = String(body.identifier || '').trim();
-      const text = String(body.body || body.message || '').trim().slice(0, 2000);
-      if (!identifier || text.length < 5) throw httpError(422, 'اكتب بريدك أو رقمك وسبب الاعتراض');
+      const text = supportText(body.body || body.message, { min: 5 });
+      if (!identifier) throw httpError(422, 'اكتب بريدك أو رقمك وسبب الاعتراض');
       const target = one('SELECT * FROM users WHERE email=? OR phone=?', identifier.toLowerCase(), identifier.replace(/[\s-]/g, ''));
       if (target && ['suspended','closed'].includes(target.status)) {
         const threadId = id('sup'); const stamp = nowIso();
@@ -2856,7 +2897,7 @@ function createApp(options = {}) {
             new Date(Date.now() + 24 * 3600 * 1000).toISOString(), stamp, 1, stamp, stamp);
           run('INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', id('msg'), threadId, target.id, baseRole(target), text, 0, stamp);
           audit(target.id, 'support_thread', threadId, 'ban_appeal_created', { banUntil: target.ban_until || null });
-          for (const mgr of all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support') OR (multi_role_enabled=1 AND granted_roles LIKE '%\"support\"%')) LIMIT 50")) notify(mgr.id, 'اعتراض على إيقاف حساب', 'وصل اعتراض جديد يحتاج مراجعة.');
+          for (const mgr of all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support') OR (multi_role_enabled=1 AND granted_roles LIKE '%\"support\"%')) LIMIT 50")) notify(mgr.id, 'محادثة دعم جديدة', SUPPORT_NOTIFY_BODY);
         });
       }
       return sendJson(res, 200, { ok: true, message: 'لو الحساب موقوف، الاعتراض وصل لفريق الدعم للمراجعة.' });
@@ -2864,7 +2905,10 @@ function createApp(options = {}) {
     if (pathname === '/api/support/threads' && method === 'GET') {
       requireRole(user, SWITCHABLE_ROLES);
       const staff = PRIVILEGED_ROLES.includes(user.role) && hasCap(user, 'support.view');
-      const rows = staff
+      const rows = staff && user.role === 'support'
+        ? all(`SELECT * FROM support_threads WHERE assigned_to IS NULL OR assigned_to=? OR user_id=?
+            ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, updated_at DESC LIMIT 200`, user.id, user.id)
+        : staff
         ? all('SELECT * FROM support_threads ORDER BY CASE status WHEN \'open\' THEN 0 WHEN \'pending\' THEN 1 ELSE 2 END, updated_at DESC LIMIT 200')
         : all('SELECT * FROM support_threads WHERE user_id=? ORDER BY updated_at DESC LIMIT 100', user.id);
       return sendJson(res, 200, { threads: rows.map((t) => supportThreadView(t, user)),
@@ -2873,27 +2917,28 @@ function createApp(options = {}) {
     if (pathname === '/api/support/threads' && method === 'POST') {
       requireRole(user, SWITCHABLE_ROLES);
       rateLimit(req, 'support-chat', user.id);
-      const subject = String(body.subject || '').trim().slice(0, 140);
-      const text = String(body.body || body.message || '').trim().slice(0, 2000);
-      if (subject.length < 3 || text.length < 2) throw httpError(422, 'اكتب عنوانًا ورسالتك لخدمة العملاء');
-      const orderId = body.orderId || null;
-      if (orderId) { const o = getOrder(orderId); if (![o.customer_id, o.captain_id].includes(user.id) && !PRIVILEGED_ROLES.includes(user.role)) throw httpError(403, 'الطلب ده مش بتاعك'); }
+      const subject = String(body.subject || '').trim();
+      if (subject.length > SUPPORT_SUBJECT_MAX) throw httpError(422, `العنوان أطول من الحد المسموح (${SUPPORT_SUBJECT_MAX} حرف)`, 'support_subject_too_long');
+      const text = supportText(body.body || body.message, { min: 2 });
+      if (subject.length < 3) throw httpError(422, 'اكتب عنوانًا ورسالتك لخدمة العملاء');
       let ownerId = user.id; let proactive = false;
       if (body.userId && body.userId !== user.id) {
         requireCap(user, 'support.contact');
         if (!one('SELECT id FROM users WHERE id=?', body.userId)) throw httpError(404, 'المستخدم غير موجود');
         ownerId = body.userId; proactive = true;
       }
+      const orderId = body.orderId || null;
+      if (orderId) { const o = getOrder(orderId); if (![o.customer_id, o.captain_id].includes(ownerId)) throw httpError(403, 'الطلب ده مش مرتبط بصاحب المحادثة'); }
       const threadId = id('sup'); const stamp = nowIso();
       tx(() => {
         run(`INSERT INTO support_threads(id,user_id,order_id,subject,category,status,assigned_to,sla_due_at,last_message_at,user_unread,staff_unread,created_at,updated_at)
           VALUES(?,?,?,?,?,'open',?,?,?,?,?,?,?)`, threadId, ownerId, orderId, subject, String(body.category || 'general').slice(0, 40),
           proactive ? user.id : null, new Date(Date.now() + 24 * 3600 * 1000).toISOString(), stamp, proactive ? 1 : 0, proactive ? 0 : 1, stamp, stamp);
-        if (proactive) notify(ownerId, 'رسالة من خدمة العملاء', subject);
+        if (proactive) notify(ownerId, 'رسالة من خدمة العملاء', SUPPORT_NOTIFY_BODY);
         run('INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', id('msg'), threadId, user.id, user.role, text, 0, stamp);
         audit(user.id, 'support_thread', threadId, 'created', { orderId });
-        for (const staff of all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support','developer') OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"support\"%' OR granted_roles LIKE '%\"admin\"%'))) LIMIT 50")) {
-          if (staff.id !== user.id) notify(staff.id, 'محادثة دعم جديدة', subject);
+        if (!proactive) for (const staff of all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','support','developer') OR (multi_role_enabled=1 AND (granted_roles LIKE '%\"support\"%' OR granted_roles LIKE '%\"admin\"%' OR granted_roles LIKE '%\"developer\"%'))) LIMIT 50")) {
+          if (staff.id !== user.id) notify(staff.id, 'محادثة دعم جديدة', SUPPORT_NOTIFY_BODY);
         }
       });
       return sendJson(res, 201, { thread: supportThreadView(one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
@@ -2905,35 +2950,38 @@ function createApp(options = {}) {
       const thread = one('SELECT * FROM support_threads WHERE id=?', threadId);
       if (!thread) throw httpError(404, 'المحادثة غير موجودة');
       const staff = PRIVILEGED_ROLES.includes(user.role) && hasCap(user, 'support.view');
-      if (thread.user_id !== user.id && !staff) throw httpError(403, 'المحادثة دي مش بتاعتك');
+      if (!supportCanAccess(user, thread, staff)) throw httpError(403, 'المحادثة دي مش متاحة لحسابك', 'support_thread_forbidden');
       if (!action && method === 'GET') {
         const messages = all('SELECT * FROM support_messages WHERE thread_id=? ORDER BY created_at ASC LIMIT 500', threadId)
           .filter((m) => staff || !m.is_internal)
-          .map((m) => ({ id: m.id, senderId: m.sender_id, senderRole: m.sender_role, body: m.body, internal: Boolean(m.is_internal), createdAt: m.created_at }));
+          .map((m) => ({ id: m.id, mine: m.sender_id === user.id, senderRole: m.sender_role, body: m.body, internal: Boolean(m.is_internal), createdAt: m.created_at }));
         const order = thread.order_id ? one('SELECT * FROM orders WHERE id=?', thread.order_id) : null;
         return sendJson(res, 200, { thread: supportThreadView(thread, user), messages,
-          order: order ? (staff && !hasCap(user, 'orders.view') ? supportOrderView(order) : orderView(order, user)) : null,
+          order: order ? (staff && thread.user_id !== user.id ? supportOrderView(order) : orderView(order, user)) : null,
           cannedReplies: staff ? ['أهلًا بيك، بنراجع طلبك دلوقتي.', 'محتاجين توضيح أكتر عشان نقدر نساعدك.', 'تم حل المشكلة، لو احتجت حاجة تانية احنا موجودين.'] : [] });
       }
       if (action === 'messages' && method === 'POST') {
         rateLimit(req, 'support-chat', user.id);
-        const text = String(body.body || body.message || '').trim().slice(0, 2000);
-        if (text.length < 1) throw httpError(422, 'اكتب رسالتك');
+        const text = supportText(body.body || body.message);
         const internal = Boolean(body.internal);
-        if (internal && !(staff && hasCap(user, 'support.notes'))) throw httpError(403, 'الملاحظات الداخلية لفريق الدعم فقط');
-        if (!staff && thread.status === 'closed') throw httpError(409, 'المحادثة مغلقة، افتح محادثة جديدة أو اطلب إعادة فتحها');
-        if (staff && !hasCap(user, 'support.reply')) requireCap(user, 'support.reply');
+        const asStaff = staff && thread.user_id !== user.id;
+        if (internal && !(asStaff && hasCap(user, 'support.notes'))) throw httpError(403, 'الملاحظات الداخلية لفريق الدعم فقط');
+        // Closed: public replies never silently reopen; staff must reopen
+        // explicitly via status. Internal notes stay allowed after close
+        // for the audit trail and never reopen or notify the owner.
+        if (!internal && thread.status === 'closed') throw httpError(409, 'المحادثة مغلقة، افتح محادثة جديدة أو اطلب إعادة فتحها', 'support_thread_closed');
+        if (asStaff && !internal) requireCap(user, 'support.reply');
         const stamp = nowIso();
         tx(() => {
           run('INSERT INTO support_messages VALUES(?,?,?,?,?,?,?)', id('msg'), threadId, user.id, user.role, text, internal ? 1 : 0, stamp);
-          if (staff && !internal) {
-            run(`UPDATE support_threads SET status=CASE WHEN status='closed' THEN 'open' ELSE 'pending' END,
+          if (asStaff && !internal) {
+            run(`UPDATE support_threads SET status='pending',
               first_response_at=COALESCE(first_response_at,?), assigned_to=COALESCE(assigned_to,?),
               user_unread=user_unread+1, last_message_at=?, updated_at=? WHERE id=?`, stamp, user.id, stamp, stamp, threadId);
-            if (thread.user_id !== user.id) notify(thread.user_id, 'رد من خدمة العملاء', thread.subject);
-          } else if (!staff) {
+            if (thread.user_id !== user.id) notify(thread.user_id, 'رد من خدمة العملاء', SUPPORT_NOTIFY_BODY);
+          } else if (!asStaff) {
             run(`UPDATE support_threads SET status='open', staff_unread=staff_unread+1, last_message_at=?, updated_at=? WHERE id=?`, stamp, stamp, threadId);
-            if (thread.assigned_to && thread.assigned_to !== user.id) notify(thread.assigned_to, 'رسالة دعم جديدة', thread.subject);
+            if (thread.assigned_to && thread.assigned_to !== user.id) notify(thread.assigned_to, 'رسالة دعم جديدة', SUPPORT_NOTIFY_BODY);
           } else {
             run('UPDATE support_threads SET updated_at=? WHERE id=?', stamp, threadId);
           }
@@ -2942,7 +2990,7 @@ function createApp(options = {}) {
         return sendJson(res, 201, { ok: true, thread: supportThreadView(one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
       }
       if (action === 'read' && method === 'POST') {
-        if (thread.user_id === user.id && !staff) run('UPDATE support_threads SET user_unread=0 WHERE id=?', threadId);
+        if (thread.user_id === user.id) run('UPDATE support_threads SET user_unread=0 WHERE id=?', threadId);
         else if (staff) run('UPDATE support_threads SET staff_unread=0 WHERE id=?', threadId);
         return sendJson(res, 200, { ok: true });
       }
@@ -2950,19 +2998,22 @@ function createApp(options = {}) {
         if (!staff) throw httpError(403, 'الإجراء ده لفريق الدعم');
         if (action === 'claim') {
           requireCap(user, 'support.assign');
-          run("UPDATE support_threads SET assigned_to=?, assigned_at=?, status=CASE WHEN status='closed' THEN 'open' ELSE status END, updated_at=? WHERE id=?", user.id, nowIso(), nowIso(), threadId);
+          const claimed = user.role === 'support'
+            ? run("UPDATE support_threads SET assigned_to=?, assigned_at=?, status=CASE WHEN status='closed' THEN 'open' ELSE status END, updated_at=? WHERE id=? AND (assigned_to IS NULL OR assigned_to=?)", user.id, nowIso(), nowIso(), threadId, user.id)
+            : run("UPDATE support_threads SET assigned_to=?, assigned_at=?, status=CASE WHEN status='closed' THEN 'open' ELSE status END, updated_at=? WHERE id=?", user.id, nowIso(), nowIso(), threadId);
+          if (!claimed.changes) throw httpError(409, 'المحادثة اتسندت لزميل تاني', 'support_thread_assigned');
         } else if (action === 'transfer') {
           requireCap(user, 'support.assign');
           const assignee = one('SELECT * FROM users WHERE id=? AND status=\'active\'', String(body.assigneeId || ''));
           if (!assignee || !(PRIVILEGED_ROLES.includes(baseRole(assignee)) || grantedRoles(assignee).some((r) => PRIVILEGED_ROLES.includes(r)))) throw httpError(422, 'اختر عضو فريق صحيح');
           run('UPDATE support_threads SET assigned_to=?, assigned_at=?, updated_at=? WHERE id=?', assignee.id, nowIso(), nowIso(), threadId);
-          notify(assignee.id, 'اتحولت ليك محادثة دعم', thread.subject);
+          notify(assignee.id, 'اتحولت ليك محادثة دعم', SUPPORT_NOTIFY_BODY);
         } else {
           requireCap(user, 'support.manage');
           const status = String(body.status || '');
           if (!['open','pending','closed'].includes(status)) throw httpError(422, 'حالة المحادثة غير صحيحة');
           run('UPDATE support_threads SET status=?, closed_at=?, updated_at=? WHERE id=?', status, status === 'closed' ? nowIso() : null, nowIso(), threadId);
-          if (thread.user_id !== user.id) notify(thread.user_id, status === 'closed' ? 'اتقفلت محادثة الدعم' : 'اتفتحت محادثة الدعم تاني', thread.subject);
+          if (thread.user_id !== user.id) notify(thread.user_id, status === 'closed' ? 'اتقفلت محادثة الدعم' : 'اتفتحت محادثة الدعم تاني', SUPPORT_NOTIFY_BODY);
         }
         audit(user.id, 'support_thread', threadId, action, { status: body.status || null, assigneeId: body.assigneeId || null });
         return sendJson(res, 200, { ok: true, thread: supportThreadView(one('SELECT * FROM support_threads WHERE id=?', threadId), user) });
