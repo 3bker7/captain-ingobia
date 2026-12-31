@@ -1618,3 +1618,7 @@ form[aria-busy="true"] button[type="submit"],form[aria-busy="true"] button:not([
 .geo-status.success{color:var(--success)}
 input[type="checkbox"],input[type="radio"],input[type="range"],progress{accent-color:var(--primary)}
 ::selection{background:var(--primary-soft);color:var(--primary-dark)}
+/* «؟» plain-language help: 44px tap target, no crowding at 320px */
+.help-btn{display:inline-grid;place-items:center;width:44px;height:44px;margin-inline-start:2px;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--primary-dark);font-weight:800;font-size:1rem;vertical-align:middle;cursor:pointer}
+.help-btn:focus-visible{outline:3px solid var(--primary);outline-offset:2px}
+@media (max-width:360px){.section-head{flex-wrap:wrap}.form-card{padding:14px}}

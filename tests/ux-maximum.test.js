@@ -153,9 +153,9 @@ test('admin/developer command palette: normalized Arabic, existing routes, stagg
 
 test('admin/developer workspace: isolated scope, icon tabs/search/quick links, capability-filtered routes', () => {
   for (const [key, label, sectionIcon] of [
-    ['overview', 'نظرة عامة', 'chart'], ['users', 'المستخدمون', 'user'],
-    ['orders', 'إجراءات الطلبات', 'orders'], ['capabilities', 'الصلاحيات', 'sliders'],
-    ['accounting', 'المحاسبة', 'wallet'], ['support', 'شات الدعم', 'headset'],
+    ['overview', 'النهارده', 'chart'], ['users', 'المستخدمون', 'user'],
+    ['orders', 'مشكلة في طلب', 'orders'], ['capabilities', 'مين يقدر يعمل إيه', 'sliders'],
+    ['accounting', 'المحاسبة', 'wallet'], ['support', 'محادثات العملاء', 'headset'],
     ['exemptions', 'رسوم الكابتن', 'receipt'],
   ]) assert.ok(app.includes(`['${key}', '${label}', '${sectionIcon}']`), `missing ${key} tab icon`);
 

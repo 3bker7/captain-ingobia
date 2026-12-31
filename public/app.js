@@ -2735,8 +2735,62 @@ function shell(content) {
     </nav>`}
   </div>`;
 }
+// Plain-Arabic glossary: every hard term gets a short «؟» explanation
+// (owner order 2026-12-31: complex terms with no ?). Tap shows one line.
+const TERM_HELP = {
+  'إعفاء': 'يعني الكابتن مش هيدفع رسوم المنصة على طلب أو أكثر.',
+  'رسوم المنصة': 'مبلغ صغير يدفعه الكابتن للمنصة بعد طلب ناجح، مش العميل.',
+  'نقاط التفاوض': 'كل كابتن له 3 محاولات سعر مجانًا في اليوم، وبعدها النقطة بـ5 جنيه.',
+  'نزاع': 'مشكلة على طلب: الفلوس بتتجمّد لحد ما الدعم يقرر.',
+  'تسوية': 'تصحيح مبلغ في الحساب بسجل واضح، مش حذف.',
+  'صلاحية': 'إذن لشخص من الفريق يعمل حاجة معينة بس.',
+  'صلاحيات الفريق': 'مين من الفريق يقدر يعمل إيه، ولمدة قد إيه.',
+  'حظر': 'منع حساب من الاستخدام لمدة محددة أو نهائيًا بسبب مخالفة.',
+  'تصعيد': 'نقل المشكلة لمدير أعلى لو الدعم مقدرش يحلها.',
+  'إسناد': 'توجيه المحادثة لموظف دعم معين يتابعها.',
+  'اعتماد': 'قبول الكابتن بعد مراجعة مستنداته عشان يستقبل طلبات.',
+  'مطابقة': 'التأكد إن الأرقام المسجلة زي اللي حصل فعلًا.',
+  'فلوس وحركات': 'كل الفلوس اللي دخلت وخرجت، بسجل ما بيتمسحش.',
+  'سجل المال': 'قائمة بكل حركة فلوس: مين، كام، وليه.',
+  'سجل التدقيق': 'قائمة بكل إجراء إداري: مين عمل إيه وإمتى.',
+  'حالة النظام والمخطط': 'هل الخدمة شغالة وقاعدة البيانات سليمة ولا فيه نقص.',
+  'إيقاف جزئي وقت الحوادث': 'زر طوارئ يوقف جزء من الخدمة مؤقتًا وقت مشكلة كبيرة.',
+  'التشغيل اليومي': 'أرقام النهارده: طلبات وشكاوى وانتظار.',
+  'وقائع الثقة': 'حوادث مثبتة أثرت على ثقة حساب.',
+  'مخالفات سلامة وصلني': 'محاولات كسر قاعدة الراكب والكابتن في الموتوسيكل.',
+  'حالة الخدمات': 'هل الإشعارات والدفع والرسائل شغالة.',
+  'شرائح رسوم المنصة': 'رسوم الكابتن حسب الأجرة: لحد 49 صفر، 50–100 عشرة، 101–200 خمسة عشر.',
+  'ثقتي': 'نقاط من طلبات حقيقية وتقييمات، ما بتتشريش.',
+  'الكوبونات': 'خصومات أو إعفاءات يعملها المدير أو المطور بس.',
+  'إدارة المحادثة': 'أدوات الدعم: حل، حظر مؤقت، أو تصعيد لمدير.',
+  'صندوق المحادثات': 'كل محادثات العملاء والكباتن مع الدعم.',
+  'أقسام الإدارة': 'كل أدوات المدير في مكان واحد، ابحث بالفعل اللي عاوزه.',
+  'حسابات الناس': 'كل الحسابات: عميل وكابتن ودعم ومدير.',
+  'إعفاءات الكباتن': 'إعفاءات وخصومات رسوم كابتن معين وتعديلها.',
+  'تقارير وتصدير': 'تنزيل ملخصات أرقام لمراجعتها بره الموقع.',
+  'الشكاوى والاحتيال': 'بلاغات العملاء وحسابات مشكوك فيها للمراجعة البشرية.',
+  'قياس الفريق': 'سرعة رد الدعم وحل المشاكل في الفترة المختارة.',
+  'شغل الفريق': 'سرعة رد الدعم وحل المشاكل، ومهمتك الحالية.',
+  'SLA': 'الوقت المستهدف لأول رد.',
+  'وسيط': 'القيمة اللي في النص: نص الحالات أسرع ونصها أبطأ.',
+  'عكس قيد': 'إلغاء أثر حركة مالية بحركة عكسية من غير حذف القديم.',
+  'المخطط': 'شكل جداول قاعدة البيانات اللي النسخة محتاجاه.',
+  'حسابات الناس': 'ابحث عن عميل أو كابتن وكلّمه أو عدّل حسابه.',
+  'مشكلة في طلب': 'اختر طلبًا وبعدين إلغاء أو تغيير كابتن أو تخفيض رسوم.',
+  'فلوس وحركات': 'كل حركة فلوس مسجلة وما بتتمسحش.',
+  'محادثات العملاء': 'محادثات العملاء والكباتن مع الدعم.',
+  'إعفاءات الكباتن': 'إعفاء كابتن من رسوم المنصة أو تخفيضها.',
+  'مين يقدر يعمل إيه': 'صلاحيات كل واحد في الفريق ولمدة قد إيه.',
+  'مستندات تحقق الكباتن': 'بطاقة ورخص الكباتن لمراجعتها وقبولهم.',
+};
+function helpBtn(term) {
+  const text = TERM_HELP[term];
+  if (!text) return '';
+  return ` <button type="button" class="help-btn" data-action="term-help" data-term="${esc(term)}" aria-label="يعني إيه ${esc(term)}؟">؟</button>`;
+}
 function sectionHead(title, action = '') {
-  return `<div class="section-head"><h2>${title}</h2>${action}</div>`;
+  const plain = String(title).replace(/<[^>]*>/g, '').trim();
+  return `<div class="section-head"><h2>${title}${helpBtn(plain)}</h2>${action}</div>`;
 }
 const hasPin = (d, prefix) => d[`${prefix}Lat`] !== '' && d[`${prefix}Lat`] !== null && d[`${prefix}Lat`] !== undefined
   && d[`${prefix}Lng`] !== '' && d[`${prefix}Lng`] !== null && d[`${prefix}Lng`] !== undefined;
@@ -4551,7 +4605,7 @@ function myComplaintsView() { if (!state.user) return authView(); if (!hasAccoun
 function myTrustView() {
   if (!state.user) return authView();
   if (!hasAccountSection('myTrust')) return profileView();
-  return subviewHead('ثقتي') + activityRankCard(state.user) + `<section class="form-card"><h2>ثقتي</h2>${trustSummary(state.user, 'نقاط الثقة')}<p class="one-line">بتزيد بطلبات حقيقية مكتملة وتقييم كويس والتزام بالوقت وقلة الإلغاء. شراء نقاط التفاوض لا يرفعها.</p></section>`
+  return subviewHead('ثقتي') + activityRankCard(state.user) + `<section class="form-card"><h2>ثقتي${helpBtn('ثقتي')}</h2>${trustSummary(state.user, 'نقاط الثقة')}<p class="one-line">بتزيد بطلبات حقيقية مكتملة وتقييم كويس والتزام بالوقت وقلة الإلغاء. شراء نقاط التفاوض لا يرفعها.</p></section>`
     + `<section class="menu-card">${menuRow('trust', 'shield', 'الثقة والترتيب', 'إزاي بتتحسب والشكاوى')}${menuRow('rankings', 'star', 'أفضل الكباتن', 'بثقة وطلبات حقيقية')}</section>`;
 }
 function referralView() {
@@ -4628,7 +4682,7 @@ function couponsView() {
 function adminCouponsCard(d, canManage) {
   if (!canManage) return '';
   const audience = { customer:'عملاء', captain:'كباتن', both:'الكل' };
-  return `<section class="form-card" id="admin-coupons"><h2>الكوبونات</h2>
+  return `<section class="form-card" id="admin-coupons"><h2>الكوبونات${helpBtn('الكوبونات')}</h2>
     <p class="one-line">إنشاء الكوبونات وتعديلها للمدير والمطور فقط. رصيد الأجرة للعملاء وتتحمله المنصة ولا ينقص أجرة الكابتن، والإعفاء ونقاط التفاوض للكباتن. «الكل» للحساب متعدد الأدوار، والتفعيل يكون في الوضع اللي يقدر يستخدم المكافأة.</p>
     ${(d.coupons || []).map((c) => `<div class="admin-line"><span><b>${esc(c.title)}</b> · ${esc(c.code)}<small>${esc(audience[c.audience] || 'جمهور محدد')} · ${esc(couponRewardLabel(c.rewardType, c.amount))} · استُخدم ${c.redemptionCount ?? 0}${c.maxRedemptions ? `/${c.maxRedemptions}` : ''} · ${c.active ? 'شغال' : 'متوقف'}${c.expiresAt ? ` · ينتهي ${esc(formatDateTime(c.expiresAt))}` : ''}</small></span>
       <span class="actions"><button type="button" class="btn light small-btn" data-action="admin-toggle-coupon" data-id="${esc(c.id)}" data-active="${c.active ? '0' : '1'}">${c.active ? 'إيقاف' : 'تشغيل'}</button>
@@ -4793,14 +4847,14 @@ function purgeInternalNotesState() {
   return hadInternal;
 }
 const POWER_SECTIONS = [
-  ['overview', 'نظرة عامة', 'chart'],
+  ['overview', 'النهارده', 'chart'],
   ['users', 'المستخدمون', 'user'],
-  ['orders', 'إجراءات الطلبات', 'orders'],
-  ['capabilities', 'الصلاحيات', 'sliders'],
+  ['orders', 'مشكلة في طلب', 'orders'],
+  ['capabilities', 'مين يقدر يعمل إيه', 'sliders'],
   ['accounting', 'المحاسبة', 'wallet'],
-  ['support', 'شات الدعم', 'headset'],
+  ['support', 'محادثات العملاء', 'headset'],
   ['exemptions', 'رسوم الكابتن', 'receipt'],
-  ['team', 'قياس الفريق', 'chart'],
+  ['team', 'شغل الفريق', 'chart'],
 ];
 function canPowerSection(section) {
   if (!state.user) return false;
@@ -5389,7 +5443,7 @@ function supportThreadHtml() {
         ? `<button type="button" class="btn light small-btn" data-action="support-order-actions" data-order="${esc(thread.orderId)}">إجراءات الطلب المرتبط</button>` : ''}
     </section>
     ${state.supportError ? `<div class="notice-card compact" role="alert"><p>${esc(state.supportError)}</p></div>` : ''}
-    ${canAssignSupport || canManageSupport || canEscalateSupport || canDecideAppeal ? `<section class="form-card support-staff-tools"><div class="section-head"><h2>إدارة المحادثة</h2>
+    ${canAssignSupport || canManageSupport || canEscalateSupport || canDecideAppeal ? `<section class="form-card support-staff-tools"><div class="section-head"><h2>إدارة المحادثة${helpBtn('إدارة المحادثة')}</h2>
       ${canAssignSupport ? '<button type="button" class="btn light small-btn" data-action="support-claim">استلم المحادثة</button>' : ''}</div>
       <details class="more-details"><summary>${canAssignSupport && canManageSupport ? 'تحويل أو تغيير الحالة' : canAssignSupport ? 'تحويل المحادثة' : 'تغيير الحالة'}</summary>
         ${canAssignSupport ? `<form id="support-transfer-form" class="power-form">
@@ -5722,7 +5776,7 @@ function adminOperationsHtml() {
     ['حالة الخدمات', ['providers', 'provider-events', 'phone-challenges', 'notification-deliveries'], accounting],
     ['المال والتدقيق', role === 'developer' ? ['audit'] : ['ledger', 'audit'], accounting],
   ].filter(([, , visible]) => visible);
-  return `<section class="form-card"><h2>التشغيل اليومي</h2>
+  return `<section class="form-card"><h2>التشغيل اليومي${helpBtn('التشغيل اليومي')}</h2>
     <p class="hint">اختر اللي محتاجه بس؛ القائمة بتتحمل وقتها ومش بتتقل الصفحة.</p>
     <div class="power-quick-links">${groups.map(([label, sections]) => {
       const loaded = sections.every((section) => state.adminLoadedSections.includes(section));
@@ -5898,7 +5952,7 @@ function systemStatusHtml() {
     : status.schema === 'ok' ? 'المخطط كامل للكود الحالي'
       : status.schema === 'missing' ? 'المخطط ناقص عن الكود الحالي'
         : status.schema === 'error' ? 'فحص المخطط فشل' : 'حالة المخطط مش ظاهرة لحسابك';
-  return `<section class="form-card" id="developer-system-status"><div class="section-head"><div><h2>حالة النظام والمخطط</h2>
+  return `<section class="form-card" id="developer-system-status"><div class="section-head"><div><h2>حالة النظام والمخطط${helpBtn('حالة النظام والمخطط')}</h2>
     <p class="one-line">للمطور فقط. دي حالة عقد المخطط اللي الكود الحالي محتاجه، مش قائمة ترحيلات قاعدة بيانات مطبقة.</p></div>
     <button type="button" class="btn light small-btn" data-action="system-status-refresh" ${state.systemStatusLoading ? 'disabled aria-busy="true"' : ''}>${state.systemStatusLoading ? 'بنحدّث…' : 'حدّث الحالة'}</button></div>
     ${state.systemStatusError ? `<div class="notice-card compact" role="alert"><p>${esc(state.systemStatusError)}</p></div>` : ''}
@@ -5918,7 +5972,7 @@ function systemStatusHtml() {
 function incidentSwitchesHtml() {
   const switches = asArray(powerOverviewData().incidentSwitches);
   if (state.user?.role !== 'developer' || !switches.length) return '';
-  return `<section class="form-card"><h2>إيقاف جزئي وقت الحوادث</h2>
+  return `<section class="form-card"><h2>إيقاف جزئي وقت الحوادث${helpBtn('إيقاف جزئي وقت الحوادث')}</h2>
     <p class="one-line">للمطور فقط. الإيقاف بيشتغل فورًا من غير نشر، وكل تغيير بيتسجل بسبب واضح.</p>
     ${switches.map((item) => `<form class="power-form incident-switch-form" data-name="${esc(item.name)}" data-paused="${item.paused ? '1' : '0'}">
       <div class="section-head"><div><b>${esc(item.label)}</b>
@@ -5937,7 +5991,7 @@ function powerOverviewHtml() {
   const listsOpen = state.adminLoadedSections.some((section) =>
     ADMIN_LIST_SECTION_KEYS[section] || section === 'providers');
   return `${powerSummaryCards(summary) || '<div class="empty-card"><b>لسه بنجمع الصورة العامة</b><small>الأرقام هتظهر هنا أول ما توصل.</small></div>'}
-    <section class="form-card"><h2>أقسام الإدارة</h2><div class="power-quick-links">
+    <section class="form-card"><h2>أقسام الإدارة${helpBtn('أقسام الإدارة')}</h2><div class="power-quick-links">
       ${POWER_SECTIONS.filter(([key]) => key !== 'overview' && canPowerSection(key)).map(([key, label, sectionIcon]) => `<button type="button" class="btn light power-quick-link" data-action="power-section" data-section="${key}">${icon(sectionIcon)}<span>${label}</span></button>`).join('')}
     </div></section>
     ${systemStatusHtml()}
@@ -6262,7 +6316,7 @@ function powerCapabilitiesHtml() {
   const model = capabilityModel();
   const expiry = new Date(Date.now() + state.powerCapabilityDurationDays * 24 * 60 * 60 * 1000);
   return `<section class="form-card capability-flow ${capabilityPendingCount() ? 'has-save-bar' : ''}">
-    <div class="section-head"><div><h2>صلاحيات الفريق</h2>
+    <div class="section-head"><div><h2>صلاحيات الفريق${helpBtn('صلاحيات الفريق')}</h2>
     <p class="one-line">ثلاث خطوات: اختر مين، حدد المدة والسبب، شغّل أو اقفل. مفيش حاجة بتتغير قبل ما تدوس حفظ.</p></div></div>
     ${state.powerCapabilityMessage ? `<div class="notice-card compact" role="alert"><p>${esc(state.powerCapabilityMessage)}</p></div>` : ''}
     <section class="admin-step"><h3><span>1</span> الصلاحيات لمين؟</h3>
@@ -7167,7 +7221,7 @@ function legacyAdminView() {
   const canManagePointPurchases = !isSupport && hasAnyCapability(['points.manage']);
   const canManageTrust = hasAnyCapability(['trust.manage']);
   return `<section class="page-title"><h1>${ROLE_LABELS[state.user.role]}</h1></section>
-    ${!isAdmin ? '' : `<section class="form-card"><h2>تقارير وتصدير</h2><div class="actions wrap-actions">
+    ${!isAdmin ? '' : `<section class="form-card"><h2>تقارير وتصدير${helpBtn('تقارير وتصدير')}</h2><div class="actions wrap-actions">
       ${[['orders','الطلبات'],['users','المستخدمين'],['ledger','سجل المال'],['complaints','الشكاوى']].map(([dataset,label]) => `<button class="btn light small-btn" data-action="admin-export" data-dataset="${dataset}">تنزيل ${label} CSV</button>`).join('')}
     </div></section>`}
     ${!loaded('users') ? '' : `<section class="form-card"><h2>المستخدمين</h2><div class="table-scroll"><table>
@@ -7179,7 +7233,7 @@ function legacyAdminView() {
         ${isAdmin && !PRIVILEGED_ROLES.includes(u.baseRole) && !u.grantedRoles?.some((role) => PRIVILEGED_ROLES.includes(role)) ? `<button class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${esc(u.id)}">${u.status === 'active' ? 'إيقاف' : 'تفعيل'}</button>` : ''}
       </td></tr>`).join('')}</tbody></table></div>
       ${loadMoreButton('admin-users', Boolean(d.pagination?.users?.hasMore), 'عرض مستخدمين أكتر')}</section>`}
-    ${!canManageFeeTiers || !loaded('fee-tiers') ? '' : `<section class="form-card" id="admin-fee-tiers"><h2>شرائح رسوم المنصة</h2>
+    ${!canManageFeeTiers || !loaded('fee-tiers') ? '' : `<section class="form-card" id="admin-fee-tiers"><h2>شرائح رسوم المنصة${helpBtn('شرائح رسوم المنصة')}</h2>
       <p class="one-line">${feeTierAbove200(d.feeTiers || state.config?.feeTiers) ? 'أجرة 201 ج مغطاة بشريحة رسوم مفعّلة.' : '<b>أجرة 201 ج مش مغطاة بشريحة رسوم.</b> الأجرة فوق 200 مش هتتقبل إلا لو زودت شريحة بتغطيها هنا بسبب واضح. عشان تغطي كل اللي فوق 200 ابدأ الشريحة من 200.01 مش 201، وإلا أجرة 200.50 هتفضل مرفوضة.'}</p>
       <p class="one-line">الشريحة الجديدة تطبق على الطلبات اللي هتتقبل بعدها بس؛ الطلب المقبول رسمه ثابت. كل إضافة أو تعطيل له سبب وبيتسجل.</p>
       ${(d.feeTiers || []).map((t) => `<div class="fee-line"><span>${t.minFare}–${t.maxFare ?? 'أكتر'} ج</span><span class="actions"><b>${egp(t.fee)}</b><button class="btn danger small-btn" data-action="admin-deactivate-fee-tier" data-id="${esc(t.id)}" data-min-fare="${esc(t.minFare)}" data-max-fare="${esc(t.maxFare ?? '')}" data-fee="${esc(t.fee)}">تعطيل</button></span></div>`).join('')}
@@ -7197,7 +7251,7 @@ function legacyAdminView() {
         ${p.status === 'pending' ? `<button class="btn light small-btn" data-action="admin-dispute-purchase" data-id="${esc(p.id)}" data-points="${esc(p.points)}" data-amount="${esc(p.amount)}">نزاع</button>` : ''}</span>` : ''}
         ${canManagePointPurchases && ['confirmed','disputed'].includes(p.status) && p.confirmed_at ? `<span class="actions"><button class="btn danger small-btn" data-action="admin-refund-purchase" data-id="${esc(p.id)}" data-points="${esc(p.points)}" data-amount="${esc(p.amount)}">استرداد</button>
         ${p.status === 'confirmed' ? `<button class="btn light small-btn" data-action="admin-dispute-purchase" data-id="${esc(p.id)}" data-points="${esc(p.points)}" data-amount="${esc(p.amount)}">نزاع</button>` : ''}</span>` : ''}</div>`).join('') : '<p class="one-line">مفيش طلبات شراء. طلبات شراء النقاط الجديدة هتظهر هنا للمراجعة.</p>'}${more('purchases', 'عرض عمليات شراء أكتر')}</section>`}
-    ${!loaded('complaints') && !loaded('fraud') ? '' : `<section class="form-card"><h2>الشكاوى والاحتيال</h2>
+    ${!loaded('complaints') && !loaded('fraud') ? '' : `<section class="form-card"><h2>الشكاوى والاحتيال${helpBtn('الشكاوى والاحتيال')}</h2>
       ${!loaded('complaints') ? '' : d.complaints.map((c) => `<div class="admin-line"><span><b>${esc(trustIncidentTypeLabel(c.category))}</b> — ${esc(c.details)}<small>${esc(complaintStatusLabel(c.status))} · ${esc(complaintSlaLabel(c))}${c.firstResponseAt ? ` · أول رد ${esc(formatDateTime(c.firstResponseAt))}` : ''}</small></span>
         ${c.resolution_note ? `<small>قرار الإدارة: ${esc(c.resolution_note)}${c.resolution_outcome ? ` · ${c.resolution_outcome === 'cancel' ? 'إلغاء الطلب' : 'استكمال الطلب'}` : ''}</small>` : ''}
         ${['proven','rejected','resolved'].includes(c.status) || (c.status === 'reviewing' && !canManageTrust) ? '' : `<form class="complaint-status-form inline-form" data-id="${esc(c.id)}"><div><label for="complaint-status-${esc(c.id)}">حالة الشكوى</label><select id="complaint-status-${esc(c.id)}" name="status">
@@ -7214,7 +7268,7 @@ function legacyAdminView() {
           <p class="one-line">القرار بيسجل المراجعة بس، ومش بيحظر ولا بيخصم ثقة لوحده.</p></form>` : ''}</div>`).join('')}
       ${more('fraud', 'عرض تنبيهات أكتر')}
     </section>`}
-    ${isDeveloper || isSupport || !loaded('documents') ? '' : `<section class="form-card"><h2>مستندات تحقق الكباتن</h2>
+    ${isDeveloper || isSupport || !loaded('documents') ? '' : `<section class="form-card"><h2>مستندات تحقق الكباتن${helpBtn('مستندات تحقق الكباتن')}</h2>
       <p class="one-line">الصورة لا تظهر إلا عند طلب عرضها بصلاحية عرض المستندات، والقرار بصلاحية مراجعة منفصلة، وكل عرض أو قرار بيتسجل في التدقيق. صورة المستند المستبدل أو المنتهي بتتلف ويبقى سجلها الوصفي بس. الرفض لازم له سبب يصل للكابتن.</p>
       ${(d.captainDocuments || []).map((doc) => `<div class="admin-line"><span><b>${esc(captainDocumentTypeLabel(doc.documentType))} · ${esc(documentStatusLabel(doc.status))}</b><small>الكابتن ${esc(doc.captainId)} · ${esc(doc.fileName || 'صورة')} · ${Math.ceil((doc.sizeBytes || 0) / 1024)} كيلوبايت</small>${doc.reviewNote ? `<small>ملاحظة المراجعة: ${esc(doc.reviewNote)}</small>` : ''}${doc.imageDestroyedAt ? `<small>الصورة اتلفت بعد ${doc.imageDestroyedReason === 'expired' ? 'انتهاء المستند' : 'استبدال المستند'}، والسجل الوصفي بس هو اللي باقي.</small>` : ''}</span>
         ${canViewDocuments && !doc.imageDestroyedAt ? `<span class="actions"><button type="button" class="btn light small-btn" data-action="admin-view-document" data-id="${esc(doc.id)}">عرض الصورة</button></span>` : ''}
@@ -7226,7 +7280,7 @@ function legacyAdminView() {
         </form>` : ''}</div>`).join('') || '<p class="one-line">مفيش صور مستندات مرفوعة. مستندات الكباتن الجديدة هتظهر هنا للمراجعة.</p>'}
       ${canViewDocuments && safeImageDataUrl(state.adminDocumentPreview?.dataUrl) ? `<figure class="admin-document-preview"><img src="${esc(safeImageDataUrl(state.adminDocumentPreview.dataUrl))}" alt="صورة ${esc(captainDocumentTypeLabel(state.adminDocumentPreview.documentType))}" loading="lazy" decoding="async"><figcaption>${esc(captainDocumentTypeLabel(state.adminDocumentPreview.documentType))} · ${esc(documentStatusLabel(state.adminDocumentPreview.status))}</figcaption></figure>` : ''}
       ${more('documents', 'عرض مستندات أكتر')}</section>`}
-    ${isSupport || !loaded('trust') ? '' : `<section class="form-card"><h2>وقائع الثقة</h2>
+    ${isSupport || !loaded('trust') ? '' : `<section class="form-card"><h2>وقائع الثقة${helpBtn('وقائع الثقة')}</h2>
       <p class="one-line">الشكوى وحدها لا تخفض الثقة. الإثبات بعد مراجعة الإدارة فقط، والخطير يوقف الطلبات مؤقتًا ويضع الحساب تحت المتابعة.</p>
       ${(d.trustIncidents || []).map((i) => `<div class="admin-line trust-incident"><span><b>${esc(trustIncidentTypeLabel(i.type))} · ${esc(trustSeverityLabel(i.severity))} · ${esc(trustStatusLabel(i.status))}</b> — ${esc(i.details)}<small>ضد ${esc(i.userId)}${i.reporterId ? ` · بلاغ ${esc(i.reporterId)}` : ''}${i.orderId ? ` · طلب ${esc(i.orderId)}` : ''}${i.probationUntil ? ` · متابعة حتى ${esc(i.probationUntil)} (${esc(trustRestrictionLabel(i.restriction))})` : ''}${i.reviewNote ? ` · قرار: ${esc(i.reviewNote)}` : ''}</small></span>
         ${canManageTrust && !['proven','rejected','resolved'].includes(i.status) ? `<form class="trust-incident-form inline-form" data-id="${esc(i.id)}">
@@ -7237,20 +7291,20 @@ function legacyAdminView() {
           <div><label for="trust-note-${esc(i.id)}">ملخص المراجعة</label><input id="trust-note-${esc(i.id)}" name="note" maxlength="1000" placeholder="إلزامي عند القرار النهائي"></div>
           <button class="btn light small-btn">حفظ القرار</button></form>` : ''}</div>`).join('') || '<p class="one-line">مفيش وقائع ثقة. الوقائع المبلغ عنها هتظهر هنا للمراجعة.</p>'}
       ${more('trust', 'عرض وقائع أكتر')}</section>`}
-    ${isSupport || !loaded('safety') ? '' : `<section class="form-card"><h2>مخالفات سلامة وصلني</h2>
+    ${isSupport || !loaded('safety') ? '' : `<section class="form-card"><h2>مخالفات سلامة وصلني${helpBtn('مخالفات سلامة وصلني')}</h2>
       ${(d.safetyViolations || []).map((v) => `<div class="notice-card compact"><b>${esc(v.reason)}</b><p>الكابتن ${esc(v.captain_id)} · إيقاف حتى ${esc(v.suspended_until)}</p></div>`).join('') || '<p class="one-line">مفيش مخالفات سلامة. أي مخالفة مسجلة هتظهر هنا.</p>'}
       ${more('safety', 'عرض مخالفات أكتر')}</section>`}
-    ${!loaded('providers') && !loaded('provider-events') && !loaded('phone-challenges') && !loaded('notification-deliveries') ? '' : `<section class="form-card"><h2>حالة الخدمات</h2>
+    ${!loaded('providers') && !loaded('provider-events') && !loaded('phone-challenges') && !loaded('notification-deliveries') ? '' : `<section class="form-card"><h2>حالة الخدمات${helpBtn('حالة الخدمات')}</h2>
       ${providerStatusCards(d.providers || {})}
       <p class="one-line">أحداث مزودين: ${(d.providerEvents || []).length} · تحديات هاتف: ${(d.phoneVerificationChallenges || []).length} · تسليم إشعارات: ${(d.notificationDeliveries || []).length}. لا تظهر قيم الأسرار هنا.</p>
       ${(d.notificationDeliveries || []).filter((row) => row.status === 'failed' && row.channel === 'fcm').map((row) => `<div class="admin-line"><span><b>إشعار فشل إرساله</b> — محاولات ${esc(row.attempts ?? 0)}<small>${esc(formatDateTime(row.updated_at || row.created_at))}</small></span>${hasAnyCapability(['notifications.manage']) ? `<button type="button" class="btn light small-btn" data-action="notification-delivery-retry" data-id="${esc(row.id)}">إعادة إرسال</button>` : ''}</div>`).join('')}
       ${more('provider-events', 'عرض أحداث مزودين أكتر')}${more('phone-challenges', 'عرض تحديات هاتف أكتر')}${more('notification-deliveries', 'عرض تسليمات إشعارات أكتر')}
     </section>`}
-    ${isDeveloper || !loaded('ledger') ? '' : `<section class="form-card"><h2>سجل المال</h2><div class="table-scroll"><table>
+    ${isDeveloper || !loaded('ledger') ? '' : `<section class="form-card"><h2>سجل المال${helpBtn('سجل المال')}</h2><div class="table-scroll"><table>
       <thead><tr><th>النوع</th><th>المبلغ</th><th>المرجع</th></tr></thead><tbody>
       ${(d.ledger || []).map((row) => `<tr><td data-label="النوع">${esc(ledgerTypeLabel(row.type))}</td><td data-label="المبلغ">${egp(row.amount)}</td><td data-label="المرجع">${esc(row.reference)}</td></tr>`).join('') || '<tr><td colspan="3">مفيش حركات لسه. حركات المال هتظهر هنا أول ما تتسجل.</td></tr>'}
       </tbody></table></div>${more('ledger', 'عرض حركات مال أكتر')}</section>`}
-    ${!loaded('audit') ? '' : `<section class="form-card"><h2>سجل التدقيق</h2><div class="table-scroll"><table>
+    ${!loaded('audit') ? '' : `<section class="form-card"><h2>سجل التدقيق${helpBtn('سجل التدقيق')}</h2><div class="table-scroll"><table>
       <thead><tr><th>الوقت</th><th>الكيان</th><th>الإجراء</th></tr></thead><tbody>
       ${(d.audit || []).map((a) => `<tr><td data-label="الوقت">${esc(a.created_at)}</td><td data-label="الكيان">${esc(a.entity)}</td><td data-label="الإجراء">${esc(a.action)}</td></tr>`).join('')}
       </tbody></table></div>${more('audit', 'عرض تدقيق أكتر')}</section>`}`;
@@ -8209,6 +8263,7 @@ document.addEventListener('click', async (event) => {
   button.disabled = true;
   button.setAttribute('aria-busy', 'true');
   try {
+    if (action === 'term-help') { toast(TERM_HELP[button.dataset.term] || ''); return; }
     if (action === 'reload-app') { location.reload(); return; }
     if (action === 'retry-legal') { window.__ingobiaRetryLegal?.(); return; }
     if (action === 'retry-admin-legacy') { window.__ingobiaRetryAdminLegacy?.(); return; }
