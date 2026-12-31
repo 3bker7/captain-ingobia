@@ -116,7 +116,11 @@ Installed plugins: `@capacitor/push-notifications`,
 `ingobia_orders` channel, asks permission only after the user taps
 «تفعيل الإشعارات», registers the FCM token with
 `POST /api/me/push-devices`, shows foreground pushes as local notifications,
-and opens «طلباتي» on tap. Android manifest includes
+and opens «طلباتي» on tap. Push text is always generic with Android
+`visibility=PRIVATE` / channel `VISIBILITY_PRIVATE` (0); sensitive details
+stay in the authenticated in-app inbox. The bridge re-registers the same
+FCM token when the signed-in account changes (`ingobia:auth-changed`) and
+unregisters it before logout. Android manifest includes
 `POST_NOTIFICATIONS`, vibration, FCM default icon/color/channel metadata.
 
 FCM still needs the real Firebase Android app file and a server sender

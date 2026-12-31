@@ -26,6 +26,8 @@
   const CHANNEL_ID = 'ingobia_orders';
   let pendingToken = '';
   let lastSentToken = '';
+  let lastSentAuthToken = '';
+  let registeredDeviceId = '';
   let status = 'not_enabled';
   let listenersReady = false;
 
@@ -44,17 +46,40 @@
 
   async function sendTokenToServer(token) {
     const authToken = localStorage.getItem('ingobia_token') || '';
-    if (!token || !authToken || token === lastSentToken) return false;
+    // Re-register on auth change: same FCM token + new account must rebind.
+    if (!token || !authToken || (token === lastSentToken && authToken === lastSentAuthToken)) return false;
     const response = await fetch(`${apiBase()}/api/me/push-devices`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
       body: JSON.stringify({ token, platform: 'android' }),
     });
     if (!response.ok) throw new Error('push-device-registration-failed');
+    const payload = await response.json().catch(() => ({}));
+    registeredDeviceId = payload?.device?.id || registeredDeviceId;
     lastSentToken = token;
+    lastSentAuthToken = authToken;
     status = 'registered';
     updateCard();
     return true;
+  }
+
+  async function unregister() {
+    const authToken = localStorage.getItem('ingobia_token') || '';
+    const token = pendingToken || lastSentToken;
+    try {
+      if (authToken && token) await fetch(`${apiBase()}/api/me/push-devices/unregister`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({ token, platform: 'android' }),
+      });
+    } catch { /* Server logout/delete also cancels; local state still clears. */ }
+    lastSentToken = ''; lastSentAuthToken = ''; registeredDeviceId = '';
+    status = 'not_enabled'; updateCard();
+    return true;
+  }
+  function forgetLocal() {
+    lastSentToken = ''; lastSentAuthToken = ''; registeredDeviceId = '';
+    status = 'not_enabled'; updateCard();
   }
 
   async function createChannel() {
@@ -64,7 +89,7 @@
         name: 'طلبات انجوبيا',
         description: 'عروض الكباتن وتحديثات الطلبات والمشاوير',
         importance: 5,
-        visibility: 1,
+        visibility: 0, // VISIBILITY_PRIVATE: hidden on secure lock screen
         vibration: true,
       });
     } catch { /* Older Android versions do not need channels. */ }
@@ -77,8 +102,9 @@
   }
 
   async function showForegroundNotification(notification) {
-    const title = String(notification?.title || 'انجوبيا').slice(0, 90);
-    const body = String(notification?.body || 'في تحديث جديد على طلبك.').slice(0, 220);
+    // Generic only: never render sensitive push title/body/data.
+    const title = 'انجوبيا';
+    const body = 'عندك تحديث جديد. افتح انجوبيا للتفاصيل.';
     toast(`${title} — ${body}`);
     try {
       const permission = await LocalNotifications.checkPermissions();
@@ -91,7 +117,7 @@
           channelId: CHANNEL_ID,
           smallIcon: 'ic_stat_ingobia',
           iconColor: '#0F766E',
-          extra: notification?.data || {},
+          extra: {},
         }],
       });
     } catch { /* The in-app toast above is the honest fallback. */ }
@@ -116,7 +142,7 @@
     });
     await PushNotifications.addListener('pushNotificationReceived', (notification) => {
       showForegroundNotification(notification);
-      window.dispatchEvent(new CustomEvent('ingobia:push-received', { detail: notification?.data || {} }));
+      window.dispatchEvent(new CustomEvent('ingobia:push-received', { detail: { type: 'update' } }));
     });
     await PushNotifications.addListener('pushNotificationActionPerformed', openOrders);
     await LocalNotifications.addListener('localNotificationActionPerformed', openOrders);
@@ -181,6 +207,14 @@
     updateCard();
   }
 
+  window.addEventListener('ingobia:auth-changed', () => {
+    if (pendingToken) sendTokenToServer(pendingToken).catch(() => { status = 'server_pending'; updateCard(); });
+  });
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'ingobia_token' && pendingToken) {
+      sendTokenToServer(pendingToken).catch(() => { status = 'server_pending'; updateCard(); });
+    }
+  });
   const observer = new MutationObserver(() => injectCard());
   observer.observe(document.documentElement, { childList: true, subtree: true });
   injectCard();
@@ -192,6 +226,9 @@
   window.ingobiaNativeNotifications = {
     isNative: true,
     enable,
+    unregister,
+    forgetLocal,
+    reregister: () => pendingToken ? sendTokenToServer(pendingToken) : Promise.resolve(false),
     get status() { return status; },
   };
 })();

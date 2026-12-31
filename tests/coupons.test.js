@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { approveCaptainDocuments } = require('./helpers/captain-documents');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -9,7 +10,7 @@ const root = path.join(__dirname, '..');
 const ALL_ROLES = ['customer', 'captain', 'admin', 'support', 'developer'];
 
 async function setupNode(t) {
-  const server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true });
+  const server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => new Promise((r) => server.close(r)));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -30,6 +31,7 @@ test('Node coupons: admin/developer CRUD only, support denied, redeem limits and
   const owner = await register('customer', '01077770001');
   const captain = await register('captain', '01077770002');
   await req(`/api/admin/users/${owner.user.id}/multi-role`, { method: 'POST', token: admin.token, body: { roles: ALL_ROLES } });
+  await approveCaptainDocuments(req, captain.token, admin.token);
   await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: admin.token, body: {} });
 
   const created = await req('/api/admin/coupons', { method: 'POST', token: admin.token, body: {
@@ -111,7 +113,7 @@ function createFakeD1() {
 
 test('Worker coupons parity: developer CRUD, support denied, atomic redeem and fee exemption', async () => {
   const worker = await import('../worker/src/index.js');
-  const env = { DB: createFakeD1(), ADMIN_EMAIL: 'admin@coupon.test', ADMIN_PASSWORD: 'admin-password-123' };
+  const env = { DB: createFakeD1(), ADMIN_EMAIL: 'admin@coupon.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1' };
   const wreq = async (pathname, { method = 'GET', token, body } = {}) => {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
       method, headers: { 'Content-Type': 'application/json', Origin: 'https://ingobia.pages.dev', ...(token ? { Authorization: `Bearer ${token}` } : {}) },

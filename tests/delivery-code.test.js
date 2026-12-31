@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { approveCaptainDocuments } = require('./helpers/captain-documents');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -14,7 +15,7 @@ const wrongFor = (code) => code === '0000' ? '0001' : '0000';
 async function setupNode(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ingobia-code-'));
   const dbPath = path.join(dir, 'test.sqlite');
-  const server = createApp({ dbPath, allowDevAdminBootstrap: true, env: { DELIVERY_CODE_SECRET: 'node-test-delivery-secret' } });
+  const server = createApp({ dbPath, allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true, env: { DELIVERY_CODE_SECRET: 'node-test-delivery-secret' } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(async () => { await new Promise((r) => server.close(r)); fs.rmSync(dir, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -57,6 +58,7 @@ test('Node delivery code: owner-only, lock after 5, support dispute, resume need
   const customer = await register('customer');
   const stranger = await register('customer');
   const captain = await register('captain', { vehicleType: 'taxi' });
+  await approveCaptainDocuments(req, captain.token, admin.token);
   await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: admin.token, body: {} });
   const { order, delivered } = await deliveredPurchase(req, customer, captain, 'code-lock-accept');
   assert.equal(delivered.data.order.status, 'delivered');
@@ -115,6 +117,7 @@ test('Node delivery code: renewal invalidates old, expiry renews, dispute freeze
   const { req, admin, register, dbPath } = await setupNode(t);
   const customer = await register('customer');
   const captain = await register('captain', { vehicleType: 'taxi' });
+  await approveCaptainDocuments(req, captain.token, admin.token);
   await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: admin.token, body: {} });
 
   const first = await deliveredPurchase(req, customer, captain, 'code-renew-accept');
@@ -169,7 +172,7 @@ function createFakeD1() {
 test('Worker delivery code parity: hashed storage, owner display, one-time verify, fee once', async () => {
   const worker = await import('../worker/src/index.js');
   const db = createFakeD1();
-  const env = { DB: db, ADMIN_EMAIL: 'admin@code.test', ADMIN_PASSWORD: 'admin-password-123', DELIVERY_CODE_SECRET: 'worker-test-delivery-secret' };
+  const env = { DB: db, ADMIN_EMAIL: 'admin@code.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1', DELIVERY_CODE_SECRET: 'worker-test-delivery-secret' };
   const req = async (pathname, { method = 'GET', token, body } = {}) => {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
       method, headers: { 'Content-Type': 'application/json', Origin: 'https://ingobia.pages.dev', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -183,6 +186,7 @@ test('Worker delivery code parity: hashed storage, owner display, one-time verif
   };
   const customer = await register('customer');
   const captain = await register('captain', { vehicleType: 'taxi' });
+  await approveCaptainDocuments(req, captain.token, admin.token);
   await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: admin.token, body: {} });
   const { order, delivered } = await deliveredPurchase(req, customer, captain, 'worker-code-accept');
   assert.equal(delivered.data.deliveryCode, undefined);

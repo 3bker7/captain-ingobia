@@ -8,7 +8,8 @@ const { DatabaseSync } = require('node:sqlite');
 const { createApp } = require('../src/server');
 
 const root = path.join(__dirname, '..');
-const pngDataUrl = `data:image/png;base64,${Buffer.from([137,80,78,71,13,10,26,10,0,0,0,0]).toString('base64')}`;
+const { pngDataUrl: makePngDataUrl } = require('./helpers/captain-documents');
+const pngDataUrl = makePngDataUrl();
 let server; let base; let dbPath; let seq = 70000000;
 const phone = () => `010${String(seq++).padStart(8, '0')}`;
 async function req(pathname, { method = 'GET', token, body } = {}) {
@@ -118,6 +119,11 @@ test('Node launch readiness: consent versions, export, complaint SLA, documents 
   result = await req('/api/me/delete-account', { method: 'POST', token: customer.token, body: { confirmation: 'احذف' } });
   assert.equal(result.status, 422);
   result = await req('/api/me/delete-account', { method: 'POST', token: customer.token, body: { confirmation: 'حذف حسابي' } });
+  assert.equal(result.status, 409, 'open complaint blocks deletion');
+  assert.equal(result.data.code, 'open_complaint');
+  result = await req(`/api/admin/complaints/${complaintId}/status`, { method: 'POST', token: admin.data.token, body: { status: 'rejected', note: 'انتهت المراجعة' } });
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  result = await req('/api/me/delete-account', { method: 'POST', token: customer.token, body: { confirmation: 'حذف حسابي' } });
   assert.equal(result.status, 200, JSON.stringify(result.data));
   result = await req('/api/me', { token: customer.token });
   assert.equal(result.status, 401);
@@ -184,6 +190,7 @@ test('Worker launch-readiness parity with fake D1', async () => {
   const orderId = result.data.order.id;
   result = await wreq(`/api/orders/${orderId}/complaint`, { method: 'POST', token: customer.data.token, body: { category: 'other', details: 'مشكلة تحتاج مراجعة' } });
   assert.equal(result.status, 201, JSON.stringify(result.data));
+  const complaintId = result.data.complaintId;
   result = await wreq('/api/me/complaints', { token: customer.data.token });
   assert.equal(result.data.complaints[0].slaState, 'on_time');
   assert.ok(result.data.complaints[0].slaDueAt);
@@ -202,6 +209,11 @@ test('Worker launch-readiness parity with fake D1', async () => {
   assert.equal(result.data.complaints.length, 1);
 
   result = await wreq(`/api/orders/${orderId}/cancel`, { method: 'POST', token: customer.data.token, body: { reason: 'اختبار' } });
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  result = await wreq('/api/me/delete-account', { method: 'POST', token: customer.data.token, body: { confirmation: 'حذف حسابي' } });
+  assert.equal(result.status, 409, 'Worker open complaint blocks deletion');
+  assert.equal(result.data.code, 'open_complaint');
+  result = await wreq(`/api/admin/complaints/${complaintId}/status`, { method: 'POST', token: admin.data.token, body: { status: 'rejected', note: 'انتهت المراجعة' } });
   assert.equal(result.status, 200, JSON.stringify(result.data));
   result = await wreq('/api/me/delete-account', { method: 'POST', token: customer.data.token, body: { confirmation: 'حذف حسابي' } });
   assert.equal(result.status, 200, JSON.stringify(result.data));

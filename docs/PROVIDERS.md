@@ -76,7 +76,9 @@ PushAdapter.send({ token, platform, title, body, data, idempotencyKey })
 ## FCM
 
 - التسجيل: `POST /api/me/push-devices` بجسم `{ token, platform: android|ios|web }`.
-- الإلغاء: `DELETE /api/me/push-devices/:id`.
+- الإلغاء: `POST /api/me/push-devices/unregister` بالtoken أو `DELETE /api/me/push-devices/:id`؛ كلاهما يعطل الجهاز ويلغي pending لصاحبه.
+- الخصوصية: payload دائمًا عام («انجوبيا / عندك تحديث جديد») و`data={type:update}` فقط، بلا title/body حساس أو orderId/notificationId؛ Android `visibility=PRIVATE` وقناة `VISIBILITY_PRIVATE`. التفاصيل داخل مركز الإشعارات بعد الدخول فقط.
+- الملكية: الإرسال يشترط `d.user_id=p.user_id` و`n.user_id=d.user_id` عند الاختيار والمطالبة؛ إعادة ربط token لحساب آخر تلغي pending السابق ذريًا قبل الربط. حذف الحساب يحذف deliveries ثم devices ثم notifications.
 - الإرسال المستهدف هو FCM HTTP v1، ويحتاج project id وservice account email/private key في أسرار الخادم فقط للحصول على OAuth token قصير العمر. وجود Firebase project id أو web config وحده لا يعني أن push مفعّل.
 - لا تضع service account private key في تطبيق Android/Web أو Git. في Cloudflare يكون Worker secret، وفي Node يكون secret manager/بيئة تشغيل محمية.
 - payload المرجعي يبنيه `buildFcmHttpV1Message` في `src/providers.js` ومرآته في Worker، مع قناة Android `ingobia_orders`.

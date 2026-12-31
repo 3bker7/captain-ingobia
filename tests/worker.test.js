@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { approveCaptainDocuments } = require('./helpers/captain-documents');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -83,7 +84,7 @@ test.before(async () => {
     DB: db,
     ADMIN_EMAIL: 'admin@ingobia.test',
     DELIVERY_CODE_SECRET: 'worker-test-delivery-code-secret',
-    ADMIN_PASSWORD: 'admin-password-123',
+    ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1',
   };
 });
 
@@ -137,6 +138,7 @@ test('full fake-D1 flow: register, verify, direct accept, stages, completion and
   const blocked = await req('/api/orders/open', { token: captain.data.token });
   assert.equal(blocked.status, 403);
 
+  await approveCaptainDocuments(req, captain.data.token, admin.data.token);
   const verified = await req(`/api/admin/users/${captain.data.user.id}/verify`, {
     method: 'POST', token: admin.data.token, body: {},
   });
@@ -261,6 +263,7 @@ test('worker ride: purchase estimate ignored, vehicle gate, lifecycle and fee', 
     },
   });
   assert.equal(driver.status, 201, JSON.stringify(driver.data));
+  await approveCaptainDocuments(req, driver.data.token, admin.data.token);
   await req(`/api/admin/users/${driver.data.user.id}/verify`, {
     method: 'POST', token: admin.data.token, body: {},
   });
@@ -268,6 +271,7 @@ test('worker ride: purchase estimate ignored, vehicle gate, lifecycle and fee', 
     method: 'POST',
     body: { role: 'captain', name: 'بدون سيارة', phone: '01555555555', password: 'password123', gender: 'male' },
   });
+  await approveCaptainDocuments(req, noVehicle.data.token, admin.data.token);
   await req(`/api/admin/users/${noVehicle.data.user.id}/verify`, {
     method: 'POST', token: admin.data.token, body: {},
   });

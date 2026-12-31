@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { approveCaptainDocuments } = require('./helpers/captain-documents');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -28,7 +29,7 @@ async function register(role, name = role) {
 }
 
 test.before(async () => {
-  server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true });
+  server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -65,6 +66,7 @@ test('admin verification review states, notes and notification center', async ()
   assert.equal(result.data.user.verificationStatus, 'rejected');
 
   await req('/api/me/verification', { method: 'POST', token: captain.token, body: { documentReference: 'DOC-125' } });
+  await approveCaptainDocuments(req, captain.token, admin.data.token);
   result = await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: admin.data.token, body: {} });
   assert.equal(result.data.user.verificationStatus, 'verified');
   assert.equal(result.data.user.verificationNote, null);
@@ -78,6 +80,7 @@ test('dispute resolution resumes or cancels order and notifies both parties', as
   const admin = await req('/api/auth/login', { method: 'POST', body: { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' } });
   const customer = await register('customer', 'عميل نزاع');
   const captain = await register('captain', 'كابتن نزاع');
+  await approveCaptainDocuments(req, captain.token, admin.data.token);
   await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: admin.data.token, body: {} });
 
   async function disputedOrder() {
@@ -161,7 +164,7 @@ test('worker parity for verification review, notifications, fee tier and CSV exp
     catch (error) { sqlite.exec('ROLLBACK'); throw error; }
   } };
   const worker = await import('../worker/src/index.js');
-  const env = { DB: db, ADMIN_EMAIL: 'admin@ops.test', ADMIN_PASSWORD: 'admin-password-123' };
+  const env = { DB: db, ADMIN_EMAIL: 'admin@ops.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1' };
   async function wreq(pathname, { method = 'GET', token, body } = {}) {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
       method,

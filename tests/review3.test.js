@@ -35,7 +35,7 @@ test('review3 trust and account deletion are public shareable routes', () => {
     assert.equal(read(`public${route}/index.html`), index, `${route} shell must match generated root shell`);
     assert.ok(sw.includes(`'${route}'`));
   }
-  for (const copy of ['الثقة والأمان — إزاي بنحميك', '3 طلبات حقيقية', '50 طلبًا مكتملًا', 'شراء نقاط التفاوض لا يرفع', 'فتح شكوى وحده لا يخفض الثقة', 'حذف حساب انجوبيا', 'تنفيذ الحذف نفسه يتم من داخل حسابك', 'طلب نشط أو نزاع مفتوح']) {
+  for (const copy of ['الثقة والأمان — إزاي بنحميك', '3 طلبات حقيقية', '50 طلبًا فعّالًا موثقًا', 'شراء نقاط التفاوض لا يرفع', 'فتح شكوى وحده لا يخفض الثقة', 'حذف حساب انجوبيا', 'تنفيذ الحذف نفسه يتم من داخل حسابك', 'طلب نشط أو نزاع مفتوح']) {
     assert.ok(app.includes(copy), `missing ${copy}`);
   }
   assert.match(app, /data-view="trust"/);

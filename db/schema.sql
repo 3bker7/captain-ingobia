@@ -302,8 +302,9 @@ CREATE TABLE IF NOT EXISTS captain_documents (
   id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id),
   document_type TEXT NOT NULL CHECK(document_type IN ('national_id','driving_license','vehicle_license','vehicle_photo')),
   file_name TEXT, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
-  data_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
-  review_note TEXT, reviewed_by TEXT, reviewed_at TIMESTAMPTZ,
+  data_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','superseded','expired')),
+  review_note TEXT, reviewed_by TEXT, reviewed_at TIMESTAMPTZ, expires_at TIMESTAMPTZ, superseded_at TIMESTAMPTZ,
+  image_width INTEGER, image_height INTEGER,
   created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_consent_user ON consent_records(user_id,document,accepted_at DESC);
@@ -340,9 +341,10 @@ CREATE TABLE IF NOT EXISTS coupons (
 );
 CREATE TABLE IF NOT EXISTS coupon_redemptions (
   id TEXT PRIMARY KEY, coupon_id TEXT NOT NULL REFERENCES coupons(id), user_id TEXT NOT NULL REFERENCES users(id),
-  reward_type TEXT NOT NULL, amount NUMERIC(12,2) NOT NULL CHECK(amount > 0),
+  reward_type TEXT NOT NULL, amount NUMERIC(12,2) NOT NULL CHECK(amount > 0), idempotency_key TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_coupon_redemptions_idempotency ON coupon_redemptions(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_user ON coupon_redemptions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_coupon_user ON coupon_redemptions(coupon_id, user_id);
 

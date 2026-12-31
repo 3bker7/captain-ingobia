@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { approveCaptainDocuments } = require('./helpers/captain-documents');
 const { createApp } = require('../src/server');
 
 let server; let base; let adminToken; let customer; let captain;
@@ -65,7 +66,7 @@ async function completeOrder(order, captainAccount, actual = order.purchaseEstim
 }
 
 test.before(async () => {
-  server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true });
+  server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
   const admin = await req('/api/auth/login', { method: 'POST', body: { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' } });
@@ -79,6 +80,7 @@ test.after(async () => { await new Promise((resolve) => server.close(resolve)); 
 test('captain must be verified before seeing open orders', async () => {
   const blocked = await req('/api/orders/open', { token: captain.token });
   assert.equal(blocked.status, 403);
+  await approveCaptainDocuments(req, captain.token, adminToken);
   const verified = await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: adminToken, body: {} });
   assert.equal(verified.status, 200);
   assert.equal(verified.data.user.verificationStatus, 'verified');
@@ -165,6 +167,7 @@ test('fare above 200 needs explicit admin fee tier before activation', async () 
 test('captain referral grants 15 fee-exempt orders to both after verification and first completed order', async () => {
   const referrerMe = await req('/api/me', { token: captain.token });
   const invited = await register('captain', { vehicleType: 'سيارة', referralCode: referrerMe.data.user.referralCode });
+  await approveCaptainDocuments(req, invited.token, adminToken);
   await req(`/api/admin/users/${invited.user.id}/verify`, { method: 'POST', token: adminToken, body: {} });
   const order = await makeOrder(60, 0);
   const completed = await completeOrder(order, invited, 0);

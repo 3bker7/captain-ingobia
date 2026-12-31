@@ -150,7 +150,7 @@ CREATE TABLE IF NOT EXISTS ratings (
 );
 CREATE TABLE IF NOT EXISTS complaints (
   id TEXT PRIMARY KEY, order_id TEXT, reporter_id TEXT NOT NULL, against_id TEXT,
-  category TEXT NOT NULL, details TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', resolution_note TEXT, resolution_outcome TEXT, resolved_by TEXT, resolved_at TEXT, sla_due_at TEXT, first_response_at TEXT,
+  category TEXT NOT NULL, details TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', resolution_note TEXT, resolution_outcome TEXT, resolved_by TEXT, resolved_at TEXT, sla_due_at TEXT, first_response_at TEXT, assigned_to TEXT, assigned_at TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS fee_tiers (
@@ -236,8 +236,9 @@ CREATE TABLE IF NOT EXISTS captain_documents (
   id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id),
   document_type TEXT NOT NULL CHECK(document_type IN ('national_id','driving_license','vehicle_license','vehicle_photo')),
   file_name TEXT, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
-  data_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
-  review_note TEXT, reviewed_by TEXT, reviewed_at TEXT,
+  data_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','superseded','expired')),
+  review_note TEXT, reviewed_by TEXT, reviewed_at TEXT, expires_at TEXT, superseded_at TEXT,
+  image_width INTEGER, image_height INTEGER,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_consent_user ON consent_records(user_id,document,accepted_at DESC);
@@ -270,8 +271,9 @@ CREATE TABLE IF NOT EXISTS coupons (
 );
 CREATE TABLE IF NOT EXISTS coupon_redemptions (
   id TEXT PRIMARY KEY, coupon_id TEXT NOT NULL REFERENCES coupons(id), user_id TEXT NOT NULL REFERENCES users(id),
-  reward_type TEXT NOT NULL, amount REAL NOT NULL, created_at TEXT NOT NULL
+  reward_type TEXT NOT NULL, amount REAL NOT NULL, idempotency_key TEXT, created_at TEXT NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_coupon_redemptions_idempotency ON coupon_redemptions(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_user ON coupon_redemptions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_coupon_user ON coupon_redemptions(coupon_id, user_id);
 

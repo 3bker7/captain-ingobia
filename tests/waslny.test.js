@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { approveCaptainDocuments } = require('./helpers/captain-documents');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -26,6 +27,7 @@ async function register(role, gender, extra = {}) {
   return result.data;
 }
 async function verify(captain) {
+  await approveCaptainDocuments(req, captain.token, adminToken);
   const result = await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: adminToken, body: {} });
   assert.equal(result.status, 200, JSON.stringify(result.data));
 }
@@ -38,7 +40,7 @@ async function ride(customer, vehicleType = 'motorcycle', extra = {}) {
   return result.data.order;
 }
 test.before(async () => {
-  server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true });
+  server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
   const login = await req('/api/auth/login', { method: 'POST', body: { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' } });
@@ -161,7 +163,7 @@ test('worker parity: prohibited attempt suspended, female captain allowed', asyn
     },
   };
   const worker = await import('../worker/src/index.js');
-  const env = { DB: db, ADMIN_EMAIL: 'admin@waslny.test', ADMIN_PASSWORD: 'admin-password-123' };
+  const env = { DB: db, ADMIN_EMAIL: 'admin@waslny.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1' };
   async function wreq(pathname, { method = 'GET', token, body } = {}) {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
       method, headers: { 'Content-Type': 'application/json', Origin: 'https://ingobia.pages.dev', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -173,7 +175,9 @@ test('worker parity: prohibited attempt suspended, female captain allowed', asyn
   const customer = await wreq('/api/auth/register', { method: 'POST', body: { role: 'customer', gender: 'female', name: 'عميلة', phone: '01000000001', password: 'password123' } });
   const male = await wreq('/api/auth/register', { method: 'POST', body: { role: 'captain', gender: 'male', name: 'كابتن', phone: '01000000002', password: 'password123', vehicleType: 'motorcycle', vehiclePlate: 'م 9' } });
   const female = await wreq('/api/auth/register', { method: 'POST', body: { role: 'captain', gender: 'female', name: 'كابتنة', phone: '01000000003', password: 'password123', vehicleType: 'motorcycle', vehiclePlate: 'م 10' } });
+  await approveCaptainDocuments(wreq, male.data.token, admin.data.token);
   await wreq(`/api/admin/users/${male.data.user.id}/verify`, { method: 'POST', token: admin.data.token, body: {} });
+  await approveCaptainDocuments(wreq, female.data.token, admin.data.token);
   await wreq(`/api/admin/users/${female.data.user.id}/verify`, { method: 'POST', token: admin.data.token, body: {} });
   const created = await wreq('/api/orders', { method: 'POST', token: customer.data.token, body: {
     type: 'ride', vehicleType: 'motorcycle', pickupAddress: 'أ', dropoffAddress: 'ب', passengerCount: 1, proposedFare: 60, passengerGender: 'female', passengerRelationship: 'self',

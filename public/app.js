@@ -28,7 +28,7 @@ const state = {
   user: null, points: null, notifications: [], unreadNotifications: 0, config: null,
   view: routeViewFromPath() || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
   registerRole: 'customer', captainDocuments: [], captainDocumentUploadsEnabled: false, myComplaints: [], adminDocumentPreview: null,
-  myOrders: [], openOrders: [], deliveryCodes: {}, myCoupons: null, savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: [], admin: null, places: [], placesAttribution: '', geoStatus: {}, addressPin: null,
+  myOrders: [], openOrders: [], deliveryCodes: {}, myCoupons: null, couponRedeemAttempt: null, savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: [], admin: null, places: [], placesAttribution: '', geoStatus: {}, addressPin: null,
   createStep: 1, draft: { ...emptyDraft(), ...(savedDraft || {}), ...({ purchase: { type: 'purchase' }, ride: { type: 'ride', purchaseEstimate: '0' } }[new URLSearchParams(location.search).get('service')] || {}) },
   pendingCreate: false, locationEdit: false, location: savedLocation,
   ordersFilter: 'active', online: navigator.onLine !== false,
@@ -36,6 +36,7 @@ const state = {
   googleAuthState: 'idle', googleAttemptId: null, googleAuthError: '', // idle|starting|redirecting|returning|exchanging|done|failed
 };
 const app = document.getElementById('app');
+function notifyAuthChanged() { try { window.dispatchEvent(new CustomEvent('ingobia:auth-changed')); } catch { /* native bridge optional */ } }
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const egp = (value) => value === null || value === undefined || value === '' ? 'غير محدد' : `${Number(value).toLocaleString('en-US', { maximumFractionDigits: 2 })} ج`;
 const statusLabels = {
@@ -142,6 +143,7 @@ function friendlyErrorMessage(error, fallback = 'حصلت مشكلة. جرّب �
     google_cancelled: 'ألغيت محاولة الدخول. تقدر تجرب تاني.',
     offline: 'مفيش إنترنت دلوقتي. طلبك محفوظ، جرّب لما النت يرجع.',
     rate_limited: 'محاولات كثيرة. استنى شوية وجرّب تاني.',
+    delivery_code_secret_not_configured: 'تأكيد التسليم غير متاح مؤقتًا. تواصل مع الدعم.',
   };
   if (byCode[code]) return byCode[code];
   if (code.startsWith('auth/')) return 'تعذر إكمال تسجيل الدخول حاليًا. جرّب تاني بعد لحظات.';
@@ -355,6 +357,7 @@ async function finishGoogleSignIn(idToken, options = {}) {
   state.googleAuthState = 'done';
   state.token = result.token; state.user = result.user; state.points = result.points;
   const sessionPersisted = safeStorageSet('ingobia_token', state.token);
+  notifyAuthChanged();
   if (!sessionPersisted) {
     // Keep the in-memory session for this page, but never pretend a reload
     // will stay signed in when the browser blocks storage.
@@ -494,7 +497,7 @@ async function loadMe() {
   let data;
   try { data = await api('/api/me'); }
   catch (error) {
-    if (error?.status === 401) { state.token = ''; state.user = null; safeStorageRemove('ingobia_token'); }
+    if (error?.status === 401) { state.token = ''; state.user = null; safeStorageRemove('ingobia_token'); window.ingobiaNativeNotifications?.forgetLocal?.(); notifyAuthChanged(); }
     throw error;
   }
   state.user = data.user; state.points = data.points; state.notifications = data.notifications || []; state.unreadNotifications = data.unreadNotifications ?? state.notifications.filter((n) => !n.is_read).length;
@@ -825,7 +828,7 @@ function openOrderPreview(order) {
     <button class="btn small-btn" data-view="orders">شوف الطلب</button></article>`;
 }
 function adminHome() {
-  const d = state.admin;
+  const d = { users: [], orders: [], complaints: [], fraudFlags: [], ...state.admin };
   const label = ROLE_LABELS[state.user.role] || 'الإدارة';
   return `<section class="page-title"><small>${label}</small><h1>أهلًا ${esc(state.user.name)}</h1></section>
     ${d ? `<section class="stat-grid">
@@ -1431,7 +1434,7 @@ function pointsView() {
       <p class="one-line">الرسوم من أجرتك بس، وبعد ما الطلب يخلص.</p></section>`;
 }
 function rankingsView() {
-  return `<section class="page-title"><h1>أفضل الكباتن</h1><p>الترتيب بثقة حقيقية: طلبات مكتملة وتقييم والتزام ووقائع مثبتة. شراء النقاط لا يرفع الترتيب.</p></section>
+  return `<section class="page-title"><h1>أفضل الكباتن</h1><p>الترتيب بثقة حقيقية: أهليته من 50 طلبًا فعّالًا موثقًا، وتكرار نفس العميل بوزن أقل. شراء النقاط لا يرفع الترتيب.</p></section>
     <section class="form-card">
     ${state.rankings.length ? state.rankings.slice(0, 100).map((c, i) => `<div class="rank-line">
       <span class="rank-num">${i + 1}</span><span class="avatar">${esc(c.name.trim().charAt(0))}</span>
@@ -1472,7 +1475,7 @@ function customerProfileCard() {
 }
 function captainDocumentFields() {
   const types = [['national_id', 'البطاقة الشخصية'], ['driving_license', 'رخصة القيادة'], ['vehicle_license', 'رخصة الوسيلة'], ['vehicle_photo', 'صورة الوسيلة']];
-  const byType = {}; for (const doc of state.captainDocuments) if (!byType[doc.documentType]) byType[doc.documentType] = doc;
+  const byType = {}; for (const doc of state.captainDocuments) if (doc.status !== 'superseded' && !byType[doc.documentType]) byType[doc.documentType] = doc;
   if (!state.captainDocumentUploadsEnabled) {
     return `<label for="document-reference">رقم مستند التحقق</label>
       <input id="document-reference" name="documentReference" required maxlength="120" value="${esc(state.user.verificationDocumentReference || '')}" placeholder="رقم البطاقة أو الرخصة">
@@ -1481,8 +1484,8 @@ function captainDocumentFields() {
   return `<span class="field-label">مستندات التحقق</span>
     <div class="document-grid">${types.map(([value, label]) => {
       const doc = byType[value];
-      return `<div class="document-upload"><label><span><b>${label}</b><small>${doc ? `مرفوع · ${documentStatusLabel(doc.status)}${doc.reviewNote ? ` · ${esc(doc.reviewNote)}` : ''}` : 'صورة JPG أو PNG أو WebP'}</small></span>
-        <input type="file" name="document_${value}" accept="image/jpeg,image/png,image/webp" ${doc ? '' : 'required'}></label>
+      return `<div class="document-upload"><label><span><b>${label}</b><small>${doc ? `مرفوع · ${documentStatusLabel(doc.status)}${doc.expiresAt ? ` · ينتهي ${esc(String(doc.expiresAt).slice(0, 10))}` : ''}${doc.reviewNote ? ` · ${esc(doc.reviewNote)}` : ''}` : 'صورة واضحة JPG أو PNG أو WebP لا تقل عن 300×200'}</small></span>
+        <input type="file" name="document_${value}" accept="image/jpeg,image/png,image/webp" ${doc?.status === 'approved' ? '' : 'required'}></label>
         ${doc ? `<button type="button" class="btn danger small-btn" data-action="delete-captain-document" data-id="${esc(doc.id)}">حذف الصورة</button>` : ''}</div>`;
     }).join('')}</div>
     <input type="hidden" name="documentReference" value="${esc(state.user.verificationDocumentReference || '')}">`;
@@ -1512,7 +1515,7 @@ const legalDocumentMeta = {
   captainGuide: ['دليل الكباتن', 'captainGuide'],
 };
 function documentStatusLabel(status) {
-  return ({ pending: 'قيد المراجعة', approved: 'مقبول', rejected: 'مرفوض' }[status] || 'قيد المراجعة');
+  return ({ pending: 'قيد المراجعة', approved: 'مقبول', rejected: 'مرفوض', superseded: 'مستبدل', expired: 'منتهي الصلاحية' }[status] || 'قيد المراجعة');
 }
 function captainDocumentTypeLabel(type) {
   return ({ national_id: 'البطاقة الشخصية', driving_license: 'رخصة القيادة', vehicle_license: 'رخصة الوسيلة', vehicle_photo: 'صورة الوسيلة' }[type] || 'مستند تحقق');
@@ -1747,18 +1750,18 @@ function adminView() {
       ${[['عملاء', d.stats.customers], ['كباتن', d.stats.captains], ['تحقق مستني', d.stats.pendingCaptains], ['طلبات', d.stats.orders], ['خلصت', d.stats.completedOrders], ['شكاوى مفتوحة', d.stats.openComplaints], ['شكاوى عدّت المهلة', d.stats.overdueComplaints ?? 0], ['رسوم محصلة', egp(d.stats.platformFees)], ['شراء نقاط مستني', d.stats.pendingPointPurchases], ['نزاعات مفتوحة', d.stats.disputedOrders ?? 0], ['تعديل تحقق مطلوب', d.stats.verificationChangesRequested ?? 0], ['تحقق مرفوض', d.stats.verificationRejected ?? 0], ['تنبيهات احتيال', d.stats.openFraudFlags ?? 0], ['وقائع ثقة مفتوحة', d.stats.openTrustIncidents ?? 0], ['تحت المتابعة', d.stats.probationUsers ?? 0]]
         .filter(([, value]) => value !== undefined).map(([label, value]) => `<div class="stat-card"><b>${value}</b><small>${label}</small></div>`).join('')}
     </section>
-    ${isSupport ? '' : `<section class="form-card"><h2>تقارير وتصدير</h2><div class="actions wrap-actions">
+    ${!isAdmin ? '' : `<section class="form-card"><h2>تقارير وتصدير</h2><div class="actions wrap-actions">
       ${[['orders','الطلبات'],['users','المستخدمين'],['ledger','سجل المال'],['complaints','الشكاوى']].map(([dataset,label]) => `<button class="btn light small-btn" data-action="admin-export" data-dataset="${dataset}">تنزيل ${label} CSV</button>`).join('')}
     </div></section>`}
     <section class="form-card"><h2>المستخدمين</h2><div class="table-scroll"><table>
       <thead><tr><th>الاسم</th><th>الدور</th><th>النوع</th><th>الهاتف</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>
-      ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(ROLE_LABELS[u.role] || u.role)}${u.multiRoleEnabled ? `<small>أساسي: ${esc(ROLE_LABELS[u.baseRole] || u.baseRole)}</small>` : ''}</td><td>${u.gender === 'female' ? 'أنثى' : u.gender === 'male' ? 'ذكر' : 'غير مسجل'}</td><td>${esc(u.phone)}</td><td>${esc(u.status)} / ${esc(verificationLabel(u.verificationStatus))}${u.verificationDocumentReference ? `<small>مستند: ${esc(u.verificationDocumentReference)}</small>` : ''}${u.verificationNote ? `<small>${esc(u.verificationNote)}</small>` : ''}${u.orderSuspension ? `<small>إيقاف طلبات حتى ${esc(u.orderSuspension.until)} — ${esc(u.orderSuspension.reason || '')}</small>` : ''}${u.trust ? `<small>الثقة: ${u.trust.score === null ? 'جديد' : `${u.trust.score}/100`} · ${esc(u.trust.label)}${u.trust.probation?.active ? ` · متابعة حتى ${esc(u.trust.probation.until)} (${esc(u.trust.probation.restriction)})` : ''}</small>` : ''}</td><td>
+      ${d.users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(ROLE_LABELS[u.role] || u.role)}${u.multiRoleEnabled ? `<small>أساسي: ${esc(ROLE_LABELS[u.baseRole] || u.baseRole)}</small>` : ''}</td><td>${u.gender === 'female' ? 'أنثى' : u.gender === 'male' ? 'ذكر' : 'غير مسجل'}</td><td>${esc(u.phone || '—')}</td><td>${esc(u.status)} / ${esc(verificationLabel(u.verificationStatus))}${u.verificationDocumentReference ? `<small>مستند: ${esc(u.verificationDocumentReference)}</small>` : ''}${u.verificationNote ? `<small>${esc(u.verificationNote)}</small>` : ''}${u.orderSuspension ? `<small>إيقاف طلبات حتى ${esc(u.orderSuspension.until)} — ${esc(u.orderSuspension.reason || '')}</small>` : ''}${u.trust ? `<small>الثقة: ${u.trust.score === null ? 'جديد' : `${u.trust.score}/100`} · ${esc(u.trust.label)}${u.trust.probation?.active ? ` · متابعة حتى ${esc(u.trust.probation.until)} (${esc(u.trust.probation.restriction)})` : ''}</small>` : ''}</td><td>
         ${isAdmin && (u.role === 'captain' || u.grantedRoles?.includes('captain')) && u.verificationStatus === 'pending' ? `<span class="actions"><button class="btn light small-btn" data-action="admin-verify" data-user="${u.id}">اعتمد</button><button class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${u.id}">اطلب تعديل</button><button class="btn danger small-btn" data-action="admin-reject-verification" data-user="${u.id}">ارفض التحقق</button></span>` : ''}
         ${isAdmin && u.orderSuspension ? `<button class="btn light small-btn" data-action="admin-lift-order-suspension" data-user="${u.id}">رفع إيقاف الطلبات</button>` : ''}
         ${isAdmin && u.trust?.probation?.active ? `<button class="btn light small-btn" data-action="admin-lift-trust-probation" data-user="${u.id}">رفع متابعة الثقة</button>` : ''}
         ${isAdmin && !PRIVILEGED_ROLES.includes(u.baseRole) && !u.grantedRoles?.some((role) => PRIVILEGED_ROLES.includes(role)) ? `<button class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${u.id}">${u.status === 'active' ? 'إيقاف' : 'تفعيل'}</button>` : ''}
       </td></tr>`).join('')}</tbody></table></div></section>
-    ${isSupport ? '' : `<section class="form-card"><h2>رسوم المنصة</h2>
+    ${!isAdmin ? '' : `<section class="form-card"><h2>رسوم المنصة</h2>
       ${(d.feeTiers || []).map((t) => `<div class="fee-line"><span>${t.minFare}–${t.maxFare ?? 'أكتر'} ج</span><span class="actions"><b>${egp(t.fee)}</b>${isAdmin ? `<button class="btn danger small-btn" data-action="admin-deactivate-fee-tier" data-id="${esc(t.id)}">تعطيل</button>` : ''}</span></div>`).join('')}
       ${isAdmin ? `<form id="fee-tier-form" class="admin-form">
         <div><label>من أجرة</label><input name="minFare" type="number" min="30" required placeholder="201"></div>
@@ -1766,7 +1769,7 @@ function adminView() {
         <div><label>الرسوم</label><input name="fee" type="number" min="0" required></div>
         <button class="btn">زوّد شريحة</button></form>` : ''}</section>`}
     ${adminCouponsCard(d, isAdmin || isDeveloper)}
-    ${isSupport ? '' : `<section class="form-card"><h2>شراء النقاط</h2>
+    ${!isAdmin ? '' : `<section class="form-card"><h2>شراء النقاط</h2>
       ${d.pointPurchases.length ? d.pointPurchases.map((p) => `<div class="admin-line"><span>${p.points} نقطة · ${egp(p.amount)} · ${esc(p.status)}</span>
         ${isAdmin && p.status === 'pending' ? `<span class="actions"><button class="btn small-btn" data-action="admin-confirm-purchase" data-id="${p.id}">أكّد</button>
         <button class="btn danger small-btn" data-action="admin-reject-purchase" data-id="${p.id}">ارفض</button></span>` : ''}</div>`).join('') : '<p class="one-line">مفيش طلبات شراء.</p>'}</section>`}
@@ -1774,22 +1777,23 @@ function adminView() {
       ${d.complaints.map((c) => `<div class="admin-line"><span><b>${esc(c.category)}</b> — ${esc(c.details)}<small>${esc(complaintStatusLabel(c.status))} · ${esc(complaintSlaLabel(c))}${c.firstResponseAt ? ` · أول رد ${esc(new Date(c.firstResponseAt).toLocaleString('ar-EG'))}` : ''}</small></span>
         ${c.resolution_note ? `<small>قرار الإدارة: ${esc(c.resolution_note)}${c.resolution_outcome ? ` · ${c.resolution_outcome === 'cancel' ? 'إلغاء الطلب' : 'استكمال الطلب'}` : ''}</small>` : ''}
         ${isDeveloper ? '' : `<form class="complaint-status-form inline-form" data-id="${c.id}"><select name="status" aria-label="حالة الشكوى">
-        <option value="reviewing">مراجعة</option><option value="proven">مثبتة</option><option value="rejected">مرفوضة</option><option value="resolved">اتحلت</option></select>
-        ${c.category === 'dispute' ? '<select name="outcome" aria-label="نتيجة النزاع"><option value="resume">استكمال الطلب</option><option value="cancel">إلغاء الطلب</option></select>' : ''}
+        <option value="reviewing">مراجعة</option>${isSupport ? '' : '<option value="proven">مثبتة</option><option value="rejected">مرفوضة</option><option value="resolved">اتحلت</option>'}</select>
+        ${!isSupport && c.category === 'dispute' ? '<select name="outcome" aria-label="نتيجة النزاع"><option value="resume">استكمال الطلب</option><option value="cancel">إلغاء الطلب</option></select>' : ''}
         <input name="note" placeholder="ملخص القرار" aria-label="ملخص القرار">
         <button class="btn light small-btn">حفظ</button></form>`}</div>`).join('') || '<p class="one-line">مفيش شكاوى.</p>'}
       ${d.fraudFlags.map((f) => `<div class="notice-card compact"><b>تنبيه احتيال</b><p>${esc(f.reason)} · ${esc(f.severity)}</p></div>`).join('')}
     </section>
 
-    ${isSupport ? '' : `<section class="form-card"><h2>مستندات تحقق الكباتن</h2>
+    ${!isAdmin ? '' : `<section class="form-card"><h2>مستندات تحقق الكباتن</h2>
       <p class="one-line">الصورة لا تظهر إلا عند طلب عرضها، وكل عرض أو قرار بيتسجل في التدقيق. الرفض لازم له سبب يصل للكابتن.</p>
       ${(d.captainDocuments || []).map((doc) => `<div class="admin-line"><span><b>${esc(captainDocumentTypeLabel(doc.documentType))} · ${esc(documentStatusLabel(doc.status))}</b><small>الكابتن ${esc(doc.captainId)} · ${esc(doc.fileName || 'صورة')} · ${Math.ceil((doc.sizeBytes || 0) / 1024)} كيلوبايت</small>${doc.reviewNote ? `<small>ملاحظة المراجعة: ${esc(doc.reviewNote)}</small>` : ''}</span>
         ${isAdmin ? `<span class="actions"><button type="button" class="btn light small-btn" data-action="admin-view-document" data-id="${esc(doc.id)}">عرض الصورة</button></span>
-        <form class="admin-document-review-form inline-form" data-id="${esc(doc.id)}">
+        ${doc.status === 'pending' ? `<form class="admin-document-review-form inline-form" data-id="${esc(doc.id)}">
           <select name="status" aria-label="قرار مراجعة المستند"><option value="approved">قبول</option><option value="rejected">رفض</option></select>
           <input name="note" placeholder="ملاحظة، وإلزامية عند الرفض" aria-label="ملاحظة مراجعة المستند">
+          <input name="expiresAt" type="date" aria-label="تاريخ انتهاء المستند عند القبول">
           <button class="btn light small-btn">حفظ القرار</button>
-        </form>` : ''}</div>`).join('') || '<p class="one-line">مفيش صور مستندات مرفوعة.</p>'}
+        </form>` : ''}` : ''}</div>`).join('') || '<p class="one-line">مفيش صور مستندات مرفوعة.</p>'}
       ${isAdmin && state.adminDocumentPreview ? `<figure class="admin-document-preview"><img src="${esc(state.adminDocumentPreview.dataUrl)}" alt="صورة ${esc(captainDocumentTypeLabel(state.adminDocumentPreview.documentType))}"><figcaption>${esc(captainDocumentTypeLabel(state.adminDocumentPreview.documentType))} · ${esc(documentStatusLabel(state.adminDocumentPreview.status))}</figcaption></figure>` : ''}
     </section>`}
     ${isSupport ? '' : `<section class="form-card"><h2>وقائع الثقة</h2>
@@ -1810,10 +1814,10 @@ function adminView() {
       <pre class="tech-status">${esc(JSON.stringify(d.providers || {}, null, 2))}</pre>
       <p class="one-line">أحداث مزودين: ${(d.providerEvents || []).length} · تحديات هاتف: ${(d.phoneVerificationChallenges || []).length} · تسليم إشعارات: ${(d.notificationDeliveries || []).length}. لا تظهر قيم الأسرار هنا.</p>
     </section>
-    <section class="form-card"><h2>سجل المال</h2><div class="table-scroll"><table>
+    ${isAdmin ? `<section class="form-card"><h2>سجل المال</h2><div class="table-scroll"><table>
       <thead><tr><th>النوع</th><th>المبلغ</th><th>المرجع</th></tr></thead><tbody>
       ${(d.ledger || []).slice(0, 30).map((row) => `<tr><td>${esc(row.type)}</td><td>${egp(row.amount)}</td><td>${esc(row.reference)}</td></tr>`).join('') || '<tr><td colspan="3">مفيش حركات لسه</td></tr>'}
-      </tbody></table></div></section>
+      </tbody></table></div></section>` : ''}
     <section class="form-card"><h2>سجل التدقيق</h2><div class="table-scroll"><table>
       <thead><tr><th>الوقت</th><th>الكيان</th><th>الإجراء</th></tr></thead><tbody>
       ${(d.audit || []).slice(0, 30).map((a) => `<tr><td>${esc(a.created_at)}</td><td>${esc(a.entity)}</td><td>${esc(a.action)}</td></tr>`).join('')}
@@ -1963,7 +1967,7 @@ function captainGuideView() {
     <h2>9. دعوة كابتن آخر</h2>
     <p>عند تسجيل كابتن جديد بكود دعوتك واعتماد تحققه وإكماله أول طلب، يحصل كل منكما على إعفاء من رسوم المنصة لخمسة عشر طلبًا. الإعفاء يخص رسوم المنصة فقط ولا يُصرف نقدًا.</p>
     <h2>10. التقييم والثقة والترتيب</h2>
-    <p>يقيّم العميل الكابتن بعد اكتمال الطلب، ويمكن للكابتن تقييم العميل. تظهر ثقة العميل للكابتن قبل القبول أو التفاوض، وتظهر ثقة الكابتن للعميل قبل اختيار عرضه. الحساب الجديد بلا نقاط ثقة حتى يكمل 3 طلبات حقيقية، وتبدأ أهلية ترتيب أفضل الكباتن عند 50 طلبًا مكتملًا موثقًا. تعتمد الثقة والترتيب على الطلبات المكتملة والتقييم والإلغاء الذاتي والالتزام بالوقت والتحقق وعمر الحساب والوقائع المثبتة بعد مراجعة الإدارة. الشكوى غير المثبتة لا تخفض الثقة، وشراء نقاط التفاوض لا يرفع الثقة أو الترتيب، ويقل وزن تكرار نفس الطرف لمنع التلاعب. إذا ثبتت واقعة، قد يوضع الحساب تحت متابعة مؤقتة مع قيد متناسب، والوقائع الخطيرة كالسرقة أو الاحتيال أو السلامة قد توقف الطلبات مؤقتًا.</p>
+    <p>يقيّم العميل الكابتن بعد اكتمال الطلب، ويمكن للكابتن تقييم العميل. تظهر ثقة العميل للكابتن قبل القبول أو التفاوض، وتظهر ثقة الكابتن للعميل قبل اختيار عرضه. الحساب الجديد بلا نقاط ثقة حتى يكمل 3 طلبات حقيقية، وتبدأ أهلية ترتيب أفضل الكباتن عند 50 طلبًا فعّالًا موثقًا، وتكرار نفس العميل بوزن أقل من الطلبات المتنوعة. تعتمد الثقة والترتيب على الطلبات المكتملة والتقييم والإلغاء الذاتي والالتزام بالوقت والتحقق وعمر الحساب والوقائع المثبتة بعد مراجعة الإدارة. الشكوى غير المثبتة لا تخفض الثقة، وشراء نقاط التفاوض لا يرفع الثقة أو الترتيب، ويقل وزن تكرار نفس الطرف لمنع التلاعب. إذا ثبتت واقعة، قد يوضع الحساب تحت متابعة مؤقتة مع قيد متناسب، والوقائع الخطيرة كالسرقة أو الاحتيال أو السلامة قد توقف الطلبات مؤقتًا.</p>
     <h2>اختيار العميل لنوع الكابتن</h2>
     <p>قد يختار العميل في أي طلب كابتنًا رجلًا أو كابتن أنثى أو أي كابتن، ولا يظهر الطلب إلا للكباتن المطابقين لاختياره ولا يقبل النظام عرضًا مخالفًا. في وصلني على موتسيكل تتقدم قاعدة السلامة على الاختيار، فيكون التنفيذ لنفس نوع الراكب الفعلي فقط.</p>
     <h2>حظر وصلني على الموتسيكل</h2>
@@ -1991,7 +1995,7 @@ function trustView() {
     <div class="trust-public-grid">
       <section><h2>حساب جديد</h2><p>يظهر الحساب «جديد» وبلا نقاط حتى يكمل 3 طلبات حقيقية. لا نمنح نقاط بداية وهمية.</p></section>
       <section><h2>إزاي بتتحسب؟</h2><p>من الطلبات المكتملة فعلًا، والتقييم بعد الاكتمال، والإلغاء الذاتي، والالتزام بالوقت والمراحل، والتحقق من الهوية والهاتف، وعمر الحساب، والوقائع المثبتة بعد مراجعة الإدارة.</p></section>
-      <section><h2>الترتيب</h2><p>أهلية ترتيب أفضل الكباتن تبدأ عند 50 طلبًا مكتملًا موثقًا. شراء نقاط التفاوض لا يرفع الثقة ولا الترتيب ولا الشارات.</p></section>
+      <section><h2>الترتيب</h2><p>أهلية ترتيب أفضل الكباتن تبدأ عند 50 طلبًا فعّالًا موثقًا، وتكرار نفس العميل بوزن أقل من الطلبات المتنوعة. شراء نقاط التفاوض لا يرفع الثقة ولا الترتيب ولا الشارات.</p></section>
       <section><h2>منع التلاعب</h2><p>التقييم مرة واحدة بعد اكتمال الطلب، ويقل وزن تكرار الطلبات والتقييمات مع نفس الطرف بعد حد معين. لا تظهر بيانات التحقق الخاصة في بطاقة الثقة.</p></section>
       <section><h2>الشكاوى والوقائع</h2><p>فتح شكوى وحده لا يخفض الثقة. تراجع الإدارة الطلب والمراحل والفاتورة والموافقات، ولا تؤثر الواقعة إلا إذا ثبتت. الهدف التشغيلي للرد أو الحسم خلال ${state.config?.complaintSlaHours || 72} ساعة، وقد تحتاج الوقائع المعقدة مراجعة إضافية.</p></section>
       <section><h2>المتابعة والقيود</h2><p>الواقعة المثبتة قد تؤدي لمتابعة مؤقتة وقيد متناسب، مثل حد لقيمة المشتريات أو إيقاف مؤقت للطلبات في الوقائع الخطيرة كالسرقة أو الاحتيال أو السلامة. سبب المتابعة التفصيلي يظهر لصاحب الحساب والإدارة فقط.</p></section>
@@ -2397,10 +2401,11 @@ document.addEventListener('click', async (event) => {
       return;
     }
     if (action === 'logout') {
+      await window.ingobiaNativeNotifications?.unregister?.().catch(() => {});
       await api('/api/auth/logout', { method: 'POST', body: {} }).catch(() => {});
       await window.ingobiaGoogleSignOut?.().catch(() => {});
       state.token=''; state.user=null; state.myOrders=[]; state.openOrders=[]; state.admin=null; state.savedAddresses=[]; state.recentPlaces=[]; state.geoStatus={}; state.addressPin=null; state.savedPassengers=[]; state.captainDocuments=[]; state.captainDocumentUploadsEnabled=false; state.myComplaints=[]; state.adminDocumentPreview=null;
-      safeStorageRemove('ingobia_token'); clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null; setView('home');
+      safeStorageRemove('ingobia_token'); clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null; notifyAuthChanged(); setView('home');
     }
     if (action === 'search-places') {
       syncDraftFromForm();
@@ -2634,7 +2639,12 @@ document.addEventListener('submit', async (event) => {
       await refresh(result.message || 'اتبعت الشكوى للإدارة');
     }
     if (form.id === 'redeem-coupon-form') {
-      const result = await api('/api/me/coupons/redeem', { method: 'POST', body: { code: data.code } });
+      const couponCode = String(data.code || '').trim().toUpperCase();
+      if (state.couponRedeemAttempt?.code !== couponCode) {
+        state.couponRedeemAttempt = { code: couponCode, idempotencyKey: idempotencyKey() };
+      }
+      const result = await api('/api/me/coupons/redeem', { method: 'POST', body: { code: couponCode, idempotencyKey: state.couponRedeemAttempt.idempotencyKey } });
+      state.couponRedeemAttempt = null;
       state.user = result.user; state.points = result.points ?? state.points;
       state.myCoupons = { fareCreditBalance: result.fareCreditBalance, feeExemptOrders: result.feeExemptOrders, redemptions: result.redemptions };
       await refresh('تم تفعيل الكوبون'); return;
@@ -2682,12 +2692,12 @@ document.addEventListener('submit', async (event) => {
       await api('/api/me/delete-account', { method: 'POST', body: { confirmation: data.confirmation } });
       await window.ingobiaGoogleSignOut?.().catch(() => {});
       state.token=''; state.user=null; state.myOrders=[]; state.openOrders=[]; state.admin=null; state.savedAddresses=[]; state.recentPlaces=[]; state.savedPassengers=[]; state.captainDocuments=[]; state.myComplaints=[]; state.adminDocumentPreview=null;
-      safeStorageRemove('ingobia_token'); clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null;
+      safeStorageRemove('ingobia_token'); clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null; window.ingobiaNativeNotifications?.forgetLocal?.(); notifyAuthChanged();
       setView('home'); toast('اتحذف حسابك واتقفلت جلسات الدخول');
       return;
     }
     if (form.classList.contains('admin-document-review-form')) {
-      await api(`/api/admin/documents/${form.dataset.id}/review`, { method: 'POST', body: { status: data.status, note: data.note } });
+      await api(`/api/admin/documents/${form.dataset.id}/review`, { method: 'POST', body: { status: data.status, note: data.note, expiresAt: data.expiresAt ? new Date(`${data.expiresAt}T23:59:59`).toISOString() : null } });
       state.adminDocumentPreview = null;
       await refresh('اتسجل قرار مراجعة المستند وبعتناه للكابتن');
     }

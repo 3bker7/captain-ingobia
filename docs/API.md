@@ -6,8 +6,8 @@
 
 - `GET /api/health` — حالة API وقاعدة البيانات والإصدار و`requestId`؛ يرجع `503` عند تعذر قاعدة البيانات.
 - `GET /api/version` — نفس بيانات الإصدار/الصحة لفحوص النشر والمراقبة.
-- `GET /api/config` — حدود الأجرة والنقاط وشرائح الرسوم وحالة مزودي الخرائط/الدفع/الإشعارات دون أسرار، و`androidApp` بأحدث `latestVersionCode/latestVersionName/downloadUrl` لتنبيه تحديث APK، و`trust` بحدود الثقة (`newUserCompletedOrders: 3`, `limitedPurchaseEgp: 500`, `purchasedPointsExcluded: true`).
-- `GET /api/rankings/captains` — أفضل 100 بعد 50 طلبًا مكتملًا؛ كل صف يشمل `trust` والشارات دون بريد/هاتف/كود دعوة/إعفاءات.
+- `GET /api/config` — حدود الأجرة والنقاط وشرائح الرسوم وحالة مزودي الخرائط/الدفع/الإشعارات دون أسرار، و`androidApp` بأحدث `latestVersionCode/latestVersionName/downloadUrl` لتنبيه تحديث APK، و`trust` بحدود الثقة (`newUserCompletedOrders: 3`, `limitedPurchaseEgp: 500`, `purchasedPointsExcluded: true`)، و`deliveryCodeConfigured` (boolean فقط، دون قيمة السر).
+- `GET /api/rankings/captains` — أفضل 100 بعد 50 طلبًا فعّالًا موثقًا (`effectiveCompletedOrders`؛ تكرار نفس العميل بعد أول 3 طلبات بوزن 0.25، فلا تكفي 50 طلبًا خامًا مع عميل واحد)؛ يرجع `minimumEffectiveCompletedOrders: 50`؛ كل صف يشمل `trust` والشارات دون بريد/هاتف/كود دعوة/إعفاءات.
 - `GET /api/rankings/customers` — بعد 3 طلبات مكتملة ونقاط ثقة فعلية؛ نفس حماية الخصوصية.
 
 ## الثقة
@@ -26,14 +26,14 @@
 - `POST /api/admin/users/:id/multi-role` — للإدارة فقط: `{ roles: [...], enabled?: boolean }` لمنح/إلغاء تعدد الأدوار مع إبقاء الدور الأساسي، وتسجيل `multi_role_granted|multi_role_revoked` في التدقيق. وضع `support` يقرأ المستخدمين/الطلبات/الشكاوى ويحل الشكاوى/النزاعات فقط دون مال أو أسرار؛ وضع `developer` يقرأ لوحة تقنية/تصدير/تدقيق/حالة مزودين دون قيم أسرار، وتعديله الوحيد إنشاء/تعديل/حذف الكوبونات؛ وضع `admin` كامل.
 - `POST /api/me/consent` — `{ versions: { privacy, customerTerms|captainGuide } }`؛ يقبل النسخ الحالية فقط ويسجل الموافقة والتدقيق.
 - `GET /api/me/complaints` — شكاوى صاحب الحساب مع `slaDueAt/firstResponseAt/slaState` (`on_time|due_soon|overdue|closed`)؛ الهدف التشغيلي 72 ساعة.
-- `GET /api/me/export` — تنزيل JSON لبيانات صاحب الحساب والموافقات والطلبات والشكاوى والعناوين/الركاب المحفوظين والسجل المالي وبيانات مستندات الكابتن الوصفية فقط؛ لا يتضمن صور المستندات.
-- `POST /api/me/delete-account` — `{ confirmation: "حذف حسابي" }` للعميل/الكابتن فقط؛ يرفض أثناء طلب نشط/نزاع، ويحذف الجلسات والهويات المرتبطة والعناوين والركاب وصور المستندات والإشعارات ويخفي هوية الحساب، مع بقاء سجلات الطلبات والمال والتدقيق اللازمة.
-- `GET|POST /api/me/documents` و`DELETE /api/me/documents/:id` — مستندات الكابتن الأربعة. الرفع لا يعمل إلا عند `CAPTAIN_DOCUMENT_UPLOADS_ENABLED=1` في بيئة الخادم؛ الصور JPG/PNG/WebP حتى 2MB مع فحص المحتوى وSHA-256، ولا تظهر الصورة للعميل.
+- `GET /api/me/export` — تنزيل JSON كامل (`Cache-Control: no-store`) لبيانات صاحب الحساب: الحساب والأرصدة والموافقات والطلبات والعروض والشكاوى والتقييمات ووقائع الثقة والإشعارات وتسليماتها والعناوين/الركاب والسجل المالي والكوبونات وبيانات مستندات الكابتن الوصفية والهويات المرتبطة والجلسات (تواريخ فقط) ومشتريات النقاط واستخدام التفاوض والإحالات والمخالفات وأكواد التسليم (حالة فقط) وأجهزة الإشعار (بيانات وصفية) وسجل تدقيق صاحب الحساب. الخادم يجمع كل الصفحات داخليًا (1000/صفحة) ويرجع `exportMeta.complete=true/truncated=false/counts`. لا يتضمن صور المستندات أو بيانات الطرف الآخر الشخصية (اسم/هاتف/لوحة/معرّف) أو كلمات المرور أو tokens الجلسات/الإشعارات أو قيم/بصمات أكواد التسليم أو مراجع الدفع.
+- `POST /api/me/delete-account` — `{ confirmation: "حذف حسابي" }` للعميل/الكابتن فقط؛ يرفض `409` مع `code/blockers[]` عند طلب نشط (`active_order`) أو شكوى مفتوحة (`open_complaint`) أو شراء نقاط معلق (`pending_point_purchase`) أو رصيد/نقاط/إعفاءات موجبة (`positive_balance`). عند السماح يحذف بترتيب FK: تسليمات الإشعارات أولًا ثم الإشعارات والأجهزة والجلسات والهويات المرتبطة والعناوين والركاب وصور المستندات، ويخفي هوية الحساب، مع بقاء سجلات الطلبات والمال والتدقيق اللازمة. مدد الاحتفاظ المقترحة في `docs/DATA-RETENTION-PROPOSALS.md` مقترحات للمراجعة القانونية وليست سياسة معتمدة.
+- `GET|POST /api/me/documents` و`DELETE /api/me/documents/:id` — مستندات الكابتن الأربعة المطلوبة لكل وسيلة (بطاقة، رخصة قيادة، رخصة وسيلة، صورة وسيلة؛ الوسيلة غير المعروفة تأخذ الأربعة احتياطيًا). الرفع لا يعمل إلا عند `CAPTAIN_DOCUMENT_UPLOADS_ENABLED=1`؛ الصور JPG/PNG/WebP حتى 2MB مع فحص بنية الصورة وأبعادها (300×200 حد أدنى، 8000 بكسل/20MP حد أقصى) وSHA-256، وحد 12 رفعًا/ساعة و24 مستندًا محفوظًا/16MB للكابتن. رفع نسخة جديدة من نفس النوع يجعل القديمة `superseded` ويعيد الحساب إلى `pending` حتى مراجعة الجديدة؛ حذف مستند مقبول/قيد المراجعة يعيد الحساب إلى `pending` أيضًا. الرد يشمل `requiredDocuments/missingDocuments/documentStatuses/documentsComplete`. لا تظهر الصورة للعميل. التخزين الحالي data URL داخل قاعدة البيانات للتجربة فقط؛ مقترح R2 والتشفير في `docs/CAPTAIN-DOCUMENT-STORAGE-PROPOSAL.md` غير منفذ.
 - `GET /api/me/notifications?unread=1` و`POST /api/me/notifications/:id/read` و`POST /api/me/notifications/read-all` — مركز إشعارات صاحب الحساب فقط.
 - `POST|PATCH /api/me/phone` — `{ phone }` لإكمال رقم الهاتف بعد تسجيل Google قبل نشر طلب أو إرسال تحقق كابتن. تغيير الرقم يلغي توثيقه السابق.
 - `POST /api/me/phone/verification/start` — ينشئ challenge مصري E.164 بحالة `pending_provider`؛ لا يدّعي إرسال OTP قبل adapter فعلي.
 - `POST /api/me/phone/verification/verify` — `{ challengeId, code }`؛ يرفض بـ`409 verification_not_sent` إذا لم يُرسل رمز فعليًا.
-- `POST /api/me/push-devices` و`DELETE /api/me/push-devices/:id` — تسجيل/تعطيل جهاز FCM دون إعادة token في الرد.
+- `POST /api/me/push-devices` و`POST /api/me/push-devices/unregister` و`DELETE /api/me/push-devices/:id` — تسجيل/إلغاء جهاز FCM دون إعادة token في الرد. إعادة ربط نفس token بحساب آخر تلغي pending الحساب السابق؛ الخروج مع `pushToken` يعطل الجهاز ويلغي pending.
 - `POST /api/me/verification` — كابتن فقط؛ يحفظ `documentReference?` ويعيد الحالة إلى `pending` ويمسح ملاحظة المراجعة السابقة.
 - `GET|POST /api/me/passengers` و`DELETE /api/me/passengers/:id` — ركاب محفوظون لصاحب الحساب فقط (والإدارة للاطلاع): `{ name, relationship: self|son|daughter|husband|wife|relative|other, gender: male|female, phone? }`.
 
@@ -52,8 +52,8 @@
 - `POST /api/orders/:id/transition` — مراحل الكابتن: `en_route_pickup`, `arrived_pickup`, `en_route_customer`, `delivered`. في المشوار تضاف `purchased_or_received` بمعنى ركوب العميل بعد `arrived_pickup` وقبل `en_route_customer`.
 - `POST /api/orders/:id/purchase` — لا ينطبق على المشاوير (`422`). — `{ actualPurchaseAmount, invoiceData?, substituteText? }`. الزيادة أو البديل يفتحان موافقة العميل.
 - `POST /api/orders/:id/price-approval` — `{ approved: boolean }`
-- `POST /api/orders/:id/confirm-receipt` أو `/delivery-code` — صاحب الطلب فقط، `{ action: display|renew|support }` (الافتراضي `display`). لا يكمل الطلب أبدًا؛ يعرض كود تأكيد من 4 أرقام لصاحب الطلب، أو يجدد الكود فيبطل القديم، أو يفتح مراجعة دعم ويجمّد الكود. الكود صالح 30 دقيقة.
-- `POST /api/orders/:id/delivery-code-verify` — الكابتن المسند فقط، `{ code }`. عند صحة الكود يُستهلك مرة واحدة ويكمل الطلب وتُحسب الرسوم/الإعفاء/رصيد الكوبون مرة واحدة. خمس محاولات خاطئة تقفل الكود وتلزم مراجعة الدعم؛ النزاع أو الإلغاء يجمّد الكود. لا يظهر الكود الصريح للكابتن أو في التدقيق/الإشعارات.
+- `POST /api/orders/:id/confirm-receipt` أو `/delivery-code` — صاحب الطلب فقط، `{ action: display|renew|support }` (الافتراضي `display`). لا يكمل الطلب أبدًا؛ يعرض كود تأكيد من 4 أرقام لصاحب الطلب، أو يجدد الكود فيبطل القديم، أو يفتح مراجعة دعم ويجمّد الكود. الكود صالح 30 دقيقة. في الإنتاج يلزم سر `DELIVERY_CODE_SECRET` بقيمة قوية لا تقل عن 16 حرفًا في مخزن الأسرار؛ غيابه أو قصره يوقف إنشاء/عرض/تجديد/تحقق الكود بخطأ `503` وكود `delivery_code_secret_not_configured` وحقل `config: DELIVERY_CODE_SECRET` (إغلاق آمن، دون بديل من `SESSION_SECRET`)، وتبقى مراجعة الدعم متاحة. البديل بدون سر للمحلي/الاختبار فقط (`ENVIRONMENT=development|dev|test|local` في Worker).
+- `POST /api/orders/:id/delivery-code-verify` — الكابتن المسند فقط، `{ code }`. عند صحة الكود يُستهلك مرة واحدة ويكمل الطلب في Worker داخل batch ذري واحد (استهلاك الكود + الإكمال + خصم الإعفاء/رصيد الأجرة + سجل المال + التدقيق + الإشعارات) فلا يوجد طلب مكتمل بلا سجل مال؛ فشل الـbatch يترك الطلب `delivered` والكود فعّالًا لإعادة المحاولة، وإعادة التحقق على طلب مكتمل ينقصه سجل المال تصلح السجل من حقول الطلب دون خصم الأرصدة مرة ثانية وترجع `duplicatePrevented: true`. خمس محاولات خاطئة تقفل الكود وتلزم مراجعة الدعم؛ النزاع أو الإلغاء يجمّد الكود. لا يظهر الكود الصريح للكابتن أو في التدقيق/الإشعارات.
 - `POST /api/orders/:id/cancel`
 - `POST /api/orders/:id/dispute`
 - `POST /api/orders/:id/rating` — بعد الاكتمال فقط ومرة واحدة لكل طرف.
@@ -68,15 +68,15 @@
 ## الكوبونات
 
 - `GET /api/me/coupons` — رصيد أجرة العميل/الكابتن، الطلبات المعفاة، وسجل الكوبونات المفعّلة.
-- `POST /api/me/coupons/redeem` — `{ code }` للعميل أو الكابتن حسب جمهور الكوبون وحدوده وتاريخه. المكافأة: `fee_exempt_orders` أو `negotiation_points` أو `fare_credit`. رصيد الأجرة تتحمله المنصة، يُخصم من رصيد العميل عند اكتمال الطلب فقط، ولا ينقص أجرة الكابتن أو رسوم المنصة؛ يظهر في `fareCreditApplied` و`customerDueTotal` وسجل المال.
+- `POST /api/me/coupons/redeem` — `{ code, idempotencyKey? }` أو هيدر `Idempotency-Key` للعميل أو الكابتن حسب جمهور الكوبون وحدوده وتاريخه. إعادة نفس المفتاح مع نفس الكوبون ترجع نفس `redemptionId` مع `duplicatePrevented: true` دون منح المكافأة ثانية (حتى مع التزامن)؛ نفس المفتاح مع كوبون مختلف يرجع `409 idempotency_key_conflict`. المكافأة: `fee_exempt_orders` أو `negotiation_points` أو `fare_credit`. رصيد الأجرة تتحمله المنصة، يُخصم من رصيد العميل عند اكتمال الطلب فقط، ولا ينقص أجرة الكابتن أو رسوم المنصة؛ يظهر في `fareCreditApplied` و`customerDueTotal` وسجل المال.
 - `GET|POST /api/admin/coupons` و`PATCH|DELETE /api/admin/coupons/:id` — إنشاء/تحديد/تعديل/حذف الكوبونات للمدير والمطور فقط؛ خدمة العملاء ممنوعة ولا ترى الكوبونات في اللوحة. الحقول: `code,title,audience(customer|captain|both),rewardType,amount,maxRedemptions?,perUserLimit,startsAt?,expiresAt?,active`. كل إنشاء/تعديل/حذف/استرداد مدقق؛ الكوبون المستخدم يُعطّل بدل حذفه حفاظًا على السجل.
 
 ## الإدارة
 
 - `GET /api/admin/dashboard` — يشمل مؤشرات النزاعات ومراجعة التحقق والاحتيال، و`stats.overdueComplaints` وشكاوى مرتبة بمهلة SLA، وقائمة `captainDocuments` الوصفية دون صور، و`stats.openTrustIncidents` و`stats.probationUsers` وقائمة `trustIncidents`.
-- `GET /api/admin/documents/:id` — عرض صورة مستند للإدارة فقط مع تدقيق كل عرض.
-- `POST /api/admin/documents/:id/review` — `{ status: approved|rejected, note? }`؛ الرفض يتطلب سببًا ويُبلَّغ الكابتن.
-- `POST /api/admin/users/:id/verify|reject-verification|request-verification-changes|suspend|activate|lift-order-suspension` — قرارات التحقق من `pending` فقط؛ الرفض/طلب التعديل يتطلبان `note` ويُبلَّغ الكابتن.
+- `GET /api/admin/documents/:id` — عرض صورة مستند للإدارة فقط مع تدقيق كل عرض؛ ممنوع على صاحب المستند نفسه حتى لو كان مديرًا (`403 self_review_forbidden`).
+- `POST /api/admin/documents/:id/review` — `{ status: approved|rejected, note?, expiresAt? }` للمستند `pending` فقط؛ الرفض يتطلب سببًا، و`expiresAt` عند القبول يجب أن يكون مستقبليًا، وكل قرار مدقق ويُبلَّغ الكابتن. المستند المنتهي يتحول إلى `expired` ويعيد حسابًا موثقًا إلى `pending`.
+- `POST /api/admin/users/:id/verify|reject-verification|request-verification-changes|suspend|activate|lift-order-suspension` — قرارات التحقق من `pending` فقط وممنوعة على الحساب نفسه؛ `verify` يتطلب قبول كل المستندات المطلوبة دون انتهاء، وإلا `409 captain_documents_incomplete` مع `missingDocuments/documentStatuses`. الرفض/طلب التعديل يتطلبان `note` ويُبلَّغ الكابتن.
 - `POST /api/admin/point-purchases/:id/confirm|reject` — بديل يدوي مدقق؛ التأكيد لا يضيف النقاط مرتين.
 - `POST /api/admin/users/:id/phone-verification/confirm|reject` — بديل يدوي لتوثيق الهاتف، يتطلب `note`.
 - `POST /api/admin/fee-tiers` — إضافة شريحة غير متداخلة، خصوصًا فوق 200 جنيه.
@@ -85,7 +85,7 @@
 - `POST /api/admin/incidents/:id/review` — `{ decision: under_review|proven|rejected|resolved, note, type?, severity?, restriction?, probationDays?, pauseDays? }`؛ القرارات النهائية تتطلب `note`. الإثبات يطبق متابعة/قيدًا متناسبًا ويزامن الشكوى المرتبطة.
 - `POST /api/admin/users/:id/lift-trust-probation` — رفع متابعة الثقة بسبب `note` مكتوب ومدقق.
 - `POST /api/admin/complaints/:id/status` — `{ status, note?, outcome?: resume|cancel }`. الحالات النهائية تتطلب `note`؛ نزاع الطلب يعود لحالته قبل النزاع عند `resume` أو يُلغى عند `cancel`، ويُبلَّغ الطرفان.
-- `GET /api/admin/export/orders|users|ledger|complaints.csv` — تصدير CSV إداري محدود ومدقق، مع حماية من صيغ جداول البيانات.
+- `GET /api/admin/export/orders|users|ledger|complaints.csv` — تصدير CSV إداري فقط، محدود ومدقق، `Cache-Control: no-store` في Node وWorker، مع حماية من صيغ جداول البيانات حتى بعد مسافات/تاب/رموز تحكم قبل `= + - @`.
 
 ## حدود المعدل والطلبات
 

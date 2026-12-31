@@ -70,7 +70,8 @@ test('provider status never claims configured/sent from partial env', async () =
   const message = providers.buildFcmHttpV1Message({
     token: 'token', title: 'عنوان', body: 'نص', notificationId: 'ntf_1', orderId: 'ord_1',
   });
-  assert.equal(message.message.data.notificationId, 'ntf_1');
+  assert.deepEqual(message.message.data, { type: 'update' });
+  assert.equal(message.message.android.notification.visibility, 'PRIVATE');
   assert.equal(message.message.android.priority, 'high');
 });
 

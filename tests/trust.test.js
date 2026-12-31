@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { approveCaptainDocuments } = require('./helpers/captain-documents');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -102,7 +103,7 @@ async function completeOrder(order, cap) {
 }
 
 test.before(async () => {
-  server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true });
+  server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
   const admin = await req('/api/auth/login', { method: 'POST', body: { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' } });
@@ -112,6 +113,7 @@ test.before(async () => {
   captain = await register('captain', { vehicleType: 'taxi', vehiclePlate: 'أ ب ج 123' });
   captain2 = await register('captain', { vehicleType: 'taxi', vehiclePlate: 'د هـ و 456' });
   for (const cap of [captain, captain2]) {
+    await approveCaptainDocuments(req, cap.token, adminToken);
     const v = await req(`/api/admin/users/${cap.user.id}/verify`, { method: 'POST', token: adminToken, body: {} });
     assert.equal(v.status, 200, JSON.stringify(v.data));
   }
@@ -263,7 +265,7 @@ test('worker trust parity: new state, complaint incident, admin proof, restricti
   const worker = await import('../worker/src/index.js');
   assert.equal(worker.trustProfile({ roleCompletedOrders: 1 }, 'customer').score, null);
   assert.equal(worker.trustIncidentClassification('theft').severity, 'serious');
-  const env = { DB: createFakeD1(), ADMIN_EMAIL: 'admin@ingobia.test', ADMIN_PASSWORD: 'admin-password-123' };
+  const env = { DB: createFakeD1(), ADMIN_EMAIL: 'admin@ingobia.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1' };
   async function wreq(pathname, { method = 'GET', token, body } = {}) {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
       method,
@@ -282,6 +284,7 @@ test('worker trust parity: new state, complaint incident, admin proof, restricti
   assert.equal(cust.data.user.trust.level, 'new');
   const cap = await wreq('/api/auth/register', { method: 'POST', body: { role: 'captain', name: 'كابتن', phone: '01012345679', password: 'password123', gender: 'male', vehicleType: 'taxi', vehiclePlate: 'س ص ع 789' } });
   assert.equal(cap.status, 201, JSON.stringify(cap.data));
+  await approveCaptainDocuments(wreq, cap.data.token, admin.data.token);
   const verify = await wreq(`/api/admin/users/${cap.data.user.id}/verify`, { method: 'POST', token: admin.data.token, body: {} });
   assert.equal(verify.status, 200, JSON.stringify(verify.data));
 

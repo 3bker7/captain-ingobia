@@ -208,19 +208,17 @@ function validatePushDevice(input = {}) {
   return { ok: true, token, platform, tokenHash: hashSecretValue(token) };
 }
 
-function buildFcmHttpV1Message({ token, title, body, data = {}, notificationId, orderId }) {
-  const stringData = {};
-  for (const [key, value] of Object.entries({ ...data, notificationId, orderId })) {
-    if (value !== undefined && value !== null && value !== '') stringData[key] = String(value);
-  }
+// Privacy: lock-screen/FCM payload is always generic. Sensitive title/body,
+// orderId and notificationId stay in the authenticated in-app inbox only.
+function buildFcmHttpV1Message({ token }) {
   return {
     message: {
       token,
-      notification: { title: String(title || ''), body: String(body || '') },
-      data: stringData,
+      notification: { title: 'انجوبيا', body: 'عندك تحديث جديد. افتح انجوبيا للتفاصيل.' },
+      data: { type: 'update' },
       android: {
         priority: 'high',
-        notification: { channel_id: 'ingobia_orders', icon: 'ic_stat_ingobia', color: '#0F766E' },
+        notification: { channel_id: 'ingobia_orders', icon: 'ic_stat_ingobia', color: '#0F766E', visibility: 'PRIVATE' },
       },
       apns: { headers: { 'apns-priority': '10' } },
     },

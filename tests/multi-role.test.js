@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { approveCaptainDocuments } = require('./helpers/captain-documents');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
@@ -10,7 +11,7 @@ const root = path.join(__dirname, '..');
 const ALL_ROLES = ['customer', 'captain', 'admin', 'support', 'developer'];
 
 test('Node multi-role: grant, switch, captain wallet/verification, support/developer limits, persistence and audit', async (t) => {
-  const server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true });
+  const server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -67,6 +68,7 @@ test('Node multi-role: grant, switch, captain wallet/verification, support/devel
     phone: '01099990001', gender: 'male', vehicleType: 'taxi', vehiclePlate: 'أ ب ج 123', documentReference: 'DOC-OWNER-1',
   } });
   assert.equal(submit.status, 200, JSON.stringify(submit.data));
+  await approveCaptainDocuments(req, owner.data.token, admin.data.token);
   const verify = await req(`/api/admin/users/${owner.data.user.id}/verify`, { method: 'POST', token: admin.data.token, body: {} });
   assert.equal(verify.status, 200, JSON.stringify(verify.data));
   assert.equal(verify.data.user.verificationStatus, 'verified');
@@ -90,19 +92,23 @@ test('Node multi-role: grant, switch, captain wallet/verification, support/devel
   const resolved = await req(`/api/admin/complaints/${complaintId}/status`, {
     method: 'POST', token: owner.data.token, body: { status: 'resolved', note: 'تم التواصل وحل المشكلة' },
   });
-  assert.equal(resolved.status, 200, JSON.stringify(resolved.data));
+  assert.equal(resolved.status, 403, 'support cannot decide finally');
+  const reviewing = await req(`/api/admin/complaints/${complaintId}/status`, {
+    method: 'POST', token: owner.data.token, body: { status: 'reviewing', note: 'قيد المراجعة' },
+  });
+  assert.equal(reviewing.status, 200, JSON.stringify(reviewing.data));
+  assert.equal(reviewing.data.complaint.assignedTo, owner.data.user.id);
 
   const developerMode = await req('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'developer' } });
   assert.equal(developerMode.status, 200, JSON.stringify(developerMode.data));
   const developerDashboard = await req('/api/admin/dashboard', { token: owner.data.token });
   assert.equal(developerDashboard.status, 200);
   assert.ok(Array.isArray(developerDashboard.data.audit));
-  assert.ok(Array.isArray(developerDashboard.data.ledger));
+  assert.equal(developerDashboard.data.ledger, undefined);
   assert.ok(developerDashboard.data.providers);
   assert.doesNotMatch(JSON.stringify(developerDashboard.data.providers), /private_key|PRIVATE KEY|secret/i);
   const exported = await req('/api/admin/export/ledger.csv', { token: owner.data.token, raw: true });
-  assert.equal(exported.status, 200);
-  assert.match(exported.data, /id,user_id,order_id,type,amount/);
+  assert.equal(exported.status, 403, 'developer cannot export financial/PII data');
   assert.equal((await req(`/api/admin/complaints/${complaintId}/status`, {
     method: 'POST', token: owner.data.token, body: { status: 'reviewing', note: 'محاولة' },
   })).status, 403);
@@ -162,7 +168,7 @@ function createFakeD1() {
 
 test('Worker multi-role parity: denied switch, captain wallet, support/developer limits, persistence', async () => {
   const worker = await import('../worker/src/index.js');
-  const env = { DB: createFakeD1(), ADMIN_EMAIL: 'admin@multi.test', ADMIN_PASSWORD: 'admin-password-123' };
+  const env = { DB: createFakeD1(), ADMIN_EMAIL: 'admin@multi.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1' };
   async function wreq(pathname, { method = 'GET', token, body, raw = false } = {}) {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
       method,
@@ -208,7 +214,7 @@ test('Worker multi-role parity: denied switch, captain wallet, support/developer
   assert.equal(developerDashboard.status, 200);
   assert.ok(Array.isArray(developerDashboard.data.audit));
   assert.ok(developerDashboard.data.providers);
-  assert.equal((await wreq('/api/admin/export/users.csv', { token: owner.data.token, raw: true })).status, 200);
+  assert.equal((await wreq('/api/admin/export/users.csv', { token: owner.data.token, raw: true })).status, 403);
   assert.equal((await wreq('/api/admin/fee-tiers', {
     method: 'POST', token: owner.data.token, body: { minFare: 201, maxFare: 300, fee: 20 },
   })).status, 403);

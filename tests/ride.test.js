@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { approveCaptainDocuments } = require('./helpers/captain-documents');
 const { createApp } = require('../src/server');
 const domain = require('../src/domain');
 
@@ -25,6 +26,7 @@ async function register(role, extra = {}) {
   return result.data;
 }
 async function verify(captain) {
+  await approveCaptainDocuments(req, captain.token, adminToken);
   const result = await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: adminToken, body: {} });
   assert.equal(result.status, 200, JSON.stringify(result.data));
 }
@@ -39,7 +41,7 @@ async function makeRide(customer, extra = {}) {
 }
 
 test.before(async () => {
-  server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true });
+  server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
   const login = await req('/api/auth/login', { method: 'POST', body: { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' } });
