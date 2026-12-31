@@ -1102,7 +1102,15 @@ function schemaRowsFromMaster(masterRows) {
     if (row.type === 'index') {
       indexRows.push({ name: row.name, sql });
       const uniqueIndex = sql.match(/^\s*CREATE\s+UNIQUE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?["'`\[]?[\w]+["'`\]]?\s+ON\s+["'`\[]?(\w+)["'`\]]?\s*\(([^)]*)\)(\s+WHERE\b[\s\S]*)?$/i);
-      if (uniqueIndex && !uniqueIndex[3]) addUnique(uniqueIndex[1].toLowerCase(), uniqueIndex[2].split(',').map((c) => c.trim().split(/\s+/)[0]));
+      const uniqueCols = uniqueIndex ? uniqueIndex[2].split(',').map((c) => c.trim().split(/\s+/)[0]) : [];
+      // A partial unique index WHERE col IS NOT NULL enforces the same
+      // non-null uniqueness as an inline UNIQUE on a nullable column
+      // (production point_purchases.idempotency_key predates the inline
+      // constraint and carries exactly that index from runtime ensure).
+      const partialNotNull = uniqueIndex && uniqueIndex[3]
+        && uniqueCols.length === 1
+        && new RegExp('^\\s+WHERE\\s+["\'`\\[]?' + sqlIdentifier(uniqueCols[0]) + '["\'`\\]]?\\s+IS\\s+NOT\\s+NULL\\s*$', 'i').test(uniqueIndex[3]);
+      if (uniqueIndex && (!uniqueIndex[3] || partialNotNull)) addUnique(uniqueIndex[1].toLowerCase(), uniqueCols);
       continue;
     }
     if (row.type !== 'table') continue;
