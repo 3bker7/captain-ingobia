@@ -33,6 +33,8 @@ const RATE_LIMITS = {
   webhook: { limit: 300, windowMs: 15 * 60 * 1000 },
   places: { limit: 60, windowMs: 15 * 60 * 1000 },
   admin: { limit: 300, windowMs: 15 * 60 * 1000 },
+  'delivery-code': { limit: 15, windowMs: 15 * 60 * 1000 },
+  'delivery-code-verify': { limit: 15, windowMs: 15 * 60 * 1000 },
 };
 const API_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const WEB_CSP = [
@@ -107,7 +109,7 @@ function initDb(dbPath, options = {}) {
       password_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
       verification_status TEXT NOT NULL DEFAULT 'not_required',
       vehicle_type TEXT, vehicle_plate TEXT, gender TEXT, order_suspended_until TEXT, suspension_reason TEXT, verification_document_reference TEXT, verification_note TEXT, verification_reviewed_at TEXT, verification_reviewed_by TEXT, referral_code TEXT UNIQUE, referred_by TEXT,
-      fee_exempt_orders INTEGER NOT NULL DEFAULT 0,
+      fee_exempt_orders INTEGER NOT NULL DEFAULT 0, fare_credit_balance REAL NOT NULL DEFAULT 0,
       phone_verified_at TEXT, phone_verification_status TEXT NOT NULL DEFAULT 'unverified', deleted_at TEXT, trust_probation_until TEXT, trust_restriction TEXT NOT NULL DEFAULT 'none', trust_restriction_reason TEXT,
       multi_role_enabled INTEGER NOT NULL DEFAULT 0, granted_roles TEXT, active_role TEXT,
       created_at TEXT NOT NULL
@@ -133,7 +135,7 @@ function initDb(dbPath, options = {}) {
       price_approval_status TEXT NOT NULL DEFAULT 'not_needed',
       status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,
       passenger_count INTEGER, vehicle_preference TEXT, ride_vehicle_type TEXT, preferred_captain_gender TEXT DEFAULT 'any', passenger_gender TEXT, passenger_relationship TEXT, passenger_name TEXT, passenger_phone TEXT, recipient_name TEXT, recipient_phone TEXT, stops TEXT,
-      platform_fee REAL, standard_platform_fee REAL, fee_exempt_applied INTEGER NOT NULL DEFAULT 0,
+      platform_fee REAL, standard_platform_fee REAL, fee_exempt_applied INTEGER NOT NULL DEFAULT 0, fare_credit_applied REAL NOT NULL DEFAULT 0,
       cancelled_by TEXT, pre_dispute_status TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
     );
     CREATE TABLE IF NOT EXISTS saved_passengers (
@@ -252,6 +254,31 @@ function initDb(dbPath, options = {}) {
       details TEXT NOT NULL, evidence_note TEXT, review_note TEXT, reviewed_by TEXT, reviewed_at TEXT,
       probation_until TEXT, restriction TEXT NOT NULL DEFAULT 'none', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS coupons (
+      id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+      audience TEXT NOT NULL CHECK(audience IN ('customer','captain','both')),
+      reward_type TEXT NOT NULL CHECK(reward_type IN ('fee_exempt_orders','negotiation_points','fare_credit')),
+      amount REAL NOT NULL CHECK(amount > 0), max_redemptions INTEGER, per_user_limit INTEGER NOT NULL DEFAULT 1,
+      starts_at TEXT, expires_at TEXT, active INTEGER NOT NULL DEFAULT 1,
+      redemption_count INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS coupon_redemptions (
+      id TEXT PRIMARY KEY, coupon_id TEXT NOT NULL REFERENCES coupons(id), user_id TEXT NOT NULL REFERENCES users(id),
+      reward_type TEXT NOT NULL, amount REAL NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_user ON coupon_redemptions(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_coupon_user ON coupon_redemptions(coupon_id, user_id);
+    CREATE TABLE IF NOT EXISTS delivery_confirmation_codes (
+      id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id),
+      customer_id TEXT NOT NULL REFERENCES users(id), captain_id TEXT REFERENCES users(id),
+      code_hash TEXT NOT NULL, code_salt TEXT NOT NULL, hash_algo TEXT NOT NULL, code_ciphertext TEXT,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','consumed','locked','expired','superseded','frozen')),
+      attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5,
+      expires_at TEXT NOT NULL, consumed_at TEXT, locked_at TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_codes_one_active ON delivery_confirmation_codes(order_id) WHERE status='active';
+    CREATE INDEX IF NOT EXISTS idx_delivery_codes_order_created ON delivery_confirmation_codes(order_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS fraud_flags (
       id TEXT PRIMARY KEY, user_id TEXT, order_id TEXT, reason TEXT NOT NULL,
       severity TEXT NOT NULL DEFAULT 'medium', status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL
@@ -260,13 +287,13 @@ function initDb(dbPath, options = {}) {
 
   const orderColumns = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   for (const [name, definition] of [
-    ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['ride_vehicle_type', 'TEXT'], ['preferred_captain_gender', "TEXT DEFAULT 'any'"], ['passenger_gender','TEXT'], ['passenger_relationship','TEXT'], ['passenger_name','TEXT'], ['passenger_phone','TEXT'], ['recipient_name','TEXT'], ['recipient_phone','TEXT'], ['stops', 'TEXT'], ['pre_dispute_status','TEXT'], ['pickup_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"], ['dropoff_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"],
+    ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['ride_vehicle_type', 'TEXT'], ['preferred_captain_gender', "TEXT DEFAULT 'any'"], ['passenger_gender','TEXT'], ['passenger_relationship','TEXT'], ['passenger_name','TEXT'], ['passenger_phone','TEXT'], ['recipient_name','TEXT'], ['recipient_phone','TEXT'], ['stops', 'TEXT'], ['pre_dispute_status','TEXT'], ['pickup_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"], ['dropoff_pin_confirmed',"INTEGER NOT NULL DEFAULT 0"], ['fare_credit_applied',"REAL NOT NULL DEFAULT 0"],
   ]) {
     if (!orderColumns.includes(name)) db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
   }
   const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   for (const [name, definition] of [
-    ['gender', 'TEXT'], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'], ['phone_verified_at','TEXT'], ['phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"], ['verification_document_reference','TEXT'], ['verification_note','TEXT'], ['verification_reviewed_at','TEXT'], ['verification_reviewed_by','TEXT'], ['deleted_at','TEXT'], ['trust_probation_until','TEXT'], ['trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['trust_restriction_reason','TEXT'], ['multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['granted_roles','TEXT'], ['active_role','TEXT'],
+    ['gender', 'TEXT'], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'], ['phone_verified_at','TEXT'], ['phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"], ['verification_document_reference','TEXT'], ['verification_note','TEXT'], ['verification_reviewed_at','TEXT'], ['verification_reviewed_by','TEXT'], ['deleted_at','TEXT'], ['trust_probation_until','TEXT'], ['trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['trust_restriction_reason','TEXT'], ['multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['granted_roles','TEXT'], ['active_role','TEXT'], ['fare_credit_balance',"REAL NOT NULL DEFAULT 0"],
   ]) {
     if (!userColumns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
   }
@@ -494,6 +521,9 @@ function createApp(options = {}) {
     // Anti-gaming: repeated work with one counterparty helps, but with a cap.
     const effectiveCompletedOrders = counterpartyRows.reduce((sum, row) =>
       sum + Math.min(row.c, 3) + Math.max(0, row.c - 3) * 0.25, 0);
+    const recentActivity = one(`SELECT COUNT(*) c, MAX(completed_at) last_completed_at FROM orders
+      WHERE ${effectiveRole === 'captain' ? 'captain_id' : 'customer_id'}=? AND status='completed'
+      AND completed_at IS NOT NULL AND completed_at>=?`, userId, new Date(Date.now() - 90 * 86400000).toISOString());
     const ratingRows = all('SELECT rater_id, COUNT(*) c, SUM(stars) total FROM ratings WHERE ratee_id=? GROUP BY rater_id', userId);
     const ratingsCount = ratingRows.reduce((sum, row) => sum + row.c, 0);
     const rawRatingSum = ratingRows.reduce((sum, row) => sum + Number(row.total || 0), 0);
@@ -520,6 +550,7 @@ function createApp(options = {}) {
       completedOrders: completed, customerCompletedOrders: customerCompleted, roleCompletedOrders,
       effectiveCompletedOrders: Math.round(effectiveCompletedOrders * 100) / 100,
       distinctCounterparties: counterpartyRows.length,
+      recentCompletedOrders90d: recentActivity.c, lastCompletedAt: recentActivity.last_completed_at || null,
       assignedOrders: assigned, createdOrders,
       averageRating: ratingsCount ? Math.round((rawRatingSum / ratingsCount) * 100) / 100 : 0,
       ratingsCount, effectiveRatingsCount: Math.round(weightedRating.count * 100) / 100,
@@ -775,11 +806,41 @@ function createApp(options = {}) {
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
       gender: user.gender || null, needsGender: !validGender(user.gender),
       orderSuspension: orderSuspension(user),
-      referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders, consent: consentState({ ...user, role: activeRole }), captainDocumentUploadsEnabled: captainDocumentUploadsEnabled(),
-      createdAt: user.created_at, stats, trust,
+      referralCode: user.referral_code, feeExemptOrders: user.fee_exempt_orders, fareCreditBalance: user.fare_credit_balance || 0, consent: consentState({ ...user, role: activeRole }), captainDocumentUploadsEnabled: captainDocumentUploadsEnabled(),
+      createdAt: user.created_at, stats, trust, activityRank: domain.activityRank(stats, statsRole),
       rankingScore: statsRole === 'captain' ? domain.captainScore(stats) : trust.score,
       rankingEligible: statsRole === 'captain' && stats.completedOrders >= domain.RANKING_MIN_COMPLETED,
     };
+  }
+
+  function couponView(c) { return c ? { id:c.id, code:c.code, title:c.title, audience:c.audience, rewardType:c.reward_type, amount:c.amount, maxRedemptions:c.max_redemptions, perUserLimit:c.per_user_limit, startsAt:c.starts_at, expiresAt:c.expires_at, active:Boolean(c.active), redemptionCount:c.redemption_count, createdBy:c.created_by, createdAt:c.created_at, updatedAt:c.updated_at } : null; }
+  function couponInput(body, existing = {}) {
+    const code = String(body.code ?? existing.code ?? '').trim().toUpperCase();
+    const title = String(body.title ?? existing.title ?? '').trim();
+    const audience = String(body.audience ?? existing.audience ?? 'both');
+    const rewardType = String(body.rewardType ?? body.reward_type ?? existing.reward_type ?? '');
+    const amount = Number(body.amount ?? existing.amount);
+    const maxRedemptions = body.maxRedemptions === undefined && body.max_redemptions === undefined ? (existing.max_redemptions ?? null) : (body.maxRedemptions ?? body.max_redemptions);
+    const perUserLimit = Number(body.perUserLimit ?? body.per_user_limit ?? existing.per_user_limit ?? 1);
+    const startsAt = body.startsAt ?? body.starts_at ?? existing.starts_at ?? null;
+    const expiresAt = body.expiresAt ?? body.expires_at ?? existing.expires_at ?? null;
+    const active = body.active === undefined ? (existing.active ?? 1) : (body.active ? 1 : 0);
+    if (!/^[A-Z0-9][A-Z0-9_-]{2,39}$/.test(code)) throw httpError(422, 'كود الكوبون من 3 إلى 40 حرفًا أو رقمًا');
+    if (title.length < 2 || title.length > 120) throw httpError(422, 'اكتب عنوانًا واضحًا للكوبون');
+    if (!['customer','captain','both'].includes(audience)) throw httpError(422, 'جمهور الكوبون غير صحيح');
+    if (!['fee_exempt_orders','negotiation_points','fare_credit'].includes(rewardType)) throw httpError(422, 'نوع مكافأة الكوبون غير صحيح');
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100000 || (rewardType !== 'fare_credit' && !Number.isInteger(amount))) throw httpError(422, 'قيمة مكافأة الكوبون غير صحيحة');
+    if (maxRedemptions !== null && maxRedemptions !== '' && (!Number.isInteger(Number(maxRedemptions)) || Number(maxRedemptions) < 1)) throw httpError(422, 'الحد الأقصى للاستخدام غير صحيح');
+    if (!Number.isInteger(perUserLimit) || perUserLimit < 1 || perUserLimit > 100) throw httpError(422, 'حد الاستخدام لكل حساب غير صحيح');
+    for (const value of [startsAt, expiresAt]) if (value && Number.isNaN(Date.parse(value))) throw httpError(422, 'تاريخ الكوبون غير صحيح');
+    if (startsAt && expiresAt && Date.parse(expiresAt) <= Date.parse(startsAt)) throw httpError(422, 'انتهاء الكوبون لازم يكون بعد بدايته');
+    return { code, title, audience, rewardType, amount: rewardType === 'fare_credit' ? domain.money(amount) : amount, maxRedemptions: maxRedemptions === '' || maxRedemptions === null ? null : Number(maxRedemptions), perUserLimit, startsAt: startsAt || null, expiresAt: expiresAt || null, active };
+  }
+  function myCoupons(userId) {
+    const u = one('SELECT fare_credit_balance, fee_exempt_orders FROM users WHERE id=?', userId);
+    return { fareCreditBalance: u?.fare_credit_balance || 0, feeExemptOrders: u?.fee_exempt_orders || 0,
+      redemptions: all(`SELECT r.id,r.reward_type,r.amount,r.created_at,c.code,c.title FROM coupon_redemptions r JOIN coupons c ON c.id=r.coupon_id WHERE r.user_id=? ORDER BY r.created_at DESC LIMIT 100`, userId)
+        .map((r) => ({ id:r.id, code:r.code, title:r.title, rewardType:r.reward_type, amount:r.amount, createdAt:r.created_at })) };
   }
   function pointState(captainId) {
     const dateKey = domain.cairoDateKey();
@@ -800,7 +861,7 @@ function createApp(options = {}) {
     const fee = domain.feeForFare(offer.fare, feeTiers());
     return {
       id: offer.id, orderId: offer.order_id, captainId: offer.captain_id,
-      captain: captain ? (() => { const stats = userStats(captain.id, 'captain'); return { id: captain.id, name: captain.name, vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, verificationStatus: captain.verification_status, stats, trust: trustForUser(captain, stats), rankingEligible: stats.completedOrders >= 50 }; })() : null,
+      captain: captain ? (() => { const stats = userStats(captain.id, 'captain'); return { id: captain.id, name: captain.name, vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, verificationStatus: captain.verification_status, stats, trust: trustForUser(captain, stats), activityRank: domain.activityRank(stats, 'captain'), rankingEligible: stats.completedOrders >= 50 }; })() : null,
       kind: offer.kind, fare: offer.fare, status: offer.status,
       platformFee: fee, captainNet: fee === null ? null : domain.money(offer.fare - fee),
       feeNeedsAdminConfig: fee === null, createdAt: offer.created_at,
@@ -815,8 +876,8 @@ function createApp(options = {}) {
     const passengerGender = passengerGenderOf(order, customer);
     return {
       id: order.id, type: order.type, status: order.status,
-      customer: customer ? { id: customer.id, name: customer.name, phone: viewer && (viewer.id === customer.id || viewer.id === order.captain_id || PRIVILEGED_ROLES.includes(viewer.role)) ? (String(customer.phone||'').startsWith('google:') ? '' : customer.phone) : undefined, stats: userStats(customer.id, 'customer'), trust: trustForUser(customer, userStats(customer.id, 'customer')) } : null,
-      captain: captain ? { id: captain.id, name: captain.name, phone: viewer && (viewer.id === captain.id || viewer.id === order.customer_id || PRIVILEGED_ROLES.includes(viewer.role)) ? (String(captain.phone||'').startsWith('google:') ? '' : captain.phone) : undefined, vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, verificationStatus: captain.verification_status, stats: userStats(captain.id, 'captain'), trust: trustForUser(captain, userStats(captain.id, 'captain')) } : null,
+      customer: customer ? { id: customer.id, name: customer.name, phone: viewer && (viewer.id === customer.id || viewer.id === order.captain_id || PRIVILEGED_ROLES.includes(viewer.role)) ? (String(customer.phone||'').startsWith('google:') ? '' : customer.phone) : undefined, stats: userStats(customer.id, 'customer'), trust: trustForUser(customer, userStats(customer.id, 'customer')), activityRank: domain.activityRank(userStats(customer.id, 'customer'), 'customer') } : null,
+      captain: captain ? { id: captain.id, name: captain.name, phone: viewer && (viewer.id === captain.id || viewer.id === order.customer_id || PRIVILEGED_ROLES.includes(viewer.role)) ? (String(captain.phone||'').startsWith('google:') ? '' : captain.phone) : undefined, vehicleType: captain.vehicle_type, vehiclePlate: captain.vehicle_plate, verificationStatus: captain.verification_status, stats: userStats(captain.id, 'captain'), trust: trustForUser(captain, userStats(captain.id, 'captain')), activityRank: domain.activityRank(userStats(captain.id, 'captain'), 'captain') } : null,
       placeName: order.place_name, pickupAddress: order.pickup_address, dropoffAddress: order.dropoff_address,
       pickupLat: order.pickup_lat, pickupLng: order.pickup_lng, dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng,
       pickupPinConfirmed: Boolean(order.pickup_pin_confirmed), dropoffPinConfirmed: Boolean(order.dropoff_pin_confirmed),
@@ -833,8 +894,10 @@ function createApp(options = {}) {
       actualPurchaseAmount: order.actual_purchase_amount, invoiceData: order.invoice_data,
       substituteText: order.substitute_text, priceApprovalStatus: order.price_approval_status,
       platformFee: order.platform_fee, standardPlatformFee: order.standard_platform_fee,
-      feeExemptApplied: Boolean(order.fee_exempt_applied),
+      feeExemptApplied: Boolean(order.fee_exempt_applied), fareCreditApplied: order.fare_credit_applied || 0,
       estimatedCustomerTotal: domain.money((order.type === 'ride' ? 0 : order.purchase_estimate) + (order.final_fare || order.proposed_fare)),
+      customerDueTotal: domain.money((order.type === 'ride' ? 0 : (order.actual_purchase_amount ?? order.purchase_estimate)) + (order.final_fare || order.proposed_fare) - (order.fare_credit_applied || 0)),
+      deliveryConfirmation: deliveryConfirmationView(order, viewer),
       offers, createdAt: order.created_at, updatedAt: order.updated_at, completedAt: order.completed_at,
     };
   }
@@ -851,6 +914,104 @@ function createApp(options = {}) {
   function setOrderStatus(order, status, actorId, metadata = {}) {
     run('UPDATE orders SET status=?, updated_at=? WHERE id=?', status, nowIso(), order.id);
     audit(actorId, 'order', order.id, `status:${order.status}->${status}`, metadata);
+    return getOrder(order.id);
+  }
+  const DELIVERY_CODE_TTL_MS = 30 * 60 * 1000;
+  const deliveryCodeSecret = () => String(env.DELIVERY_CODE_SECRET || env.SESSION_SECRET || '');
+  function deliveryCodeHash(orderId, salt, code, algo) {
+    if (algo === 'hmac-sha256') return crypto.createHmac('sha256', deliveryCodeSecret()).update(`${orderId}:${salt}:${code}`).digest('hex');
+    return crypto.scryptSync(String(code), `${orderId}:${salt}`, 64).toString('hex');
+  }
+  function encryptDeliveryCode(code) {
+    const secret = deliveryCodeSecret(); if (!secret) return null;
+    const key = crypto.createHash('sha256').update(secret).digest();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const data = Buffer.concat([cipher.update(String(code), 'utf8'), cipher.final()]);
+    return [iv, cipher.getAuthTag(), data].map((b) => b.toString('base64url')).join('.');
+  }
+  function decryptDeliveryCode(ciphertext) {
+    const secret = deliveryCodeSecret(); if (!secret || !ciphertext) return null;
+    try {
+      const [iv, tag, data] = String(ciphertext).split('.').map((v) => Buffer.from(v, 'base64url'));
+      const key = crypto.createHash('sha256').update(secret).digest();
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+    } catch { return null; }
+  }
+  function latestDeliveryCode(orderId) {
+    return one('SELECT * FROM delivery_confirmation_codes WHERE order_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1', orderId);
+  }
+  function expireDeliveryCode(row) {
+    if (row && row.status === 'active' && Date.parse(row.expires_at) <= Date.now()) {
+      run("UPDATE delivery_confirmation_codes SET status='expired', updated_at=? WHERE id=? AND status='active'", nowIso(), row.id);
+      return { ...row, status: 'expired' };
+    }
+    return row;
+  }
+  function deliveryConfirmationView(order, viewer) {
+    if (!viewer || (viewer.id !== order.customer_id && viewer.id !== order.captain_id && !PRIVILEGED_ROLES.includes(viewer.role))) return null;
+    const row = expireDeliveryCode(latestDeliveryCode(order.id));
+    if (!row && order.status !== 'delivered') return null;
+    return {
+      required: order.status === 'delivered',
+      status: row?.status || 'pending',
+      expiresAt: row?.expires_at || null,
+      attemptsRemaining: row ? Math.max(0, row.max_attempts - row.attempts) : 5,
+      locked: row?.status === 'locked',
+      supportReview: row?.status === 'locked' || order.status === 'disputed',
+    };
+  }
+  function createDeliveryCode(order, actorId, reason) {
+    const code = String(crypto.randomInt(0, 10000)).padStart(4, '0');
+    const salt = crypto.randomBytes(16).toString('hex');
+    const algo = deliveryCodeSecret() ? 'hmac-sha256' : 'scrypt';
+    const stamp = nowIso();
+    run("UPDATE delivery_confirmation_codes SET status='superseded', updated_at=? WHERE order_id=? AND status IN ('active','locked','frozen','expired')", stamp, order.id);
+    const rowId = id('dcc');
+    run(`INSERT INTO delivery_confirmation_codes
+      (id,order_id,customer_id,captain_id,code_hash,code_salt,hash_algo,code_ciphertext,status,attempts,max_attempts,expires_at,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,'active',0,5,?,?,?)`,
+      rowId, order.id, order.customer_id, order.captain_id,
+      deliveryCodeHash(order.id, salt, code, algo), salt, algo, encryptDeliveryCode(code),
+      new Date(Date.now() + DELIVERY_CODE_TTL_MS).toISOString(), stamp, stamp);
+    audit(actorId, 'order', order.id, 'delivery_code_created', { reason, expiresInMinutes: 30 });
+    return { code, row: one('SELECT * FROM delivery_confirmation_codes WHERE id=?', rowId) };
+  }
+  function freezeDeliveryCode(orderId, actorId, reason) {
+    const changed = run("UPDATE delivery_confirmation_codes SET status='frozen', updated_at=? WHERE order_id=? AND status IN ('active','locked')", nowIso(), orderId);
+    if (changed.changes) audit(actorId, 'order', orderId, 'delivery_code_frozen', { reason });
+    return changed.changes;
+  }
+  function completeOrderWithDeliveryCode(order, actorId) {
+    const standardFee = domain.feeForFare(order.final_fare, feeTiers());
+    if (standardFee === null) throw httpError(422, 'شريحة رسوم هذه الأجرة غير مهيأة إداريًا');
+    const captain = one('SELECT * FROM users WHERE id=?', order.captain_id);
+    let chargedFee = standardFee; let exemptApplied = 0;
+    if (standardFee > 0 && captain.fee_exempt_orders > 0) {
+      const exempt = run('UPDATE users SET fee_exempt_orders=fee_exempt_orders-1 WHERE id=? AND fee_exempt_orders>0', captain.id);
+      if (exempt.changes) { chargedFee = 0; exemptApplied = 1; }
+    }
+    const customer = one('SELECT * FROM users WHERE id=?', order.customer_id);
+    const fareCreditApplied = domain.money(Math.min(customer.fare_credit_balance || 0, order.final_fare));
+    if (fareCreditApplied > 0) run('UPDATE users SET fare_credit_balance=fare_credit_balance-? WHERE id=? AND fare_credit_balance>=?', fareCreditApplied, customer.id, fareCreditApplied);
+    const claimed = run(`UPDATE orders SET status='completed', platform_fee=?, standard_platform_fee=?, fee_exempt_applied=?, fare_credit_applied=?, completed_at=?, updated_at=? WHERE id=? AND status='delivered'`,
+      chargedFee, standardFee, exemptApplied, fareCreditApplied, nowIso(), nowIso(), order.id);
+    if (!claimed.changes) throw httpError(409, 'لا يمكن إكمال الطلب الآن');
+    if (fareCreditApplied > 0) run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), customer.id, order.id,
+      'coupon_fare_credit_applied', -fareCreditApplied, `order:${order.id}:fare_credit`,
+      JSON.stringify({ finalFare: order.final_fare, platformFunded: true, captainFareUnchanged: true }), nowIso());
+    run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), captain.id, order.id,
+      'platform_fee', -chargedFee, `order:${order.id}:platform_fee`,
+      JSON.stringify({ finalFare: order.final_fare, standardFee, exemptApplied }), nowIso());
+    run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), captain.id, order.id,
+      'captain_net_fare', domain.money(order.final_fare - chargedFee), `order:${order.id}:captain_net`,
+      JSON.stringify({ finalFare: order.final_fare, chargedFee }), nowIso());
+    audit(actorId, 'order', order.id, 'completed', { finalFare: order.final_fare, standardFee, chargedFee, exemptApplied, fareCreditApplied, deliveryCodeVerified: true });
+    notify(captain.id, 'اكتمل الطلب', `صافي أجرتك ${domain.money(order.final_fare - chargedFee)} جنيهًا بعد رسوم المنصة.`, order.id);
+    notify(customer.id, 'اكتمل الطلب', 'تم تأكيد التسليم بالكود واكتمل الطلب.', order.id);
+    maybeGrantReferral(captain.id);
     return getOrder(order.id);
   }
   function maybeGrantReferral(captainId) {
@@ -897,13 +1058,13 @@ function createApp(options = {}) {
         appName: 'انجوبيا', version: APP_VERSION, build: BUILD_SHA, androidApp: androidAppConfig(), minCaptainFare: domain.MIN_CAPTAIN_FARE,
         freeNegotiationsPerDay: domain.FREE_NEGOTIATIONS_PER_DAY,
         extraNegotiationPrice: domain.EXTRA_NEGOTIATION_PRICE,
-        feeTiers: feeTiers(), feeAbove200Configured: feeTiers().some((t) => t.minFare > 200 || t.maxFare === null || t.maxFare > 200),
+        feeTiers: feeTiers(), coupons: all('SELECT * FROM coupons ORDER BY created_at DESC LIMIT 200').map(couponView), feeAbove200Configured: feeTiers().some((t) => t.minFare > 200 || t.maxFare === null || t.maxFare > 200),
         mapsProvider: process.env.GOOGLE_MAPS_API_KEY ? 'google-configured' : 'openstreetmap-manual-fallback',
         paymentProviderConfigured: providerAdapters.status.payment.configured,
         phoneVerificationConfigured: providerAdapters.status.phoneVerification.configured,
         pushConfigured: providerAdapters.status.push.configured,
         providers: providerAdapters.status,
-        googleSignInConfigured: true, legalDocuments: legalVersions(), complaintSlaHours: domain.COMPLAINT_SLA_HOURS, trust: { newCompletedOrders: domain.TRUST_NEW_COMPLETED, newUserCompletedOrders: domain.TRUST_NEW_COMPLETED, rankingMinCompletedOrders: domain.RANKING_MIN_COMPLETED, limitedPurchaseEgp: domain.TRUST_LIMITED_PURCHASE_EGP, purchasedPointsExcluded: true, explanation: 'الثقة من طلبات مكتملة وتقييم وإلغاء ووقت وتحقق ووقائع مثبتة فقط.' }, captainDocumentUploadsEnabled: captainDocumentUploadsEnabled(),
+        googleSignInConfigured: true, legalDocuments: legalVersions(), complaintSlaHours: domain.COMPLAINT_SLA_HOURS, trust: { newCompletedOrders: domain.TRUST_NEW_COMPLETED, newUserCompletedOrders: domain.TRUST_NEW_COMPLETED, rankingMinCompletedOrders: domain.RANKING_MIN_COMPLETED, limitedPurchaseEgp: domain.TRUST_LIMITED_PURCHASE_EGP, purchasedPointsExcluded: true, explanation: 'الثقة من طلبات مكتملة وتقييم وإلغاء ووقت وتحقق ووقائع مثبتة فقط.' }, activityRank: { levels: domain.ACTIVITY_RANK_LEVELS, retained: true, purchasable: false, affectsFare: false, affectsFees: false, affectsPriority: false, affectsTrust: false, explanation: 'مستوى نشاط مستقل من طلبات حقيقية مكتملة، لا يُشترى ولا يؤثر في الأجرة أو الرسوم أو الأولوية أو الثقة.' }, captainDocumentUploadsEnabled: captainDocumentUploadsEnabled(),
       }, { 'Cache-Control': 'private, max-age=60, stale-while-revalidate=300' });
     }
 
@@ -1128,6 +1289,35 @@ function createApp(options = {}) {
       });
     }
 
+
+    if (method === 'GET' && pathname === '/api/me/coupons') {
+      requireRole(user, ['customer','captain']);
+      return sendJson(res, 200, myCoupons(user.id));
+    }
+    if (method === 'POST' && pathname === '/api/me/coupons/redeem') {
+      requireRole(user, ['customer','captain']);
+      const code = String(body.code || '').trim().toUpperCase();
+      const result = tx(() => {
+        const coupon = one('SELECT * FROM coupons WHERE code=?', code);
+        const now = Date.now();
+        if (!coupon || !coupon.active || (coupon.starts_at && Date.parse(coupon.starts_at) > now) || (coupon.expires_at && Date.parse(coupon.expires_at) <= now)) throw httpError(404, 'الكوبون غير متاح');
+        if (coupon.audience !== 'both' && coupon.audience !== user.role) throw httpError(403, 'الكوبون ده مش مخصص لنوع حسابك');
+        if (coupon.max_redemptions !== null && coupon.redemption_count >= coupon.max_redemptions) throw httpError(409, 'خلصت مرات استخدام الكوبون');
+        const mine = one('SELECT COUNT(*) c FROM coupon_redemptions WHERE coupon_id=? AND user_id=?', coupon.id, user.id).c;
+        if (mine >= coupon.per_user_limit) throw httpError(409, 'استخدمت الكوبون ده قبل كده');
+        const redemptionId = id('coupon_redemption');
+        run('INSERT INTO coupon_redemptions VALUES(?,?,?,?,?,?)', redemptionId, coupon.id, user.id, coupon.reward_type, coupon.amount, nowIso());
+        run('UPDATE coupons SET redemption_count=redemption_count+1, updated_at=? WHERE id=?', nowIso(), coupon.id);
+        if (coupon.reward_type === 'fee_exempt_orders') run('UPDATE users SET fee_exempt_orders=fee_exempt_orders+? WHERE id=?', coupon.amount, user.id);
+        if (coupon.reward_type === 'negotiation_points') run('INSERT INTO point_wallets VALUES(?,?) ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance', user.id, coupon.amount);
+        if (coupon.reward_type === 'fare_credit') run('UPDATE users SET fare_credit_balance=fare_credit_balance+? WHERE id=?', coupon.amount, user.id);
+        run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), user.id, null, `coupon_${coupon.reward_type}`, coupon.amount, `coupon_redemption:${redemptionId}`, JSON.stringify({ couponId: coupon.id, code: coupon.code, platformFunded: coupon.reward_type === 'fare_credit' }), nowIso());
+        audit(user.id, 'coupon', coupon.id, 'redeemed', { redemptionId, rewardType: coupon.reward_type, amount: coupon.amount });
+        notify(user.id, 'تم تفعيل الكوبون', coupon.title);
+        return { coupon: couponView(one('SELECT * FROM coupons WHERE id=?', coupon.id)), redemptionId };
+      });
+      return sendJson(res, 200, { ...result, ...myCoupons(user.id), user: publicUser(one('SELECT * FROM users WHERE id=?', user.id)), points: user.role === 'captain' ? pointState(user.id) : null });
+    }
     if (method === 'POST' && pathname === '/api/me/consent') {
       requireRole(user, ['customer','captain']);
       const versions = body.versions || {};
@@ -1156,7 +1346,7 @@ function createApp(options = {}) {
         savedPassengers: all('SELECT id,name,relationship,gender,phone,created_at,updated_at FROM saved_passengers WHERE owner_id=?',user.id),
         savedAddresses: all('SELECT id,label,kind,address,lat,lng,pin_confirmed,notes,is_default,created_at,updated_at FROM saved_addresses WHERE owner_id=? ORDER BY is_default DESC,updated_at DESC',user.id),
         ledger: all('SELECT id,order_id,type,amount,reference,created_at FROM ledger WHERE user_id=? ORDER BY created_at DESC LIMIT 1000',user.id),
-        captainDocuments: all('SELECT id,document_type,file_name,mime_type,size_bytes,sha256,status,review_note,reviewed_at,created_at,updated_at FROM captain_documents WHERE captain_id=?',user.id) };
+        couponRedemptions: myCoupons(user.id).redemptions, captainDocuments: all('SELECT id,document_type,file_name,mime_type,size_bytes,sha256,status,review_note,reviewed_at,created_at,updated_at FROM captain_documents WHERE captain_id=?',user.id) };
       audit(user.id,'user',user.id,'data_exported',{orders:orders.length});
       res.setHeader('Content-Disposition','attachment; filename="ingobia-my-data.json"');
       return sendJson(res,200,payload);
@@ -1628,8 +1818,13 @@ function createApp(options = {}) {
         }
         if (next === 'purchased_or_received' && order.type !== 'ride') throw httpError(422, 'مرحلة غير صحيحة');
         if (!transitions[next].includes(order.status)) throw httpError(409, 'لا يمكن الانتقال لهذه المرحلة الآن');
-        const updated = setOrderStatus(order, next, user.id);
-        notify(order.customer_id, 'تحديث حالة الطلب', `الحالة الآن: ${next}`, orderId);
+        const updated = tx(() => {
+          const moved = setOrderStatus(order, next, user.id);
+          if (next === 'delivered') createDeliveryCode(moved, user.id, 'captain_marked_delivered');
+          return moved;
+        });
+        notify(order.customer_id, next === 'delivered' ? 'الكابتن وصل' : 'تحديث حالة الطلب',
+          next === 'delivered' ? 'افتح طلبك وادّي الكابتن كود التأكيد المكوّن من 4 أرقام.' : `الحالة الآن: ${next}`, orderId);
         return sendJson(res, 200, { order: orderView(updated, user) });
       }
 
@@ -1672,44 +1867,134 @@ function createApp(options = {}) {
         return sendJson(res, 200, { order: orderView(updated, user) });
       }
 
-      if (method === 'POST' && action === 'confirm-receipt') {
+      if (method === 'POST' && (action === 'confirm-receipt' || action === 'delivery-code')) {
         requireRole(user, ['customer']);
+        rateLimit(req, 'delivery-code', `${user.id}:${orderId}`);
+        const requested = String(body.action || 'display');
+        if (!['display', 'renew', 'support'].includes(requested)) throw httpError(422, 'إجراء كود التأكيد غير صحيح');
         const preOrder = getOrder(orderId);
-        if (preOrder.customer_id === user.id && preOrder.status !== 'completed') {
-          const preCaptain = one('SELECT * FROM users WHERE id=?', preOrder.captain_id);
-          if (isProhibitedMotorcycleRide(preOrder, user, preCaptain)) {
-            recordSafetyViolation(preCaptain, preOrder, 'prohibited_motorcycle_completion_attempt');
-            run("UPDATE orders SET status='disputed', updated_at=? WHERE id=?", nowIso(), orderId);
-            throw httpError(403, domain.WASLNY_SAFETY_REASON);
-          }
+        if (preOrder.customer_id !== user.id) throw httpError(403, 'هذا ليس طلبك');
+        if (preOrder.status === 'completed') return sendJson(res, 200, { order: orderView(preOrder, user), deliveryConfirmation: deliveryConfirmationView(preOrder, user) });
+        if (preOrder.status === 'disputed') {
+          const error = httpError(409, 'الكود متوقف أثناء مراجعة الدعم للنزاع'); error.code = 'delivery_code_frozen'; throw error;
         }
+        if (preOrder.status !== 'delivered') throw httpError(409, 'كود التأكيد يظهر بعد وصول الكابتن');
+        const preCaptain = one('SELECT * FROM users WHERE id=?', preOrder.captain_id);
+        if (isProhibitedMotorcycleRide(preOrder, user, preCaptain)) {
+          tx(() => {
+            recordSafetyViolation(preCaptain, preOrder, 'prohibited_motorcycle_completion_attempt');
+            freezeDeliveryCode(orderId, user.id, 'waslny_safety');
+            run("UPDATE orders SET pre_dispute_status='delivered', status='disputed', updated_at=? WHERE id=?", nowIso(), orderId);
+          });
+          throw httpError(403, domain.WASLNY_SAFETY_REASON);
+        }
+        if (requested === 'support') {
+          const result = tx(() => {
+            const order = getOrder(orderId);
+            if (order.status !== 'delivered') throw httpError(409, 'لا يمكن فتح مراجعة دعم الآن');
+            freezeDeliveryCode(orderId, user.id, 'owner_support_exception');
+            run("UPDATE orders SET pre_dispute_status='delivered', status='disputed', updated_at=? WHERE id=?", nowIso(), orderId);
+            const complaintId = id('cmp');
+            run('INSERT INTO complaints(id,order_id,reporter_id,against_id,category,details,status,sla_due_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+              complaintId, orderId, user.id, order.captain_id, 'dispute',
+              String(body.reason || 'طلب مراجعة دعم لإتمام التسليم بدون كود').slice(0, 2000), 'open',
+              new Date(Date.now() + domain.COMPLAINT_SLA_HOURS * 3600000).toISOString(), nowIso(), nowIso());
+            createTrustIncidentFromComplaint(one('SELECT * FROM complaints WHERE id=?', complaintId));
+            audit(user.id, 'order', orderId, 'delivery_code_support_exception', { complaintId });
+            notify(order.captain_id, 'مراجعة دعم على التسليم', 'توقف كود التأكيد مؤقتًا لمراجعة الدعم.', orderId);
+            return { order: getOrder(orderId), complaintId };
+          });
+          return sendJson(res, 200, { order: orderView(result.order, user), complaintId: result.complaintId, supportReview: true });
+        }
+        const result = tx(() => {
+          const order = getOrder(orderId);
+          if (order.customer_id !== user.id || order.status !== 'delivered') throw httpError(409, 'كود التأكيد غير متاح الآن');
+          let row = expireDeliveryCode(latestDeliveryCode(orderId));
+          if (row?.status === 'locked') {
+            const error = httpError(423, 'الكود اتقفل بعد محاولات كتير. اطلب مراجعة الدعم من الطلب.');
+            error.code = 'delivery_code_locked'; throw error;
+          }
+          if (requested === 'display' && row?.status === 'active') {
+            const existing = decryptDeliveryCode(row.code_ciphertext);
+            if (existing) {
+              audit(user.id, 'order', orderId, 'delivery_code_displayed', { renewed: false });
+              return { order, code: existing, row };
+            }
+          }
+          const created = createDeliveryCode(order, user.id, requested === 'renew' ? 'owner_renewal' : 'owner_display');
+          audit(user.id, 'order', orderId, 'delivery_code_displayed', { renewed: true });
+          return { order, code: created.code, row: created.row };
+        });
+        return sendJson(res, 200, {
+          order: orderView(result.order, user),
+          deliveryCode: result.code,
+          deliveryConfirmation: { ...deliveryConfirmationView(result.order, user), expiresAt: result.row.expires_at },
+        });
+      }
+
+      if (method === 'POST' && action === 'delivery-code-verify') {
+        requireRole(user, ['captain']);
+        rateLimit(req, 'delivery-code-verify', `${user.id}:${orderId}`);
+        const submitted = String(body.code || '').trim();
+        if (!/^\d{4}$/.test(submitted)) throw httpError(422, 'اكتب كود التأكيد المكوّن من 4 أرقام');
+        const preOrder = getOrder(orderId);
+        if (preOrder.captain_id !== user.id) throw httpError(403, 'هذا الطلب ليس مسندًا إليك');
+        if (preOrder.status === 'completed') return sendJson(res, 200, { order: orderView(preOrder, user), alreadyCompleted: true, duplicatePrevented: true });
+        const rideCustomer = one('SELECT * FROM users WHERE id=?', preOrder.customer_id);
+        if (isProhibitedMotorcycleRide(preOrder, rideCustomer, user)) {
+          tx(() => {
+            recordSafetyViolation(user, preOrder, 'prohibited_motorcycle_completion_attempt');
+            freezeDeliveryCode(orderId, user.id, 'waslny_safety');
+            run("UPDATE orders SET pre_dispute_status=?, status='disputed', updated_at=? WHERE id=?", preOrder.status, nowIso(), orderId);
+          });
+          throw httpError(403, domain.WASLNY_SAFETY_REASON);
+        }
+        let failure = null;
         const updated = tx(() => {
           const order = getOrder(orderId);
-          if (order.customer_id !== user.id) throw httpError(403, 'هذا ليس طلبك');
+          if (order.captain_id !== user.id) throw httpError(403, 'هذا الطلب ليس مسندًا إليك');
           if (order.status === 'completed') return order;
-          if (order.status !== 'delivered') throw httpError(409, 'لا يمكن تأكيد الاستلام قبل التسليم');
-          const standardFee = domain.feeForFare(order.final_fare, feeTiers());
-          if (standardFee === null) throw httpError(422, 'شريحة رسوم هذه الأجرة غير مهيأة إداريًا');
-          const captain = one('SELECT * FROM users WHERE id=?', order.captain_id);
-          let chargedFee = standardFee;
-          let exemptApplied = 0;
-          if (standardFee > 0 && captain.fee_exempt_orders > 0) {
-            chargedFee = 0; exemptApplied = 1;
-            run('UPDATE users SET fee_exempt_orders=fee_exempt_orders-1 WHERE id=? AND fee_exempt_orders>0', captain.id);
+          if (order.status === 'disputed' || order.status === 'cancelled') {
+            const error = httpError(409, 'الكود متوقف لأن الطلب في نزاع أو ملغي'); error.code = 'delivery_code_frozen'; throw error;
           }
-          run(`UPDATE orders SET status='completed', platform_fee=?, standard_platform_fee=?, fee_exempt_applied=?, completed_at=?, updated_at=? WHERE id=?`,
-            chargedFee, standardFee, exemptApplied, nowIso(), nowIso(), orderId);
-          run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), captain.id, orderId,
-            'platform_fee', -chargedFee, `order:${orderId}:platform_fee`,
-            JSON.stringify({ finalFare: order.final_fare, standardFee, exemptApplied }), nowIso());
-          run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), captain.id, orderId,
-            'captain_net_fare', domain.money(order.final_fare - chargedFee), `order:${orderId}:captain_net`,
-            JSON.stringify({ finalFare: order.final_fare, chargedFee }), nowIso());
-          audit(user.id, 'order', orderId, 'completed', { finalFare: order.final_fare, standardFee, chargedFee, exemptApplied });
-          notify(captain.id, 'اكتمل الطلب', `صافي أجرتك ${domain.money(order.final_fare - chargedFee)} جنيهًا بعد رسوم المنصة.`, orderId);
-          maybeGrantReferral(captain.id);
-          return getOrder(orderId);
+          if (order.status !== 'delivered') throw httpError(409, 'الكود يتأكد بعد الوصول فقط');
+          const row = expireDeliveryCode(latestDeliveryCode(orderId));
+          if (!row || row.status === 'expired' || row.status === 'superseded' || row.status === 'consumed') {
+            const error = httpError(410, 'الكود انتهى أو اتبدل. اطلب من العميل يعرض كودًا جديدًا.'); error.code = 'delivery_code_expired'; throw error;
+          }
+          if (row.status === 'locked') {
+            const error = httpError(423, 'الكود اتقفل ومراجعة الدعم مطلوبة.'); error.code = 'delivery_code_locked'; throw error;
+          }
+          if (row.status !== 'active') {
+            const error = httpError(409, 'الكود متوقف مؤقتًا.'); error.code = 'delivery_code_frozen'; throw error;
+          }
+          const actual = Buffer.from(deliveryCodeHash(orderId, row.code_salt, submitted, row.hash_algo), 'hex');
+          const expected = Buffer.from(row.code_hash, 'hex');
+          const matches = actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+          if (!matches) {
+            const attempts = row.attempts + 1;
+            const locked = attempts >= row.max_attempts;
+            run(`UPDATE delivery_confirmation_codes SET attempts=?, status=?, locked_at=?, updated_at=? WHERE id=? AND status='active'`,
+              attempts, locked ? 'locked' : 'active', locked ? nowIso() : null, nowIso(), row.id);
+            audit(user.id, 'order', orderId, locked ? 'delivery_code_locked' : 'delivery_code_rejected', { attempts, attemptsRemaining: Math.max(0, row.max_attempts - attempts) });
+            if (locked) notify(order.customer_id, 'كود التأكيد اتقفل', 'اطلب مراجعة الدعم من الطلب لإتمام التسليم.', orderId);
+            failure = { attemptsRemaining: Math.max(0, row.max_attempts - attempts), locked };
+            return null;
+          }
+          const consumed = run(`UPDATE delivery_confirmation_codes SET status='consumed', consumed_at=?, updated_at=?
+            WHERE id=? AND status='active' AND attempts<? AND expires_at>?`, nowIso(), nowIso(), row.id, row.max_attempts, nowIso());
+          if (!consumed.changes) throw httpError(409, 'الكود لم يعد متاحًا');
+          audit(user.id, 'order', orderId, 'delivery_code_verified', { attempts: row.attempts });
+          return completeOrderWithDeliveryCode(order, user.id);
         });
+        if (failure) {
+          const error = httpError(failure.locked ? 423 : 422,
+            failure.locked ? 'الكود اتقفل بعد 5 محاولات. مراجعة الدعم مطلوبة.' : `الكود غير صحيح. باقي ${failure.attemptsRemaining} محاولة.`);
+          error.code = failure.locked ? 'delivery_code_locked' : 'delivery_code_invalid';
+          error.attemptsRemaining = failure.attemptsRemaining;
+          error.deliveryConfirmation = { required: true, status: failure.locked ? 'locked' : 'active', attemptsRemaining: failure.attemptsRemaining, locked: failure.locked, supportReview: failure.locked };
+          throw error;
+        }
         return sendJson(res, 200, { order: orderView(updated, user) });
       }
 
@@ -1723,6 +2008,7 @@ function createApp(options = {}) {
         const updated = tx(() => {
           run("UPDATE orders SET status='cancelled', cancelled_by=?, updated_at=? WHERE id=?", user.id, nowIso(), orderId);
           run("UPDATE offers SET status='rejected', updated_at=? WHERE order_id=? AND status='pending'", nowIso(), orderId);
+          freezeDeliveryCode(orderId, user.id, 'order_cancelled');
           audit(user.id, 'order', orderId, 'cancelled', { reason: body.reason || null });
           return getOrder(orderId);
         });
@@ -1735,7 +2021,11 @@ function createApp(options = {}) {
         if (order.customer_id !== user.id && order.captain_id !== user.id) throw httpError(403, 'لست طرفًا في هذا الطلب');
         if (['completed','cancelled','disputed'].includes(order.status)) throw httpError(409, 'لا يمكن فتح نزاع على طلب منتهي أو متنازع عليه بالفعل');
         run('UPDATE orders SET pre_dispute_status=? WHERE id=?', order.status, orderId);
-        const updated = setOrderStatus(order, 'disputed', user.id, { reason: body.reason || null });
+        const updated = tx(() => {
+          const moved = setOrderStatus(order, 'disputed', user.id, { reason: body.reason || null });
+          freezeDeliveryCode(orderId, user.id, 'order_disputed');
+          return moved;
+        });
         const disputeComplaintId = id('cmp');
         run('INSERT INTO complaints(id,order_id,reporter_id,against_id,category,details,status,sla_due_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)', disputeComplaintId, orderId, user.id,
           user.id === order.customer_id ? order.captain_id : order.customer_id,
@@ -1817,11 +2107,11 @@ function createApp(options = {}) {
     if (method === 'GET' && pathname === '/api/rankings/captains') {
       const captains = all("SELECT * FROM users WHERE status='active' AND (role='captain' OR (multi_role_enabled=1 AND granted_roles LIKE '%\"captain\"%'))")
         .map((row) => publicUser(row, { roleOverride: 'captain' }))
-        .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, baseRole, activeRole, multiRoleEnabled, grantedRoles, ...c }) => c).filter((c) => c.rankingEligible).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
+        .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, fareCreditBalance, baseRole, activeRole, multiRoleEnabled, grantedRoles, ...c }) => c).filter((c) => c.rankingEligible).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
       return sendJson(res, 200, { captains, minimumCompletedOrders: domain.RANKING_MIN_COMPLETED }, { 'Cache-Control': 'private, max-age=30, stale-while-revalidate=120' });
     }
     if (method === 'GET' && pathname === '/api/rankings/customers') {
-      const customers = all("SELECT * FROM users WHERE role='customer' AND status='active'").map((row) => publicUser(row, { roleOverride: 'customer' })).map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, baseRole, activeRole, multiRoleEnabled, grantedRoles, ...c }) => c)
+      const customers = all("SELECT * FROM users WHERE role='customer' AND status='active'").map((row) => publicUser(row, { roleOverride: 'customer' })).map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, fareCreditBalance, baseRole, activeRole, multiRoleEnabled, grantedRoles, ...c }) => c)
         .filter((c) => c.stats.customerCompletedOrders >= domain.TRUST_NEW_COMPLETED && c.trust.score !== null).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
       return sendJson(res, 200, { customers });
     }
@@ -1862,7 +2152,8 @@ function createApp(options = {}) {
       const supportAllowed = (method === 'GET' && pathname === '/api/admin/dashboard')
         || (method === 'POST' && /^\/api\/admin\/complaints\/[^/]+\/status$/.test(pathname));
       const developerAllowed = (method === 'GET' && pathname === '/api/admin/dashboard')
-        || (method === 'GET' && /^\/api\/admin\/export\/(orders|users|ledger|complaints)\.csv$/.test(pathname));
+        || (method === 'GET' && /^\/api\/admin\/export\/(orders|users|ledger|complaints)\.csv$/.test(pathname))
+        || pathname === '/api/admin/coupons' || /^\/api\/admin\/coupons\/[^/]+$/.test(pathname);
       if ((user.role === 'support' && !supportAllowed) || (user.role === 'developer' && !developerAllowed)) {
         throw httpError(403, 'هذا الإجراء خارج صلاحيات وضعك الحالي');
       }
@@ -1908,6 +2199,36 @@ function createApp(options = {}) {
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="ingobia-${adminExport[1]}.csv"`, 'Cache-Control': 'no-store' });
         return res.end(`\ufeff${toCsv(rows, columns)}`);
       }
+
+      if (pathname === '/api/admin/coupons' || /^\/api\/admin\/coupons\/[^/]+$/.test(pathname)) {
+        if (!['admin','developer'].includes(user.role)) throw httpError(403, 'إدارة الكوبونات للمدير والمطور فقط');
+        const couponId = pathname.split('/')[4] || null;
+        if (method === 'GET' && !couponId) return sendJson(res, 200, { coupons: all('SELECT * FROM coupons ORDER BY created_at DESC LIMIT 200').map(couponView) });
+        if (method === 'POST' && !couponId) {
+          const input = couponInput(body); const newCouponId = id('coupon');
+          try { tx(() => { run('INSERT INTO coupons VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', newCouponId, input.code, input.title, input.audience, input.rewardType, input.amount, input.maxRedemptions, input.perUserLimit, input.startsAt, input.expiresAt, input.active, 0, user.id, nowIso(), nowIso()); audit(user.id, 'coupon', newCouponId, 'created', input); }); }
+          catch (e) { if (String(e.message).includes('UNIQUE')) throw httpError(409, 'كود الكوبون مستخدم قبل كده'); throw e; }
+          return sendJson(res, 201, { coupon: couponView(one('SELECT * FROM coupons WHERE id=?', newCouponId)) });
+        }
+        const existing = couponId ? one('SELECT * FROM coupons WHERE id=?', couponId) : null;
+        if (!existing) throw httpError(404, 'الكوبون غير موجود');
+        if (method === 'PATCH') {
+          const input = couponInput(body, existing);
+          if (input.maxRedemptions !== null && input.maxRedemptions < existing.redemption_count) throw httpError(422, 'الحد الأقصى أقل من مرات الاستخدام الحالية');
+          try { tx(() => { run('UPDATE coupons SET code=?,title=?,audience=?,reward_type=?,amount=?,max_redemptions=?,per_user_limit=?,starts_at=?,expires_at=?,active=?,updated_at=? WHERE id=?', input.code, input.title, input.audience, input.rewardType, input.amount, input.maxRedemptions, input.perUserLimit, input.startsAt, input.expiresAt, input.active, nowIso(), couponId); audit(user.id, 'coupon', couponId, 'updated', input); }); }
+          catch (e) { if (String(e.message).includes('UNIQUE')) throw httpError(409, 'كود الكوبون مستخدم قبل كده'); throw e; }
+          return sendJson(res, 200, { coupon: couponView(one('SELECT * FROM coupons WHERE id=?', couponId)) });
+        }
+        if (method === 'DELETE') {
+          tx(() => {
+            if (existing.redemption_count > 0) run('UPDATE coupons SET active=0, updated_at=? WHERE id=?', nowIso(), couponId);
+            else run('DELETE FROM coupons WHERE id=?', couponId);
+            audit(user.id, 'coupon', couponId, existing.redemption_count > 0 ? 'deactivated' : 'deleted', { code: existing.code });
+          });
+          return sendJson(res, 200, { ok: true, deactivated: existing.redemption_count > 0 });
+        }
+        throw httpError(405, 'طريقة غير مدعومة');
+      }
       if (method === 'GET' && pathname === '/api/admin/dashboard') {
         const dashboardPayload = {
           stats: {
@@ -1934,14 +2255,14 @@ function createApp(options = {}) {
           providerEvents: all('SELECT id,provider,event_id,event_type,entity_type,entity_id,status,received_at,processed_at FROM provider_events ORDER BY received_at DESC LIMIT 100'),
           phoneVerificationChallenges: all(`SELECT id,user_id,phone_e164,provider,status,attempts,max_attempts,expires_at,verified_at,created_at FROM phone_verification_challenges ORDER BY created_at DESC LIMIT 100`),
           notificationDeliveries: all(`SELECT id,notification_id,user_id,device_id,channel,status,attempts,next_attempt_at,last_error,created_at,updated_at FROM notification_deliveries ORDER BY created_at DESC LIMIT 100`),
-          feeTiers: feeTiers(),
+          feeTiers: feeTiers(), coupons: all('SELECT * FROM coupons ORDER BY created_at DESC LIMIT 200').map(couponView),
           audit: all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100'),
           ledger: all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 100'),
         };
         if (user.role === 'support') {
           delete dashboardPayload.stats.platformFees;
           delete dashboardPayload.stats.pendingPointPurchases;
-          for (const key of ['captainDocuments','pointPurchases','providers','providerEvents','phoneVerificationChallenges','notificationDeliveries','feeTiers','audit','ledger']) delete dashboardPayload[key];
+          for (const key of ['captainDocuments','pointPurchases','providers','providerEvents','phoneVerificationChallenges','notificationDeliveries','feeTiers','coupons','audit','ledger']) delete dashboardPayload[key];
         }
         return sendJson(res, 200, dashboardPayload);
       }
@@ -2116,6 +2437,7 @@ function createApp(options = {}) {
             run('UPDATE orders SET status=?, cancelled_by=?, pre_dispute_status=NULL, updated_at=? WHERE id=?',
               nextStatus, nextStatus === 'cancelled' ? user.id : order.cancelled_by, nowIso(), order.id);
             if (nextStatus === 'cancelled') run("UPDATE offers SET status='rejected', updated_at=? WHERE order_id=? AND status='pending'", nowIso(), order.id);
+            run("UPDATE delivery_confirmation_codes SET status='superseded', updated_at=? WHERE order_id=? AND status IN ('frozen','locked')", nowIso(), order.id);
             audit(user.id, 'order', order.id, 'dispute_resolved', { complaintId: complaint.id, status, outcome: outcome || 'resume', nextStatus, note });
             order = one('SELECT * FROM orders WHERE id=?', order.id);
           }
@@ -2205,7 +2527,7 @@ function createApp(options = {}) {
         path: String(req.url || '').split('?')[0], status,
         durationMs: Date.now() - req.startedAt, code: error.code || 'internal_error', error: error.message,
       }));
-      return sendJson(res, status, { error: publicErrorMessage(error, status), requestId: req.requestId, ...(error.code ? { code: error.code } : {}), ...(error.orderSuspension ? { orderSuspension: error.orderSuspension } : {}) });
+      return sendJson(res, status, { error: publicErrorMessage(error, status), requestId: req.requestId, ...(error.code ? { code: error.code } : {}), ...(error.orderSuspension ? { orderSuspension: error.orderSuspension } : {}), ...(error.deliveryConfirmation ? { deliveryConfirmation: error.deliveryConfirmation } : {}) });
     }
   });
   server.db = db;

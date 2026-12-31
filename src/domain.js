@@ -262,6 +262,65 @@ function trustProfile(stats = {}, role = 'customer', now = new Date()) {
   };
 }
 
+
+const ACTIVITY_RANK_LEVELS = {
+  customer: [
+    { key: 'start', label: 'بداية', min: 0, max: 2 },
+    { key: 'active', label: 'نشيط', min: 3, max: 7 },
+    { key: 'steady', label: 'مستمر', min: 8, max: 19 },
+    { key: 'experienced', label: 'متمرس', min: 20, max: 49 },
+    { key: 'distinguished', label: 'مميز', min: 50, max: null },
+  ],
+  captain: [
+    { key: 'start', label: 'بداية', min: 0, max: 4 },
+    { key: 'committed', label: 'ملتزم', min: 5, max: 19 },
+    { key: 'professional', label: 'محترف', min: 20, max: 49 },
+    { key: 'expert', label: 'خبير', min: 50, max: 99 },
+    { key: 'elite', label: 'نخبة', min: 100, max: null },
+  ],
+};
+
+function activityRank(stats = {}, role = 'customer', now = new Date()) {
+  const rankRole = role === 'captain' ? 'captain' : 'customer';
+  const levels = ACTIVITY_RANK_LEVELS[rankRole];
+  const completedOrders = Math.max(0, Math.floor(Number(stats.roleCompletedOrders ?? stats.completedOrders ?? 0)));
+  // Same anti-gaming weight as trust: first 3 orders with one counterparty count
+  // fully, later repeats count 0.25. Raw completed count is still shown.
+  const weightedOrders = Math.max(0, Math.min(completedOrders,
+    Number(stats.effectiveCompletedOrders ?? completedOrders)));
+  const levelIndex = levels.reduce((found, level, index) => weightedOrders >= level.min ? index : found, 0);
+  const level = levels[levelIndex];
+  const nextLevel = levels[levelIndex + 1] || null;
+  const progressPercent = nextLevel
+    ? Math.max(0, Math.min(100, Math.round(((weightedOrders - level.min) / (nextLevel.min - level.min)) * 100)))
+    : 100;
+  const recentCompletedOrders90d = Math.max(0, Math.floor(Number(stats.recentCompletedOrders90d || 0)));
+  const lastCompletedAt = stats.lastCompletedAt || null;
+  const recentByDate = lastCompletedAt
+    ? (now.getTime() - new Date(lastCompletedAt).getTime()) <= 90 * 86400000
+    : recentCompletedOrders90d > 0;
+  const activeLast90Days = recentCompletedOrders90d > 0 || recentByDate;
+  return {
+    role: rankRole,
+    level: level.key, label: level.label, levelIndex, levels,
+    completedOrders,
+    weightedOrders: Math.round(weightedOrders * 100) / 100,
+    distinctCounterparties: Number(stats.distinctCounterparties || 0),
+    nextLevel: nextLevel ? { key: nextLevel.key, label: nextLevel.label, min: nextLevel.min } : null,
+    ordersToNextLevel: nextLevel ? Math.max(0, Math.ceil(nextLevel.min - weightedOrders)) : 0,
+    progressPercent,
+    retained: true,
+    recentCompletedOrders90d,
+    lastCompletedAt,
+    activityBadge: activeLast90Days
+      ? { key: 'active_90d', label: 'نشط آخر 90 يوم', detail: `${recentCompletedOrders90d} طلب مكتمل في آخر 90 يوم` }
+      : null,
+    purchasable: false,
+    affectsFare: false, affectsFees: false, affectsPriority: false, affectsTrust: false,
+    explanation: 'مستوى النشاط من طلبات حقيقية مكتملة فقط، ويبقى محفوظًا. تكرار نفس الطرف بعد أول 3 طلبات له وزن أقل. لا يُشترى ولا يؤثر في الأجرة أو الرسوم أو الأولوية أو الثقة.',
+  };
+}
+
 function captainScore(stats = {}) {
   const completed = Number(stats.completedOrders || 0);
   if (completed < RANKING_MIN_COMPLETED) return null;
@@ -294,6 +353,8 @@ module.exports = {
   captainScore,
   customerScore,
   trustProfile,
+  ACTIVITY_RANK_LEVELS,
+  activityRank,
   trustIncidentClassification,
   trustProbationPolicy,
 };

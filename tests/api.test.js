@@ -56,7 +56,10 @@ async function completeOrder(order, captainAccount, actual = order.purchaseEstim
     result = await req(`/api/orders/${order.id}/transition`, { method: 'POST', token: captainAccount.token, body: { status } });
     assert.equal(result.status, 200, JSON.stringify(result.data));
   }
-  result = await req(`/api/orders/${order.id}/confirm-receipt`, { method: 'POST', token: customer.token, body: {} });
+  result = await req(`/api/orders/${order.id}/confirm-receipt`, { method: 'POST', token: customer.token, body: { action: 'display' } });
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.match(result.data.deliveryCode, /^\d{4}$/);
+  result = await req(`/api/orders/${order.id}/delivery-code-verify`, { method: 'POST', token: captainAccount.token, body: { code: result.data.deliveryCode } });
   assert.equal(result.status, 200, JSON.stringify(result.data));
   return result.data.order;
 }
@@ -98,6 +101,7 @@ test('direct accept consumes no point, price increase needs approval, fee charge
   assert.equal(after.data.points.freeRemaining, before.data.points.freeRemaining);
   const duplicateConfirm = await req(`/api/orders/${order.id}/confirm-receipt`, { method: 'POST', token: customer.token, body: {} });
   assert.equal(duplicateConfirm.status, 200);
+  assert.equal(duplicateConfirm.data.deliveryCode, undefined); // display cannot bypass/re-complete
   const dashboard = await req('/api/admin/dashboard', { token: adminToken });
   assert.equal(dashboard.data.stats.platformFees, 10);
   const rating = await req(`/api/orders/${order.id}/rating`, { method: 'POST', token: customer.token, body: { stars: 5, tags: ['الالتزام'] } });

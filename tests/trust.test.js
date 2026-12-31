@@ -94,7 +94,9 @@ async function completeOrder(order, cap) {
     r = await req(`/api/orders/${order.id}/transition`, { method: 'POST', token: cap.token, body: { status } });
     assert.equal(r.status, 200, JSON.stringify(r.data));
   }
-  r = await req(`/api/orders/${order.id}/confirm-receipt`, { method: 'POST', token: customer.token, body: {} });
+  r = await req(`/api/orders/${order.id}/confirm-receipt`, { method: 'POST', token: customer.token, body: { action: 'display' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  r = await req(`/api/orders/${order.id}/delivery-code-verify`, { method: 'POST', token: cap.token, body: { code: r.data.deliveryCode } });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   return { order: r.data.order, offer };
 }

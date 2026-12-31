@@ -82,6 +82,7 @@ test.before(async () => {
   env = {
     DB: db,
     ADMIN_EMAIL: 'admin@ingobia.test',
+    DELIVERY_CODE_SECRET: 'worker-test-delivery-code-secret',
     ADMIN_PASSWORD: 'admin-password-123',
   };
 });
@@ -212,16 +213,21 @@ test('full fake-D1 flow: register, verify, direct accept, stages, completion and
     assert.equal(transition.status, 200, JSON.stringify(transition.data));
   }
 
-  const completed = await req(`/api/orders/${orderId}/confirm-receipt`, {
-    method: 'POST', token: customer.data.token, body: {},
+  const shown = await req(`/api/orders/${orderId}/confirm-receipt`, {
+    method: 'POST', token: customer.data.token, body: { action: 'display' },
+  });
+  assert.equal(shown.status, 200, JSON.stringify(shown.data));
+  assert.equal(shown.data.order.status, 'delivered');
+  const completed = await req(`/api/orders/${orderId}/delivery-code-verify`, {
+    method: 'POST', token: captain.data.token, body: { code: shown.data.deliveryCode },
   });
   assert.equal(completed.status, 200, JSON.stringify(completed.data));
   assert.equal(completed.data.order.status, 'completed');
   assert.equal(completed.data.order.standardPlatformFee, 10);
   assert.equal(completed.data.order.platformFee, 10);
 
-  const duplicateConfirm = await req(`/api/orders/${orderId}/confirm-receipt`, {
-    method: 'POST', token: customer.data.token, body: {},
+  const duplicateConfirm = await req(`/api/orders/${orderId}/delivery-code-verify`, {
+    method: 'POST', token: captain.data.token, body: { code: shown.data.deliveryCode },
   });
   assert.equal(duplicateConfirm.status, 200);
   assert.equal(duplicateConfirm.data.order.platformFee, 10);
@@ -297,8 +303,12 @@ test('worker ride: purchase estimate ignored, vehicle gate, lifecycle and fee', 
     });
     assert.equal(transition.status, 200, `${status}: ${JSON.stringify(transition.data)}`);
   }
-  const completed = await req(`/api/orders/${rideId}/confirm-receipt`, {
-    method: 'POST', token: customer.data.token, body: {},
+  const shownRide = await req(`/api/orders/${rideId}/confirm-receipt`, {
+    method: 'POST', token: customer.data.token, body: { action: 'display' },
+  });
+  assert.equal(shownRide.data.order.status, 'delivered');
+  const completed = await req(`/api/orders/${rideId}/delivery-code-verify`, {
+    method: 'POST', token: driver.data.token, body: { code: shownRide.data.deliveryCode },
   });
   assert.equal(completed.data.order.status, 'completed');
   assert.equal(completed.data.order.platformFee, 10);

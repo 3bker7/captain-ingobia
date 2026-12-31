@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">كابتن انجوبيا</string>
-    <string name="title_activity_main">كابتن انجوبيا</string>
+    <string name="app_name">انجوبيا</string>
+    <string name="title_activity_main">انجوبيا</string>
     <string name="package_name">com.captainingobia.app</string>
     <string name="custom_url_scheme">com.captainingobia.app</string>
 </resources>

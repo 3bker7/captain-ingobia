@@ -108,11 +108,16 @@ test('ride direct accept, lifecycle, completion charges fee once, rating works',
   // Purchase recording must not apply to rides.
   result = await req(`/api/orders/${ride.id}/purchase`, { method: 'POST', token: driver.token, body: { actualPurchaseAmount: 10 } });
   assert.equal(result.status, 422);
-  result = await req(`/api/orders/${ride.id}/confirm-receipt`, { method: 'POST', token: customer.token, body: {} });
+  result = await req(`/api/orders/${ride.id}/confirm-receipt`, { method: 'POST', token: customer.token, body: { action: 'display' } });
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.equal(result.data.order.status, 'delivered'); // display alone never completes
+  const rideCode = result.data.deliveryCode;
+  result = await req(`/api/orders/${ride.id}/delivery-code-verify`, { method: 'POST', token: driver.token, body: { code: rideCode } });
   assert.equal(result.status, 200, JSON.stringify(result.data));
   assert.equal(result.data.order.status, 'completed');
   assert.equal(result.data.order.platformFee, 10);
-  result = await req(`/api/orders/${ride.id}/confirm-receipt`, { method: 'POST', token: customer.token, body: {} });
+  result = await req(`/api/orders/${ride.id}/delivery-code-verify`, { method: 'POST', token: driver.token, body: { code: rideCode } });
+  assert.equal(result.status, 200);
   assert.equal(result.data.order.platformFee, 10);
   result = await req(`/api/orders/${ride.id}/rating`, { method: 'POST', token: customer.token, body: { stars: 5, tags: ['الالتزام'] } });
   assert.equal(result.status, 201, JSON.stringify(result.data));

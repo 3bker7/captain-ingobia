@@ -23,7 +23,7 @@
 - `POST /api/auth/google` — `{ idToken, role: customer|captain, referralCode? }`. يتحقق الخادم من توقيع Firebase ID token ومصدره وجمهوره وانتهائه عبر Google JWKS، ولا يثق ببريد أو معرّف يرسله العميل وحده. مستخدم جديد يُنشأ عميلًا أو كابتنًا بانتظار التحقق؛ لا يمكن إنشاء إدارة عبر Google. إذا كان البريد مرتبطًا بحساب كلمة مرور غير مرتبط بـ Google يرجع `409` مع `code: account_exists` دون ربط تلقائي؛ يسجل المستخدم دخوله أولًا ثم يربط Google من حسابه. عند الربط أثناء تسجيل الدخول يبقى دور الحساب الحالي كما هو.
 - `GET /api/me` — يشمل `unreadNotifications` و`user.consent` (`required/accepted/missing/needsConsent/currentVersions`) و`captainDocumentUploadsEnabled`. كما يشمل `user.role` (الدور الفعّال)، و`user.baseRole` (دور الحساب الأساسي الذي لا يتغير)، و`user.activeRole`، و`user.multiRoleEnabled`، و`user.grantedRoles`.
 - `POST /api/me/active-role` — `{ role: customer|captain|admin|support|developer }` لحساب مُنح تعدد الأدوار صراحة فقط؛ يرفض غير الممنوح بـ`403 code: role_switch_not_granted`، ويحفظ `active_role` ويسجل `role_switched` في التدقيق. التبديل لكابتن ينشئ محفظة النقاط إن غابت ويجعل التحقق `pending` إن كان `not_required`، ولا يتجاوز التحقق أو قواعد السلامة/النوع.
-- `POST /api/admin/users/:id/multi-role` — للإدارة فقط: `{ roles: [...], enabled?: boolean }` لمنح/إلغاء تعدد الأدوار مع إبقاء الدور الأساسي، وتسجيل `multi_role_granted|multi_role_revoked` في التدقيق. وضع `support` يقرأ المستخدمين/الطلبات/الشكاوى ويحل الشكاوى/النزاعات فقط دون مال أو أسرار؛ وضع `developer` يقرأ لوحة تقنية/تصدير/تدقيق/حالة مزودين دون قيم أسرار ودون تعديلات إدارية؛ وضع `admin` كامل.
+- `POST /api/admin/users/:id/multi-role` — للإدارة فقط: `{ roles: [...], enabled?: boolean }` لمنح/إلغاء تعدد الأدوار مع إبقاء الدور الأساسي، وتسجيل `multi_role_granted|multi_role_revoked` في التدقيق. وضع `support` يقرأ المستخدمين/الطلبات/الشكاوى ويحل الشكاوى/النزاعات فقط دون مال أو أسرار؛ وضع `developer` يقرأ لوحة تقنية/تصدير/تدقيق/حالة مزودين دون قيم أسرار، وتعديله الوحيد إنشاء/تعديل/حذف الكوبونات؛ وضع `admin` كامل.
 - `POST /api/me/consent` — `{ versions: { privacy, customerTerms|captainGuide } }`؛ يقبل النسخ الحالية فقط ويسجل الموافقة والتدقيق.
 - `GET /api/me/complaints` — شكاوى صاحب الحساب مع `slaDueAt/firstResponseAt/slaState` (`on_time|due_soon|overdue|closed`)؛ الهدف التشغيلي 72 ساعة.
 - `GET /api/me/export` — تنزيل JSON لبيانات صاحب الحساب والموافقات والطلبات والشكاوى والعناوين/الركاب المحفوظين والسجل المالي وبيانات مستندات الكابتن الوصفية فقط؛ لا يتضمن صور المستندات.
@@ -52,7 +52,8 @@
 - `POST /api/orders/:id/transition` — مراحل الكابتن: `en_route_pickup`, `arrived_pickup`, `en_route_customer`, `delivered`. في المشوار تضاف `purchased_or_received` بمعنى ركوب العميل بعد `arrived_pickup` وقبل `en_route_customer`.
 - `POST /api/orders/:id/purchase` — لا ينطبق على المشاوير (`422`). — `{ actualPurchaseAmount, invoiceData?, substituteText? }`. الزيادة أو البديل يفتحان موافقة العميل.
 - `POST /api/orders/:id/price-approval` — `{ approved: boolean }`
-- `POST /api/orders/:id/confirm-receipt` — يكمل الطلب ويحسب الرسوم مرة واحدة.
+- `POST /api/orders/:id/confirm-receipt` أو `/delivery-code` — صاحب الطلب فقط، `{ action: display|renew|support }` (الافتراضي `display`). لا يكمل الطلب أبدًا؛ يعرض كود تأكيد من 4 أرقام لصاحب الطلب، أو يجدد الكود فيبطل القديم، أو يفتح مراجعة دعم ويجمّد الكود. الكود صالح 30 دقيقة.
+- `POST /api/orders/:id/delivery-code-verify` — الكابتن المسند فقط، `{ code }`. عند صحة الكود يُستهلك مرة واحدة ويكمل الطلب وتُحسب الرسوم/الإعفاء/رصيد الكوبون مرة واحدة. خمس محاولات خاطئة تقفل الكود وتلزم مراجعة الدعم؛ النزاع أو الإلغاء يجمّد الكود. لا يظهر الكود الصريح للكابتن أو في التدقيق/الإشعارات.
 - `POST /api/orders/:id/cancel`
 - `POST /api/orders/:id/dispute`
 - `POST /api/orders/:id/rating` — بعد الاكتمال فقط ومرة واحدة لكل طرف.
@@ -63,6 +64,12 @@
 - `GET /api/captain/points`
 - `POST /api/captain/points/purchase` — `{ points, idempotencyKey? }` أو ترويسة `Idempotency-Key`، السعر 5 جنيهات للنقطة، والحالة `pending` مع `checkout.status` إما `pending_provider` أو `pending_manual_review` حتى webhook موقّع مطابق أو تأكيد إدارة.
 - `POST /api/webhooks/payment/:provider` — HMAC على raw body مع timestamp، وidempotency على `(provider,event_id)`؛ راجع `docs/PROVIDERS.md`.
+
+## الكوبونات
+
+- `GET /api/me/coupons` — رصيد أجرة العميل/الكابتن، الطلبات المعفاة، وسجل الكوبونات المفعّلة.
+- `POST /api/me/coupons/redeem` — `{ code }` للعميل أو الكابتن حسب جمهور الكوبون وحدوده وتاريخه. المكافأة: `fee_exempt_orders` أو `negotiation_points` أو `fare_credit`. رصيد الأجرة تتحمله المنصة، يُخصم من رصيد العميل عند اكتمال الطلب فقط، ولا ينقص أجرة الكابتن أو رسوم المنصة؛ يظهر في `fareCreditApplied` و`customerDueTotal` وسجل المال.
+- `GET|POST /api/admin/coupons` و`PATCH|DELETE /api/admin/coupons/:id` — إنشاء/تحديد/تعديل/حذف الكوبونات للمدير والمطور فقط؛ خدمة العملاء ممنوعة ولا ترى الكوبونات في اللوحة. الحقول: `code,title,audience(customer|captain|both),rewardType,amount,maxRedemptions?,perUserLimit,startsAt?,expiresAt?,active`. كل إنشاء/تعديل/حذف/استرداد مدقق؛ الكوبون المستخدم يُعطّل بدل حذفه حفاظًا على السجل.
 
 ## الإدارة
 

@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
   referral_code TEXT UNIQUE,
   referred_by TEXT REFERENCES users(id),
   fee_exempt_orders INTEGER NOT NULL DEFAULT 0,
+  fare_credit_balance REAL NOT NULL DEFAULT 0,
   phone_verified_at TEXT, phone_verification_status TEXT NOT NULL DEFAULT 'unverified', deleted_at TEXT,
   trust_probation_until TEXT, trust_restriction TEXT NOT NULL DEFAULT 'none', trust_restriction_reason TEXT,
   multi_role_enabled INTEGER NOT NULL DEFAULT 0 CHECK(multi_role_enabled IN (0,1)),
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS orders (
   status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,
   platform_fee REAL, standard_platform_fee REAL,
   fee_exempt_applied INTEGER NOT NULL DEFAULT 0,
+  fare_credit_applied REAL NOT NULL DEFAULT 0,
   cancelled_by TEXT, pre_dispute_status TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
 );
 CREATE TABLE IF NOT EXISTS saved_passengers (
@@ -257,3 +259,30 @@ CREATE INDEX IF NOT EXISTS idx_trust_incidents_status_created ON trust_incidents
 CREATE INDEX IF NOT EXISTS idx_trust_incidents_order ON trust_incidents(order_id);
 CREATE INDEX IF NOT EXISTS idx_ratings_ratee_rater ON ratings(ratee_id,rater_id);
 CREATE INDEX IF NOT EXISTS idx_orders_cancelled_by ON orders(cancelled_by,status);
+
+CREATE TABLE IF NOT EXISTS coupons (
+  id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+  audience TEXT NOT NULL CHECK(audience IN ('customer','captain','both')),
+  reward_type TEXT NOT NULL CHECK(reward_type IN ('fee_exempt_orders','negotiation_points','fare_credit')),
+  amount REAL NOT NULL CHECK(amount > 0), max_redemptions INTEGER, per_user_limit INTEGER NOT NULL DEFAULT 1,
+  starts_at TEXT, expires_at TEXT, active INTEGER NOT NULL DEFAULT 1,
+  redemption_count INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS coupon_redemptions (
+  id TEXT PRIMARY KEY, coupon_id TEXT NOT NULL REFERENCES coupons(id), user_id TEXT NOT NULL REFERENCES users(id),
+  reward_type TEXT NOT NULL, amount REAL NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_user ON coupon_redemptions(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_coupon_user ON coupon_redemptions(coupon_id, user_id);
+
+CREATE TABLE IF NOT EXISTS delivery_confirmation_codes (
+  id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id),
+  customer_id TEXT NOT NULL REFERENCES users(id), captain_id TEXT REFERENCES users(id),
+  code_hash TEXT NOT NULL, code_salt TEXT NOT NULL, hash_algo TEXT NOT NULL, code_ciphertext TEXT,
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','consumed','locked','expired','superseded','frozen')),
+  attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5,
+  expires_at TEXT NOT NULL, consumed_at TEXT, locked_at TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_codes_one_active ON delivery_confirmation_codes(order_id) WHERE status='active';
+CREATE INDEX IF NOT EXISTS idx_delivery_codes_order_created ON delivery_confirmation_codes(order_id, created_at DESC);

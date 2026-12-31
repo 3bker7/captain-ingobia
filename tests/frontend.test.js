@@ -286,7 +286,7 @@ test('auth is Google-only: role choice then Google, completion inside by role', 
     assert.match(backend, /\/api\/auth\/login/);
     assert.match(backend, /\/api\/auth\/register/);
   }
-  for (const copy of ['كمّل بياناتك', 'عنوانك الأساسي', 'كمّل بيانات الكابتن', 'وسيلة النقل', 'رقم اللوحة', 'مستندات التحقق', 'حفظ وكمّل طلبك', 'هندخلك بنفس نوع حسابك']) {
+  for (const copy of ['كمّل بياناتك', 'عنوانك الأساسي', 'كمّل بيانات الكابتن', 'وسيلة النقل', 'رقم اللوحة', 'مستندات التحقق', 'حفظ وكمّل طلبك', 'عندك حساب؟ اختر نفس نوع الحساب وكمل']) {
     assert.ok(app.includes(copy), `missing completion copy ${copy}`);
   }
   assert.match(app, /profileIncomplete\(result\.user\)/);
