@@ -48,8 +48,8 @@ const MAX_JSON_BYTES = 3_500_000;
 const rateBuckets = new Map();
 export const APP_VERSION = '0.1.0';
 export const androidAppConfig = (env = {}) => ({
-  latestVersionCode: Number(env.ANDROID_LATEST_VERSION_CODE || 3),
-  latestVersionName: env.ANDROID_LATEST_VERSION_NAME || '1.2',
+  latestVersionCode: Number(env.ANDROID_LATEST_VERSION_CODE || 4),
+  latestVersionName: env.ANDROID_LATEST_VERSION_NAME || '1.3',
   downloadUrl: env.ANDROID_DOWNLOAD_URL || 'https://ingobia.pages.dev/download/captain-ingobia.apk',
 });
 export const RATE_LIMITS = {

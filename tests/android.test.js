@@ -27,8 +27,8 @@ test('Android direct APK project and notification architecture are real', () => 
   assert.match(native, /PushNotifications\.register/);
   assert.match(native, /\/api\/me\/push-devices/);
   assert.match(native, /LocalNotifications\.schedule/);
-  assert.match(appGradle, /versionCode 3/);
-  assert.match(appGradle, /versionName "1\.2"/);
+  assert.match(appGradle, /versionCode 4/);
+  assert.match(appGradle, /versionName "1\.3"/);
   assert.match(appGradle, /INGOBIA_RELEASE_CREDENTIALS_FILE/);
   assert.match(appGradle, /ingobia-release\.keystore/);
   assert.match(appGradle, /signingConfigs\.release/);

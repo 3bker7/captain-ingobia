@@ -17,8 +17,8 @@ const sha256 = (value) => crypto.createHash('sha256').update(String(value)).dige
 const APP_VERSION = process.env.APP_VERSION || require('../package.json').version || '0.1.0';
 const BUILD_SHA = process.env.BUILD_SHA || process.env.GIT_SHA || process.env.CF_PAGES_COMMIT_SHA || null;
 const androidAppConfig = () => ({
-  latestVersionCode: Number(process.env.ANDROID_LATEST_VERSION_CODE || 3),
-  latestVersionName: process.env.ANDROID_LATEST_VERSION_NAME || '1.2',
+  latestVersionCode: Number(process.env.ANDROID_LATEST_VERSION_CODE || 4),
+  latestVersionName: process.env.ANDROID_LATEST_VERSION_NAME || '1.3',
   downloadUrl: process.env.ANDROID_DOWNLOAD_URL || 'https://ingobia.pages.dev/download/captain-ingobia.apk',
 });
 const RATE_LIMITS = {

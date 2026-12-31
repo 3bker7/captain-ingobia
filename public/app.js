@@ -606,8 +606,8 @@ function installInstructions() {
   if (isEdge || isBrave || /Chrome|Chromium/i.test(ua)) return ['افتح قائمة المتصفح ⋮ أو أيقونة التثبيت في شريط العنوان.', 'اختر «تثبيت انجوبيا».', 'أكّد التثبيت.'];
   return ['افتح قائمة المتصفح.', 'اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية» لو ظهرت.', 'أكّد الإضافة.'];
 }
-const BUNDLED_ANDROID_VERSION_CODE = 3;
-const BUNDLED_ANDROID_VERSION_NAME = '1.2';
+const BUNDLED_ANDROID_VERSION_CODE = 4;
+const BUNDLED_ANDROID_VERSION_NAME = '1.3';
 const isNativeApp = () => Boolean(window.Capacitor?.isNativePlatform?.()) || location.protocol === 'capacitor:' || location.protocol === 'file:';
 const isAndroidDevice = () => /Android/i.test(navigator.userAgent || '');
 function androidUpdate() {
@@ -626,7 +626,7 @@ function updateBanner() {
 function apkHomeCard() {
   if (isNativeApp() || isStandaloneApp()) return '';
   if (isAndroidDevice()) return `<section class="apk-home-card" aria-label="تطبيق أندرويد">
-    ${icon('box')}<div><h2>تطبيق انجوبيا لأندرويد</h2><p>تنزيل مباشر APK، منفصل عن تثبيت الموقع كتطبيق ويب. الموقع يفضل متاحًا من غير تثبيت.</p><small>إصدار 1.2 · 4.7 ميجابايت · 31 ديسمبر 2026</small></div>
+    ${icon('box')}<div><h2>تطبيق انجوبيا لأندرويد</h2><p>تنزيل مباشر APK، منفصل عن تثبيت الموقع كتطبيق ويب. الموقع يفضل متاحًا من غير تثبيت.</p><small>إصدار 1.3 · 4.7 ميجابايت · 31 ديسمبر 2026</small></div>
     <a class="btn" href="/download/captain-ingobia.apk" download>تنزيل APK</a></section>`;
   return `<section class="apk-home-card" aria-label="تطبيق انجوبيا">
     ${icon('shield')}<div><h2>انجوبيا على جهازك</h2><p>ملف APK مخصص لأندرويد فقط. على جهازك الحالي تقدر تستخدم الموقع أو تثبّته كتطبيق ويب من حسابك.</p></div>
@@ -638,7 +638,7 @@ function installCard() {
   return `<section class="form-card install-card"><h2>تثبيت انجوبيا</h2>
     <p class="one-line">افتحها من شاشة جهازك زي أي تطبيق.</p>
     ${isAndroid ? `<a class="btn wide" href="/download/captain-ingobia.apk" download>تنزيل تطبيق أندرويد (APK)</a>
-    <p class="one-line">إصدار 1.2 · 4.7 ميجابايت · 31 ديسمبر 2026</p><p class="one-line">بعد التنزيل افتح الملف، ولو أندرويد سألك اسمح بالتثبيت من المتصفح. لو عندك نسخة تجريبية قديمة من انجوبيا، احذفها الأول قبل تثبيت النسخة دي. الموقع يفضل شغال زي ما هو لو مش عايز تثبّت.</p>` : ''}
+    <p class="one-line">إصدار 1.3 · 4.7 ميجابايت · 31 ديسمبر 2026</p><p class="one-line">بعد التنزيل افتح الملف، ولو أندرويد سألك اسمح بالتثبيت من المتصفح. لو عندك نسخة تجريبية قديمة من انجوبيا، احذفها الأول قبل تثبيت النسخة دي. الموقع يفضل شغال زي ما هو لو مش عايز تثبّت.</p>` : ''}
     ${state.installPrompt ? '<button class="btn wide" data-action="install-app">تثبيت الآن</button>'
       : `<button class="btn light wide" data-action="toggle-install-help" aria-expanded="${state.installHelpOpen}">طريقة التثبيت على جهازي</button>
         ${state.installHelpOpen ? `<ol class="install-steps">${installInstructions().map((step) => `<li>${esc(step)}</li>`).join('')}</ol>` : ''}`}

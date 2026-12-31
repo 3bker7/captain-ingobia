@@ -59,10 +59,10 @@ test('review3 APK card and native update check are distinct and versioned', () =
   assert.match(app, /تنزيل مباشر APK، منفصل عن تثبيت الموقع كتطبيق ويب/);
   assert.match(app, /ملف APK مخصص لأندرويد فقط/);
   assert.match(app, /if \(isNativeApp\(\) \|\| isStandaloneApp\(\)\) return '';/);
-  assert.match(app, /const BUNDLED_ANDROID_VERSION_CODE = 3;/);
-  assert.match(app, /const BUNDLED_ANDROID_VERSION_NAME = '1\.2';/);
-  assert.match(gradle, /versionCode 3/);
-  assert.match(gradle, /versionName "1\.2"/);
+  assert.match(app, /const BUNDLED_ANDROID_VERSION_CODE = 4;/);
+  assert.match(app, /const BUNDLED_ANDROID_VERSION_NAME = '1\.3';/);
+  assert.match(gradle, /versionCode 4/);
+  assert.match(gradle, /versionName "1\.3"/);
   assert.match(app, /state\.config\?\.androidApp/);
   assert.match(app, /latestCode <= BUNDLED_ANDROID_VERSION_CODE/);
   assert.match(app, /data-action="dismiss-update"/);

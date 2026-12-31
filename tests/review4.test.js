@@ -15,5 +15,5 @@ test('review4 app name, compact home links, true safety copy',()=>{
  assert.match(app,/مش هنشوف كلمة مرورك/);
  assert.match(app,/عندك حساب؟ اختر نفس نوع الحساب وكمل/);
  assert.match(app,/أكتر من 105 ج/);
- assert.match(app,/إصدار 1\.2 · 4\.7 ميجابايت · 31 ديسمبر 2026/);
+ assert.match(app,/إصدار 1\.3 · 4\.7 ميجابايت · 31 ديسمبر 2026/);
 });
