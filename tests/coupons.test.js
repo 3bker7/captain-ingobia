@@ -40,13 +40,13 @@ test('Node coupons: admin/developer CRUD only, support denied, redeem limits and
   assert.equal(created.status, 201, JSON.stringify(created.data));
   assert.equal(created.data.coupon.code, 'WELCOME50');
 
-  await req('/api/me/active-role', { method: 'POST', token: owner.token, body: { role: 'support' } });
+  owner.token = (await req('/api/me/active-role', { method: 'POST', token: owner.token, body: { role: 'support' } })).data.token;
   assert.equal((await req('/api/admin/coupons', { method: 'POST', token: owner.token, body: { code: 'SUPPORT1', title: 'لا', audience: 'both', rewardType: 'fare_credit', amount: 1 } })).status, 403);
   assert.equal((await req(`/api/admin/coupons/${created.data.coupon.id}`, { method: 'PATCH', token: owner.token, body: { amount: 60 } })).status, 403);
   const supportDash = await req('/api/admin/dashboard', { token: owner.token });
   assert.equal(supportDash.data.coupons, undefined);
 
-  await req('/api/me/active-role', { method: 'POST', token: owner.token, body: { role: 'developer' } });
+  owner.token = (await req('/api/me/active-role', { method: 'POST', token: owner.token, body: { role: 'developer' } })).data.token;
   const edited = await req(`/api/admin/coupons/${created.data.coupon.id}`, { method: 'PATCH', token: owner.token, body: { amount: 40 } });
   assert.equal(edited.status, 200, JSON.stringify(edited.data));
   assert.equal(edited.data.coupon.amount, 40);
@@ -55,7 +55,7 @@ test('Node coupons: admin/developer CRUD only, support denied, redeem limits and
   } });
   assert.equal(devCoupon.status, 201, JSON.stringify(devCoupon.data));
 
-  await req('/api/me/active-role', { method: 'POST', token: owner.token, body: { role: 'customer' } });
+  owner.token = (await req('/api/me/active-role', { method: 'POST', token: owner.token, body: { role: 'customer' } })).data.token;
   const redeemed = await req('/api/me/coupons/redeem', { method: 'POST', token: owner.token, body: { code: 'welcome50' } });
   assert.equal(redeemed.status, 200, JSON.stringify(redeemed.data));
   assert.equal(redeemed.data.fareCreditBalance, 40);
@@ -126,9 +126,9 @@ test('Worker coupons parity: developer CRUD, support denied, atomic redeem and f
   const captain = await wreq('/api/auth/register', { method: 'POST', body: { role: 'captain', name: 'captain', phone: '01077770004', password: 'password123', gender: 'male', vehicleType: 'taxi' } });
   await wreq(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: admin.data.token, body: { roles: ALL_ROLES } });
 
-  await wreq('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'support' } });
+  owner.data.token = (await wreq('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'support' } })).data.token;
   assert.equal((await wreq('/api/admin/coupons', { method: 'POST', token: owner.data.token, body: { code: 'NOPE1', title: 'لا', audience: 'both', rewardType: 'fare_credit', amount: 1 } })).status, 403);
-  await wreq('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'developer' } });
+  owner.data.token = (await wreq('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'developer' } })).data.token;
   const created = await wreq('/api/admin/coupons', { method: 'POST', token: owner.data.token, body: {
     code: 'FREE15', title: 'إعفاء رسوم', audience: 'captain', rewardType: 'fee_exempt_orders', amount: 15, maxRedemptions: 1,
   } });

@@ -1,6 +1,6 @@
 # API — كابتن انجوبيا
 
-كل الردود JSON. المصادقة إما Cookie آمن `ingobia_session` أو `Authorization: Bearer <token>` لتطبيق Android.
+كل الردود JSON. المصادقة إما Cookie آمن `__Host-ingobia_session` على HTTPS (الاسم القديم `ingobia_session` يُقرأ للترحيل ويُستخدم فقط في التطوير المحلي HTTP) أو `Authorization: Bearer <token>` لتطبيق Android. الجلسة 7 أيام خمول (تنزلق مع النشاط) وبحد أقصى مطلق 30 يومًا من الإنشاء؛ الدور الفعّال محفوظ لكل جلسة على حدة، وتبديل الدور يُدوّر الـtoken ويُلغي القديم (الرد يحمل `token` الجديد ويجب اعتماده)، وإلغاء أدوار أو إيقاف الحساب يحذف كل جلساته. CORS لأصول صريحة فقط (`https://ingobia.pages.dev` و`https://localhost`/`capacitor://localhost` لـCapacitor، وأي أصل إضافي بعينه في `CORS_ALLOWED_ORIGINS` دون wildcard أو نطاقات معاينة)، وأي طلب تعديل من متصفح بأصل غير مسموح يُرفض `403 code: origin_not_allowed` (طلبات Android بلا Origin وwebhooks الدفع الموقعة مستثناة).
 
 ## عام
 
@@ -22,7 +22,7 @@
 - `POST /api/auth/logout`
 - `POST /api/auth/google` — `{ idToken, role: customer|captain, referralCode? }`. يتحقق الخادم من توقيع Firebase ID token ومصدره وجمهوره وانتهائه عبر Google JWKS، ولا يثق ببريد أو معرّف يرسله العميل وحده. مستخدم جديد يُنشأ عميلًا أو كابتنًا بانتظار التحقق؛ لا يمكن إنشاء إدارة عبر Google. إذا كان البريد مرتبطًا بحساب كلمة مرور غير مرتبط بـ Google يرجع `409` مع `code: account_exists` دون ربط تلقائي؛ يسجل المستخدم دخوله أولًا ثم يربط Google من حسابه. عند الربط أثناء تسجيل الدخول يبقى دور الحساب الحالي كما هو.
 - `GET /api/me` — يشمل `unreadNotifications` و`user.consent` (`required/accepted/missing/needsConsent/currentVersions`) و`captainDocumentUploadsEnabled`. كما يشمل `user.role` (الدور الفعّال)، و`user.baseRole` (دور الحساب الأساسي الذي لا يتغير)، و`user.activeRole`، و`user.multiRoleEnabled`، و`user.grantedRoles`.
-- `POST /api/me/active-role` — `{ role: customer|captain|admin|support|developer }` لحساب مُنح تعدد الأدوار صراحة فقط؛ يرفض غير الممنوح بـ`403 code: role_switch_not_granted`، ويحفظ `active_role` ويسجل `role_switched` في التدقيق. التبديل لكابتن ينشئ محفظة النقاط إن غابت ويجعل التحقق `pending` إن كان `not_required`، ولا يتجاوز التحقق أو قواعد السلامة/النوع.
+- `POST /api/me/active-role` — `{ role: customer|captain|admin|support|developer }` لحساب مُنح تعدد الأدوار صراحة فقط؛ يرفض غير الممنوح بـ`403 code: role_switch_not_granted`، ويحفظ الدور في الجلسة الحالية فقط، ويُدوّر token الجلسة (القديم يموت فورًا والرد يحمل `token` الجديد) مع بقاء الحد المطلق 30 يومًا من إنشاء الجلسة الأصلي، ويسجل `role_switched` في التدقيق. جلسات الأجهزة الأخرى تحتفظ بدورها. التبديل لكابتن ينشئ محفظة النقاط إن غابت ويجعل التحقق `pending` إن كان `not_required`، ولا يتجاوز التحقق أو قواعد السلامة/النوع.
 - `POST /api/admin/users/:id/multi-role` — للإدارة فقط: `{ roles: [...], enabled?: boolean }` لمنح/إلغاء تعدد الأدوار مع إبقاء الدور الأساسي، وتسجيل `multi_role_granted|multi_role_revoked` في التدقيق. وضع `support` يقرأ المستخدمين/الطلبات/الشكاوى ويحل الشكاوى/النزاعات فقط دون مال أو أسرار؛ وضع `developer` يقرأ لوحة تقنية/تصدير/تدقيق/حالة مزودين دون قيم أسرار، وتعديله الوحيد إنشاء/تعديل/حذف الكوبونات؛ وضع `admin` كامل.
 - `POST /api/me/consent` — `{ versions: { privacy, customerTerms|captainGuide } }`؛ يقبل النسخ الحالية فقط ويسجل الموافقة والتدقيق.
 - `GET /api/me/complaints` — شكاوى صاحب الحساب مع `slaDueAt/firstResponseAt/slaState` (`on_time|due_soon|overdue|closed`)؛ الهدف التشغيلي 72 ساعة.

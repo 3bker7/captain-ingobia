@@ -48,7 +48,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires_at TIMESTAMPTZ NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  active_role TEXT CHECK(active_role IS NULL OR active_role IN ('customer','captain','admin','support','developer')),
+  last_seen_at TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS orders (

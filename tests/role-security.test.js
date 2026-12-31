@@ -20,7 +20,11 @@ async function scenario(req, adminCreds) {
   assert.equal(order.status, 201, JSON.stringify(order.data));
   const complaint = await req(`/api/orders/${order.data.order.id}/complaint`, { method: 'POST', token: customer.data.token, body: { category: 'dispute', details: 'نزاع يحتاج مراجعة' } });
   assert.equal(complaint.status, 201, JSON.stringify(complaint.data));
-  const switchRole = (role) => req('/api/me/active-role', { method: 'POST', token: staff.data.token, body: { role } });
+  const switchRole = async (role) => {
+    const result = await req('/api/me/active-role', { method: 'POST', token: staff.data.token, body: { role } });
+    if (result.data.token) staff.data.token = result.data.token; // rotation
+    return result;
+  };
 
   await switchRole('support');
   // No general order PII read (IDOR), even though complaint exists.

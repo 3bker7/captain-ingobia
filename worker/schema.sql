@@ -42,7 +42,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id),
   expires_at TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  active_role TEXT CHECK(active_role IS NULL OR active_role IN ('customer','captain','admin','support','developer')),
+  last_seen_at TEXT
 );
 CREATE TABLE IF NOT EXISTS orders (
   id TEXT PRIMARY KEY,
@@ -289,3 +291,11 @@ CREATE TABLE IF NOT EXISTS delivery_confirmation_codes (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_codes_one_active ON delivery_confirmation_codes(order_id) WHERE status='active';
 CREATE INDEX IF NOT EXISTS idx_delivery_codes_order_created ON delivery_confirmation_codes(order_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS rate_limit_counters (
+  bucket TEXT NOT NULL, key_hash TEXT NOT NULL,
+  window_start INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0 CHECK(count >= 0),
+  reset_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY(bucket, key_hash, window_start)
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_reset ON rate_limit_counters(reset_at);

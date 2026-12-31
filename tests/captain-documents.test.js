@@ -183,14 +183,14 @@ test('Worker captain documents parity, self-review block, quota and rate limit',
   });
   assert.equal(result.status, 200, JSON.stringify(result.data));
   result = await setup.req('/api/me/active-role', { method: 'POST', token: captain.token, body: { role: 'captain' } });
-  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.equal(result.status, 200, JSON.stringify(result.data)); captain.token = result.data.token;
   result = await setup.req('/api/me/documents', { method: 'POST', token: captain.token, body: {
     documentType: 'vehicle_photo', dataUrl: pngDataUrl(), fileName: 'self.png',
   } });
   assert.equal(result.status, 201, JSON.stringify(result.data));
   const selfDocument = result.data.document;
   result = await setup.req('/api/me/active-role', { method: 'POST', token: captain.token, body: { role: 'admin' } });
-  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.equal(result.status, 200, JSON.stringify(result.data)); captain.token = result.data.token;
   for (const [pathname, options] of [
     [`/api/admin/documents/${selfDocument.id}`, {}],
     [`/api/admin/documents/${selfDocument.id}/review`, { method: 'POST', body: { status: 'approved' } }],

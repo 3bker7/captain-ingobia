@@ -21,7 +21,10 @@ export const DEFAULT_FEE_TIERS = [
   { minFare: 50, maxFare: 100, fee: 10 },
   { minFare: 101, maxFare: 200, fee: 15 },
 ];
-const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
+export const SESSION_IDLE_MS = 1000 * 60 * 60 * 24 * 7;
+export const SESSION_ABSOLUTE_MS = 1000 * 60 * 60 * 24 * 30;
+const SESSION_COOKIE = '__Host-ingobia_session';
+const LEGACY_SESSION_COOKIE = 'ingobia_session';
 export const SWITCHABLE_ROLES = ['customer', 'captain', 'admin', 'support', 'developer'];
 export const PRIVILEGED_ROLES = ['admin', 'support', 'developer'];
 export function grantedRoles(user) {
@@ -32,20 +35,22 @@ export function grantedRoles(user) {
   return [...new Set(parsed.filter((role) => SWITCHABLE_ROLES.includes(role)))];
 }
 export function baseRole(user) { return user?.base_role || user?.role || 'customer'; }
-export function effectiveRole(user) {
+export function effectiveRole(user, sessionRole) {
   if (!user) return null;
   const granted = grantedRoles(user);
+  if (SWITCHABLE_ROLES.includes(sessionRole)
+    && (sessionRole === baseRole(user) || granted.includes(sessionRole))) return sessionRole;
   return granted.includes(user.active_role) ? user.active_role : baseRole(user);
 }
-export function withEffectiveRole(user) {
+export function withEffectiveRole(user, sessionRole) {
   if (!user) return null;
-  return { ...user, base_role: baseRole(user), role: effectiveRole(user) };
+  const role = effectiveRole(user, sessionRole);
+  return { ...user, base_role: baseRole(user), role, active_role: role };
 }
 export function hasGrantedRole(user, role) {
   return baseRole(user) === role || grantedRoles(user).includes(role);
 }
 const MAX_JSON_BYTES = 3_500_000;
-const rateBuckets = new Map();
 export const APP_VERSION = '0.1.0';
 export const androidAppConfig = (env = {}) => ({
   latestVersionCode: Number(env.ANDROID_LATEST_VERSION_CODE || 4),
@@ -67,6 +72,11 @@ export const RATE_LIMITS = {
   'delivery-code': { limit: 15, windowMs: 15 * 60 * 1000 },
   'delivery-code-verify': { limit: 15, windowMs: 15 * 60 * 1000 },
   'captain-document-upload': { limit: 12, windowMs: 60 * 60 * 1000 },
+  'coupon-redeem': { limit: 10, windowMs: 15 * 60 * 1000 },
+  complaint: { limit: 10, windowMs: 60 * 60 * 1000 },
+  'fcm-device': { limit: 30, windowMs: 60 * 60 * 1000 },
+  export: { limit: 5, windowMs: 60 * 60 * 1000 },
+  'admin-export': { limit: 10, windowMs: 60 * 60 * 1000 },
 };
 const requestIds = new WeakMap();
 const requestEnvs = new WeakMap();
@@ -373,16 +383,40 @@ export function customerScore(stats = {}) {
   return trustProfile({ ...stats, roleCompletedOrders: completed }, 'customer').score ?? 0;
 }
 
-export function allowedCorsOrigin(origin, env = {}) {
-  if (!origin) return null;
-  const configured = String(env.CORS_ALLOWED_ORIGINS || '').split(',').map((v) => v.trim()).filter(Boolean);
-  if (origin === 'https://ingobia.pages.dev' || /^https:\/\/[a-z0-9-]+\.ingobia\.pages\.dev$/.test(origin) || configured.includes(origin)) return origin;
+// Explicit origins only: no wildcard/preview-subdomain trust. Extra exact
+// origins go in CORS_ALLOWED_ORIGINS. https://localhost +
+// capacitor://localhost are Capacitor WebView origins (Bearer auth);
+// http://localhost:* only outside production.
+const EXPLICIT_CORS_ORIGINS = new Set([
+  'https://ingobia.pages.dev', 'https://localhost', 'capacitor://localhost',
+]);
+function isExactOrigin(value) {
+  if (value === 'capacitor://localhost') return true; // opaque URL origin
   try {
+    const url = new URL(value);
+    if (url.origin !== value) return false;
+    return url.protocol === 'https:' || url.protocol === 'capacitor:'
+      || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname));
+  } catch { return false; }
+}
+export function allowedCorsOrigin(origin, env = {}) {
+  if (!origin || !isExactOrigin(origin)) return null;
+  if (EXPLICIT_CORS_ORIGINS.has(origin)) return origin;
+  const configured = String(env.CORS_ALLOWED_ORIGINS || '').split(',').map((v) => v.trim()).filter(Boolean);
+  if (configured.includes(origin)) return origin;
+  const environment = String(env.ENVIRONMENT || env.NODE_ENV || 'production').toLowerCase();
+  if (['development', 'dev', 'test', 'local'].includes(environment)) {
     const url = new URL(origin);
-    if ((url.hostname === 'localhost' || url.hostname === '127.0.0.1')
-      && (url.protocol === 'http:' || url.protocol === 'https:')) return origin;
-  } catch { /* invalid origin */ }
+    if (['localhost', '127.0.0.1'].includes(url.hostname)
+      && ['http:', 'https:'].includes(url.protocol)) return origin;
+  }
   return null;
+}
+export function mutationOriginAllowed(method, pathname, origin, env = {}) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true;
+  if (!origin) return true;
+  if (/^\/api\/webhooks\//.test(pathname)) return true;
+  return Boolean(allowedCorsOrigin(origin, env));
 }
 
 const encoder = new TextEncoder();
@@ -895,6 +929,11 @@ async function ensureSeedDataOnce(db, env) {
     attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5,
     expires_at TEXT NOT NULL, consumed_at TEXT, locked_at TEXT,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS rate_limit_counters (
+    bucket TEXT NOT NULL, key_hash TEXT NOT NULL,
+    window_start INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0,
+    reset_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    PRIMARY KEY(bucket, key_hash, window_start))`, []]);
   await db.batch(schemaStatements);
   const columnDefinitions = [
     ['users', 'gender', 'TEXT'], ['users', 'order_suspended_until', 'TEXT'],
@@ -914,6 +953,7 @@ async function ensureSeedDataOnce(db, env) {
     ['complaints','resolution_outcome','TEXT'], ['complaints','resolved_by','TEXT'], ['complaints','resolved_at','TEXT'], ['complaints','sla_due_at','TEXT'], ['complaints','first_response_at','TEXT'], ['complaints','assigned_to','TEXT'], ['complaints','assigned_at','TEXT'], ['users','deleted_at','TEXT'], ['users','trust_probation_until','TEXT'], ['users','trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['users','trust_restriction_reason','TEXT'], ['users','multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['users','granted_roles','TEXT'], ['users','active_role','TEXT'], ['users','fare_credit_balance',"REAL NOT NULL DEFAULT 0"], ['orders','fare_credit_applied',"REAL NOT NULL DEFAULT 0"], ['coupon_redemptions','idempotency_key','TEXT'],
     ['captain_documents','expires_at','TEXT'], ['captain_documents','superseded_at','TEXT'],
     ['captain_documents','image_width','INTEGER'], ['captain_documents','image_height','INTEGER'],
+    ['sessions','active_role','TEXT'], ['sessions','last_seen_at','TEXT'],
   ];
   const existingColumns = new Set((await db.all(`SELECT 'users' tbl,name FROM pragma_table_info('users')
     UNION ALL SELECT 'orders',name FROM pragma_table_info('orders')
@@ -921,14 +961,20 @@ async function ensureSeedDataOnce(db, env) {
     UNION ALL SELECT 'notifications',name FROM pragma_table_info('notifications')
     UNION ALL SELECT 'complaints',name FROM pragma_table_info('complaints')
     UNION ALL SELECT 'coupon_redemptions',name FROM pragma_table_info('coupon_redemptions')
-    UNION ALL SELECT 'captain_documents',name FROM pragma_table_info('captain_documents')`))
+    UNION ALL SELECT 'captain_documents',name FROM pragma_table_info('captain_documents')
+    UNION ALL SELECT 'sessions',name FROM pragma_table_info('sessions')`))
     .map((c) => `${c.tbl}.${c.name}`));
   const alterStatements = columnDefinitions
     .filter(([table, column]) => !existingColumns.has(`${table}.${column}`))
     .map(([table, column, definition]) => [`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`, []]);
   if (alterStatements.length) await db.batch(alterStatements);
+  const idleCap = new Date(Date.now() + SESSION_IDLE_MS).toISOString();
+  await db.run(`UPDATE sessions SET last_seen_at=created_at,
+    expires_at=CASE WHEN expires_at>? THEN ? ELSE expires_at END
+    WHERE last_seen_at IS NULL`, idleCap, idleCap);
   await db.batch([
     ['CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_reset ON rate_limit_counters(reset_at)', []],
     ['CREATE INDEX IF NOT EXISTS idx_audit_entity_created ON audit_log(entity, entity_id, created_at DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders(customer_id, created_at DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_orders_captain_created ON orders(captain_id, created_at DESC)', []],
@@ -1056,35 +1102,66 @@ function cookieValue(request, name) {
   const found = cookies.find((c) => c.startsWith(`${name}=`));
   return found ? decodeURIComponent(found.slice(name.length + 1)) : null;
 }
-function rateLimit(request, bucket, subject = '') {
-  // Best effort only: Workers isolates are ephemeral and distributed. Use
-  // Cloudflare WAF/rate-limit rules for a global production limit.
+function sessionCookieValue(request) {
+  return cookieValue(request, SESSION_COOKIE) || cookieValue(request, LEGACY_SESSION_COOKIE);
+}
+function sessionToken(request) { return bearerToken(request) || sessionCookieValue(request); }
+function sessionCookie(request, token) {
+  const secure = new URL(request.url).protocol === 'https:';
+  const name = secure ? SESSION_COOKIE : LEGACY_SESSION_COOKIE;
+  return `${name}=${token}; HttpOnly; Path=/; Max-Age=${SESSION_ABSOLUTE_MS / 1000}; SameSite=Lax${secure ? '; Secure' : ''}`;
+}
+function clearSessionCookies(request) {
+  const secure = new URL(request.url).protocol === 'https:';
+  return [
+    `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax; Secure`,
+    `${LEGACY_SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${secure ? '; Secure' : ''}`,
+  ];
+}
+async function rateLimit(ctx, request, bucket, subject = '') {
+  // Durable D1 counters (not isolate memory): limits survive isolate churn
+  // and are shared across isolates. Cloudflare WAF remains a second layer.
   const config = RATE_LIMITS[bucket] || { limit: 100, windowMs: 15 * 60 * 1000 };
-  const ip = request.headers.get('CF-Connecting-IP')
-    || request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim()
-    || 'local';
-  const key = `${bucket}:${ip}:${subject}`;
+  // Only Cloudflare's own connecting-IP header is the network dimension;
+  // X-Forwarded-For is client-spoofable and is never used as a fallback.
+  const ip = String(request.headers.get('CF-Connecting-IP') || 'unknown').replace(/^::ffff:/, '');
+  const subjectText = String(subject || '').trim().slice(0, 200);
+  // Composite dimensions, each enforced: subject (user / identity /
+  // provider / user:order / user:device) survives IP rotation, and
+  // subject+network stops one network hammering many subjects. Anonymous
+  // buckets have only the network dimension. Keys are hashed; no raw IP
+  // or subject is stored.
+  const dimensions = subjectText
+    ? [`subject:${subjectText}`, `network:${ip}:${subjectText}`]
+    : [`network:${ip}:anonymous`];
   const now = Date.now();
-  const current = rateBuckets.get(key) || { count: 0, reset: now + config.windowMs };
-  if (now > current.reset) {
-    current.count = 0;
-    current.reset = now + config.windowMs;
-  }
-  current.count += 1;
-  rateBuckets.set(key, current);
-  if (rateBuckets.size > 10_000) {
-    for (const [candidate, value] of rateBuckets) if (now > value.reset) rateBuckets.delete(candidate);
-    if (rateBuckets.size > 10_000) rateBuckets.clear();
+  const windowStart = Math.floor(now / config.windowMs) * config.windowMs;
+  const resetAt = windowStart + config.windowMs;
+  // Bounded expiry cleanup only; active counters are never cleared.
+  await ctx.db.run(`WITH expired AS (
+      SELECT bucket, key_hash, window_start FROM rate_limit_counters
+      WHERE reset_at <= ? ORDER BY reset_at LIMIT 100)
+    DELETE FROM rate_limit_counters
+    WHERE (bucket, key_hash, window_start) IN (SELECT bucket, key_hash, window_start FROM expired)`, now);
+  let highest = 0;
+  for (const dimension of dimensions) {
+    const row = await ctx.db.one(`INSERT INTO rate_limit_counters(bucket,key_hash,window_start,count,reset_at,updated_at)
+      VALUES(?,?,?,1,?,?)
+      ON CONFLICT(bucket,key_hash,window_start)
+      DO UPDATE SET count=count+1, updated_at=excluded.updated_at
+      RETURNING count`,
+      bucket, await sha256Hex(`${bucket}:${dimension}`), windowStart, resetAt, now);
+    highest = Math.max(highest, Number(row?.count || 0));
   }
   const info = {
     limit: config.limit,
-    remaining: Math.max(0, config.limit - current.count),
-    reset: Math.ceil(current.reset / 1000),
+    remaining: Math.max(0, config.limit - highest),
+    reset: Math.ceil(resetAt / 1000),
   };
-  if (current.count > config.limit) {
+  if (highest > config.limit) {
     const error = httpError(429, 'محاولات كثيرة، حاول لاحقًا');
     error.code = 'rate_limited';
-    error.retryAfter = Math.max(1, Math.ceil((current.reset - now) / 1000));
+    error.retryAfter = Math.max(1, Math.ceil((resetAt - now) / 1000));
     error.rateLimit = info;
     throw error;
   }
@@ -2193,32 +2270,45 @@ class ApiContext {
     return true;
   }
   async authenticate() {
-    const token = bearerToken(this.request) || cookieValue(this.request, 'ingobia_session');
+    const token = sessionToken(this.request);
     if (!token) return null;
-    const sessionUser = await this.db.one(
-      `SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
-       WHERE s.token_hash=? AND s.expires_at>?`, await sha256Hex(token), nowIso(),
+    const tokenHash = await sha256Hex(token);
+    const row = await this.db.one(
+      `SELECT u.*, s.active_role AS session_active_role, s.created_at AS session_created_at,
+              s.expires_at AS session_expires_at, s.last_seen_at AS session_last_seen_at
+       FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`, tokenHash,
     );
-    this.user = sessionUser ? withEffectiveRole(sessionUser) : null;
+    if (!row) return null;
+    const now = Date.now();
+    const absoluteExpiry = Date.parse(row.session_created_at) + SESSION_ABSOLUTE_MS;
+    if (Date.parse(row.session_expires_at) <= now || absoluteExpiry <= now
+      || row.status !== 'active' || row.deleted_at) {
+      await this.db.run('DELETE FROM sessions WHERE token_hash=?', tokenHash);
+      return null;
+    }
+    if (!row.session_last_seen_at || now - Date.parse(row.session_last_seen_at) > 60 * 60 * 1000) {
+      await this.db.run('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?',
+        nowIso(), new Date(Math.min(now + SESSION_IDLE_MS, absoluteExpiry)).toISOString(), tokenHash);
+    }
+    const { session_active_role, session_created_at, session_expires_at, session_last_seen_at, ...account } = row;
+    this.user = withEffectiveRole(account, session_active_role);
     return this.user;
   }
   async sendAuth(rawUser, status) {
     const user = withEffectiveRole(rawUser);
     const token = base64Url(crypto.getRandomValues(new Uint8Array(32)));
-    const expires = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+    const expires = new Date(Date.now() + SESSION_IDLE_MS).toISOString();
     const [publicUser, points] = await Promise.all([
       this.publicUser(user),
       user.role === 'captain' ? this.pointState(user.id) : null,
-      this.db.run('INSERT INTO sessions VALUES(?,?,?,?)', await sha256Hex(token), user.id, expires, nowIso()),
+      this.db.run('INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at) VALUES(?,?,?,?,?,?)',
+        await sha256Hex(token), user.id, expires, nowIso(), user.role, nowIso()),
     ]);
-    const secure = new URL(this.request.url).protocol === 'https:' ? '; Secure' : '';
     return json(this.request, status, {
       user: publicUser,
       token,
       points,
-    }, {
-      'Set-Cookie': `ingobia_session=${token}; HttpOnly; Path=/; Max-Age=${SESSION_TTL_MS / 1000}; SameSite=Lax${secure}`,
-    });
+    }, { 'Set-Cookie': sessionCookie(this.request, token) });
   }
 }
 
@@ -2232,7 +2322,14 @@ export async function handleRequest(request, env = {}) {
   const method = request.method.toUpperCase();
 
   if (method === 'OPTIONS') {
+    const origin = request.headers.get('Origin');
+    if (origin && !allowedCorsOrigin(origin, env)) {
+      return json(request, 403, { error: 'مصدر الطلب غير مسموح', code: 'origin_not_allowed' }, {}, env);
+    }
     return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+  }
+  if (!mutationOriginAllowed(method, pathname, request.headers.get('Origin'), env)) {
+    return json(request, 403, { error: 'مصدر الطلب غير مسموح', code: 'origin_not_allowed' }, {}, env);
   }
   if (!pathname.startsWith('/api/')) {
     return json(request, 404, { error: 'المسار غير موجود' });
@@ -2280,7 +2377,7 @@ export async function handleRequest(request, env = {}) {
 
   const paymentWebhook = pathname.match(/^\/api\/webhooks\/payment\/([a-z0-9_-]+)$/i);
   if (method === 'POST' && paymentWebhook) {
-    rateLimit(request, 'webhook', paymentWebhook[1].toLowerCase());
+    await rateLimit(ctx, request, 'webhook', paymentWebhook[1].toLowerCase());
     const provider = paymentWebhook[1].toLowerCase();
     const status = ctx.providers.payment;
     if (!status.configured || status.provider !== provider) {
@@ -2343,7 +2440,7 @@ export async function handleRequest(request, env = {}) {
   }
 
   if (method === 'POST' && pathname === '/api/auth/register') {
-    rateLimit(request, 'register');
+    await rateLimit(ctx, request, 'register');
     const role = body.role;
     if (!['customer', 'captain'].includes(role)) throw httpError(422, 'اختر عميل أو كابتن', 'google_role_invalid');
     const name = String(body.name || '').trim();
@@ -2390,9 +2487,9 @@ export async function handleRequest(request, env = {}) {
   }
 
   if (method === 'POST' && pathname === '/api/auth/login') {
-    rateLimit(request, 'login');
+    await rateLimit(ctx, request, 'login');
     const identifier = String(body.identifier || body.phone || body.email || '').trim();
-    rateLimit(request, 'login-identity', (await sha256Hex(identifier.toLowerCase())).slice(0, 24));
+    await rateLimit(ctx, request, 'login-identity', (await sha256Hex(identifier.toLowerCase())).slice(0, 24));
     const found = await ctx.db.one(
       'SELECT * FROM users WHERE phone=? OR email=?',
       identifier.replace(/[\s-]/g, ''), identifier.toLowerCase(),
@@ -2406,7 +2503,7 @@ export async function handleRequest(request, env = {}) {
     return ctx.sendAuth(found, 200);
   }
   if (method === 'POST' && pathname === '/api/auth/google') {
-    rateLimit(request, 'google');
+    await rateLimit(ctx, request, 'google');
     const identity = await verifyFirebaseGoogleIdToken(body.idToken, {
       projectId: env.FIREBASE_PROJECT_ID || 'captain-ingobia',
       jwks: env.FIREBASE_JWKS || null,
@@ -2561,12 +2658,10 @@ export async function handleRequest(request, env = {}) {
         ]);
       }
     }
-    const token = bearerToken(request) || cookieValue(request, 'ingobia_session');
+    const token = sessionToken(request);
     if (token) await ctx.db.run('DELETE FROM sessions WHERE token_hash=?', await sha256Hex(token));
     if (user) await ctx.audit(user.id, 'user', user.id, 'logout', {});
-    return json(request, 200, { ok: true }, {
-      'Set-Cookie': 'ingobia_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax',
-    });
+    return json(request, 200, { ok: true }, { 'Set-Cookie': clearSessionCookies(request) });
   }
   if (method === 'POST' && pathname === '/api/me/active-role') {
     ctx.requireRole(SWITCHABLE_ROLES);
@@ -2578,7 +2673,15 @@ export async function handleRequest(request, env = {}) {
       throw error;
     }
     const previousRole = user.role;
+    const rotatedToken = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const currentHash = await sha256Hex(sessionToken(request) || '');
+    const current = await ctx.db.one('SELECT * FROM sessions WHERE token_hash=?', currentHash);
+    const createdAt = current?.created_at || nowIso();
+    const idleExpiry = Math.min(Date.now() + SESSION_IDLE_MS, Date.parse(createdAt) + SESSION_ABSOLUTE_MS);
     const statements = [
+      ['DELETE FROM sessions WHERE token_hash=?', [currentHash]],
+      ['INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at) VALUES(?,?,?,?,?,?)',
+        [await sha256Hex(rotatedToken), user.id, new Date(idleExpiry).toISOString(), createdAt, nextRole, nowIso()]],
       ['UPDATE users SET active_role=? WHERE id=?', [nextRole, user.id]],
     ];
     if (nextRole === 'captain') {
@@ -2589,12 +2692,13 @@ export async function handleRequest(request, env = {}) {
       [newId('aud'), user.id, 'user', user.id, 'role_switched',
         JSON.stringify({ from: previousRole, to: nextRole, baseRole: baseRole(user) }), nowIso()]]);
     await ctx.db.batch(statements);
-    const updated = withEffectiveRole(await ctx.db.one('SELECT * FROM users WHERE id=?', user.id));
+    const updated = withEffectiveRole(await ctx.db.one('SELECT * FROM users WHERE id=?', user.id), nextRole);
     ctx.user = updated;
     return json(request, 200, {
       user: await ctx.publicUser(updated),
+      token: rotatedToken,
       points: updated.role === 'captain' ? await ctx.pointState(updated.id) : null,
-    });
+    }, { 'Set-Cookie': sessionCookie(request, rotatedToken) });
   }
   if (method === 'GET' && pathname === '/api/me') {
     ctx.requireRole(SWITCHABLE_ROLES);
@@ -2615,6 +2719,7 @@ export async function handleRequest(request, env = {}) {
   }
   if (method === 'POST' && pathname === '/api/me/coupons/redeem') {
     ctx.requireRole(['customer','captain']);
+    await rateLimit(ctx, request, 'coupon-redeem', user.id);
     const code = String(body.code || '').trim().toUpperCase();
     const idempotencyKey = String(request.headers.get('Idempotency-Key') || body.idempotencyKey || '').trim() || null;
     if (idempotencyKey && !/^[A-Za-z0-9._:-]{8,160}$/.test(idempotencyKey)) throw httpError(422, 'مفتاح منع تكرار تفعيل الكوبون غير صحيح', 'idempotency_key_invalid');
@@ -2673,8 +2778,8 @@ export async function handleRequest(request, env = {}) {
   }
   if(method==='POST'&&pathname==='/api/me/consent'){ctx.requireRole(['customer','captain']);const versions=body.versions||{};const before=await ctx.consentState(user);for(const d of before.required)if(versions[d]!==LEGAL_DOCUMENTS[d].version)throw httpError(409,'تغيرت نسخة البنود، راجعها ثم وافق على النسخة الحالية');await ctx.recordConsent(user.id,user.role,'profile');await ctx.audit(user.id,'consent',user.id,'accepted_current_versions',{versions});return json(request,200,{consent:await ctx.consentState(user)});}
   if(method==='GET'&&pathname==='/api/me/complaints'){ctx.requireRole(SWITCHABLE_ROLES);const rows=await ctx.db.all('SELECT * FROM complaints WHERE reporter_id=? ORDER BY created_at DESC LIMIT 100',user.id);return json(request,200,{complaints:rows.map(c=>ctx.complaintView(c))});}
-  if(method==='GET'&&pathname==='/api/me/export'){ctx.requireRole(SWITCHABLE_ROLES);rateLimit(request,'admin',user.id);const payload=await ctx.accountExport(user);await ctx.audit(user.id,'user',user.id,'data_exported',{orders:payload.orders.length,complete:true});return json(request,200,payload,{'Content-Disposition':'attachment; filename="ingobia-my-data.json"','Cache-Control':'no-store'});}
-  if(method==='POST'&&pathname==='/api/me/delete-account'){ctx.requireRole(['customer','captain']);if(String(body.confirmation||'')!=='حذف حسابي')throw httpError(422,'اكتب «حذف حسابي» للتأكيد');const blockers=await ctx.deletionBlockers(user);if(blockers.length){const e=httpError(409,blockers[0].message,blockers[0].code);e.blockers=blockers;throw e;}await ctx.db.batch([['DELETE FROM notification_deliveries WHERE user_id=? OR device_id IN (SELECT id FROM push_devices WHERE user_id=?) OR notification_id IN (SELECT id FROM notifications WHERE user_id=?)',[user.id,user.id,user.id]],['DELETE FROM notifications WHERE user_id=?',[user.id]],['DELETE FROM push_devices WHERE user_id=?',[user.id]],['DELETE FROM sessions WHERE user_id=?',[user.id]],['DELETE FROM auth_identities WHERE user_id=?',[user.id]],['DELETE FROM saved_passengers WHERE owner_id=?',[user.id]],['DELETE FROM saved_addresses WHERE owner_id=?',[user.id]],['DELETE FROM captain_documents WHERE captain_id=?',[user.id]],['DELETE FROM phone_verification_challenges WHERE user_id=?',[user.id]],['DELETE FROM point_wallets WHERE captain_id=? AND balance=0',[user.id]],['UPDATE orders SET passenger_name=NULL,passenger_phone=NULL,recipient_name=NULL,recipient_phone=NULL,invoice_data=NULL WHERE customer_id=? OR captain_id=?',[user.id,user.id]],[`UPDATE users SET name='حساب محذوف',phone=?,email=NULL,password_hash=?,status='deleted',deleted_at=?,vehicle_type=NULL,vehicle_plate=NULL,gender=NULL,verification_document_reference=NULL,verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL,referral_code=NULL,referred_by=NULL,order_suspended_until=NULL,suspension_reason=NULL,trust_probation_until=NULL,trust_restriction='none',trust_restriction_reason=NULL,phone_verified_at=NULL,phone_verification_status='unverified',multi_role_enabled=0,granted_roles=NULL,active_role=NULL WHERE id=?`,[`deleted:${user.id}`,`deleted:${bytesToHex(crypto.getRandomValues(new Uint8Array(24)))}`,nowIso(),user.id]]]);await ctx.audit(user.id,'user',user.id,'account_deleted_anonymized',{retained:'order_financial_audit_records'});return json(request,200,{ok:true,deleted:true},{'Set-Cookie':'ingobia_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax','Cache-Control':'no-store'});}
+  if(method==='GET'&&pathname==='/api/me/export'){ctx.requireRole(SWITCHABLE_ROLES);await rateLimit(ctx, request,'export',user.id);const payload=await ctx.accountExport(user);await ctx.audit(user.id,'user',user.id,'data_exported',{orders:payload.orders.length,complete:true});return json(request,200,payload,{'Content-Disposition':'attachment; filename="ingobia-my-data.json"','Cache-Control':'no-store'});}
+  if(method==='POST'&&pathname==='/api/me/delete-account'){ctx.requireRole(['customer','captain']);if(String(body.confirmation||'')!=='حذف حسابي')throw httpError(422,'اكتب «حذف حسابي» للتأكيد');const blockers=await ctx.deletionBlockers(user);if(blockers.length){const e=httpError(409,blockers[0].message,blockers[0].code);e.blockers=blockers;throw e;}await ctx.db.batch([['DELETE FROM notification_deliveries WHERE user_id=? OR device_id IN (SELECT id FROM push_devices WHERE user_id=?) OR notification_id IN (SELECT id FROM notifications WHERE user_id=?)',[user.id,user.id,user.id]],['DELETE FROM notifications WHERE user_id=?',[user.id]],['DELETE FROM push_devices WHERE user_id=?',[user.id]],['DELETE FROM sessions WHERE user_id=?',[user.id]],['DELETE FROM auth_identities WHERE user_id=?',[user.id]],['DELETE FROM saved_passengers WHERE owner_id=?',[user.id]],['DELETE FROM saved_addresses WHERE owner_id=?',[user.id]],['DELETE FROM captain_documents WHERE captain_id=?',[user.id]],['DELETE FROM phone_verification_challenges WHERE user_id=?',[user.id]],['DELETE FROM point_wallets WHERE captain_id=? AND balance=0',[user.id]],['UPDATE orders SET passenger_name=NULL,passenger_phone=NULL,recipient_name=NULL,recipient_phone=NULL,invoice_data=NULL WHERE customer_id=? OR captain_id=?',[user.id,user.id]],[`UPDATE users SET name='حساب محذوف',phone=?,email=NULL,password_hash=?,status='deleted',deleted_at=?,vehicle_type=NULL,vehicle_plate=NULL,gender=NULL,verification_document_reference=NULL,verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL,referral_code=NULL,referred_by=NULL,order_suspended_until=NULL,suspension_reason=NULL,trust_probation_until=NULL,trust_restriction='none',trust_restriction_reason=NULL,phone_verified_at=NULL,phone_verification_status='unverified',multi_role_enabled=0,granted_roles=NULL,active_role=NULL WHERE id=?`,[`deleted:${user.id}`,`deleted:${bytesToHex(crypto.getRandomValues(new Uint8Array(24)))}`,nowIso(),user.id]]]);await ctx.audit(user.id,'user',user.id,'account_deleted_anonymized',{retained:'order_financial_audit_records'});return json(request,200,{ok:true,deleted:true},{'Set-Cookie':clearSessionCookies(request),'Cache-Control':'no-store'});}
   if(pathname==='/api/me/documents'&&method==='GET'){
     ctx.requireRole(['captain']);
     const state=await ctx.captainDocumentState(user);
@@ -2684,7 +2789,7 @@ export async function handleRequest(request, env = {}) {
   if(pathname==='/api/me/documents'&&method==='POST'){
     ctx.requireRole(['captain']);
     if(!ctx.captainDocumentUploadsEnabled()){const e=httpError(503,'رفع صور المستندات غير مفعل بعد');e.code='document_uploads_not_enabled';throw e;}
-    rateLimit(request,'captain-document-upload',user.id);
+    await rateLimit(ctx, request,'captain-document-upload',user.id);
     const doc=await ctx.validateCaptainDocument(body);const docId=newId('doc');
     await ctx.expireCaptainDocuments(user.id);
     const quota=await ctx.db.one('SELECT COUNT(*) c,COALESCE(SUM(size_bytes),0) bytes FROM captain_documents WHERE captain_id=?',user.id);
@@ -2736,7 +2841,7 @@ export async function handleRequest(request, env = {}) {
   }
 
   if (method === 'POST' && pathname === '/api/me/phone/verification/start') {
-    ctx.requireRole(SWITCHABLE_ROLES); rateLimit(request, 'phone-verification', user.id);
+    ctx.requireRole(SWITCHABLE_ROLES); await rateLimit(ctx, request, 'phone-verification', user.id);
     const phoneE164 = normalizeEgyptPhone(body.phone || user.phone);
     if (!phoneE164) throw httpError(422, 'اكتب رقم هاتف مصري صحيح');
     const status = ctx.providers.phoneVerification;
@@ -2756,7 +2861,7 @@ export async function handleRequest(request, env = {}) {
       message: status.configured ? 'طلب التحقق مسجل بانتظار تفعيل مزود الرسائل.' : 'طلب التحقق مسجل بانتظار مراجعة الإدارة؛ لم يُرسل رمز بعد.' });
   }
   if (method === 'POST' && pathname === '/api/me/phone/verification/verify') {
-    ctx.requireRole(SWITCHABLE_ROLES); rateLimit(request, 'phone-verification', user.id);
+    ctx.requireRole(SWITCHABLE_ROLES); await rateLimit(ctx, request, 'phone-verification', user.id);
     const challenge = await ctx.db.one('SELECT * FROM phone_verification_challenges WHERE id=? AND user_id=?', String(body.challengeId || ''), user.id);
     if (!challenge) throw httpError(404, 'طلب التحقق غير موجود');
     if (challenge.status === 'verified') return json(request, 200, { ok: true, status: 'verified' });
@@ -2784,6 +2889,7 @@ export async function handleRequest(request, env = {}) {
     ctx.requireRole(SWITCHABLE_ROLES);
     const device = await validatePushDevice(body);
     if (!device.ok) throw httpError(422, device.error);
+    await rateLimit(ctx, request, 'fcm-device', `${user.id}:${device.tokenHash}`);
     const existing = await ctx.db.one('SELECT * FROM push_devices WHERE token_hash=?', device.tokenHash);
     const deviceId = existing?.id || newId('dev');
     if (existing && existing.user_id !== user.id) {
@@ -2807,6 +2913,7 @@ export async function handleRequest(request, env = {}) {
     ctx.requireRole(SWITCHABLE_ROLES);
     const device = await validatePushDevice(body);
     if (!device.ok) throw httpError(422, device.error);
+    await rateLimit(ctx, request, 'fcm-device', `${user.id}:${device.tokenHash}`);
     const existing = await ctx.db.one('SELECT * FROM push_devices WHERE token_hash=? AND user_id=?', device.tokenHash, user.id);
     if (existing) await ctx.db.batch([
       [`UPDATE notification_deliveries SET status='cancelled', next_attempt_at=NULL,
@@ -2820,6 +2927,7 @@ export async function handleRequest(request, env = {}) {
   const pushDeviceMatch = pathname.match(/^\/api\/me\/push-devices\/([^/]+)$/);
   if (method === 'DELETE' && pushDeviceMatch) {
     ctx.requireRole(SWITCHABLE_ROLES);
+    await rateLimit(ctx, request, 'fcm-device', `${user.id}:${pushDeviceMatch[1]}`);
     const changed = await ctx.db.run("UPDATE push_devices SET status='disabled', updated_at=? WHERE id=? AND user_id=?", nowIso(), pushDeviceMatch[1], user.id);
     if (!changesOf(changed)) throw httpError(404, 'جهاز الإشعارات غير موجود');
     await ctx.db.run(`UPDATE notification_deliveries SET status='cancelled', next_attempt_at=NULL,
@@ -2933,7 +3041,7 @@ export async function handleRequest(request, env = {}) {
 
   if (method === 'POST' && pathname === '/api/orders') {
     ctx.requireRole(['customer']);
-    rateLimit(request, 'orders', user.id);
+    await rateLimit(ctx, request, 'orders', user.id);
     if (String(user.phone || '').startsWith('google:')) {
       throw httpError(422, 'أضف رقم هاتفك قبل إرسال الطلب');
     }
@@ -3071,7 +3179,7 @@ export async function handleRequest(request, env = {}) {
 
     if (method === 'POST' && action === 'offers') {
       ctx.requireRole(['captain']);
-      rateLimit(request, 'offers', user.id);
+      await rateLimit(ctx, request, 'offers', user.id);
       if (user.verification_status !== 'verified') {
         throw httpError(403, 'حساب الكابتن بانتظار التحقق من الهوية');
       }
@@ -3382,7 +3490,7 @@ export async function handleRequest(request, env = {}) {
 
     if (method === 'POST' && (action === 'confirm-receipt' || action === 'delivery-code')) {
       ctx.requireRole(['customer']);
-      rateLimit(request, 'delivery-code', `${user.id}:${orderId}`);
+      await rateLimit(ctx, request, 'delivery-code', `${user.id}:${orderId}`);
       const requested = String(body.action || 'display');
       if (!['display', 'renew', 'support'].includes(requested)) throw httpError(422, 'إجراء كود التأكيد غير صحيح');
       const order = await ctx.getOrder(orderId);
@@ -3401,6 +3509,7 @@ export async function handleRequest(request, env = {}) {
       }
       if (requested !== 'support') ctx.requireDeliveryCodeSecret();
       if (requested === 'support') {
+        await rateLimit(ctx, request, 'complaint', `${user.id}:${orderId}`);
         await ctx.freezeDeliveryCode(orderId, user.id, 'owner_support_exception');
         await ctx.db.run("UPDATE orders SET pre_dispute_status='delivered', status='disputed', updated_at=? WHERE id=? AND status='delivered'", nowIso(), orderId);
         const complaintId = newId('cmp');
@@ -3434,7 +3543,7 @@ export async function handleRequest(request, env = {}) {
 
     if (method === 'POST' && action === 'delivery-code-verify') {
       ctx.requireRole(['captain']);
-      rateLimit(request, 'delivery-code-verify', `${user.id}:${orderId}`);
+      await rateLimit(ctx, request, 'delivery-code-verify', `${user.id}:${orderId}`);
       const submitted = String(body.code || '').trim();
       if (!/^\d{4}$/.test(submitted)) throw httpError(422, 'اكتب كود التأكيد المكوّن من 4 أرقام');
       const order = await ctx.getOrder(orderId);
@@ -3518,6 +3627,7 @@ export async function handleRequest(request, env = {}) {
       if (order.customer_id !== user.id && order.captain_id !== user.id) {
         throw httpError(403, 'لست طرفًا في هذا الطلب');
       }
+      await rateLimit(ctx, request, 'complaint', `${user.id}:${orderId}`);
       if (['completed','cancelled','disputed'].includes(order.status)) throw httpError(409, 'لا يمكن فتح نزاع على طلب منتهي أو متنازع عليه بالفعل');
       await ctx.db.run('UPDATE orders SET pre_dispute_status=? WHERE id=?', order.status, orderId);
       const updated = await ctx.setOrderStatus(order, 'disputed', user.id, { reason: body.reason || null });
@@ -3566,6 +3676,7 @@ export async function handleRequest(request, env = {}) {
       if (order.customer_id !== user.id && order.captain_id !== user.id) {
         throw httpError(403, 'لست طرفًا في هذا الطلب');
       }
+      await rateLimit(ctx, request, 'complaint', `${user.id}:${orderId}`);
       const category = String(body.category || 'general');
       if (![...TRUST_INCIDENT_TYPES, 'general', 'dispute', 'price', 'behavior'].includes(category)) throw httpError(422, 'نوع الشكوى غير صحيح');
       const details = String(body.details || '').trim();
@@ -3598,7 +3709,7 @@ export async function handleRequest(request, env = {}) {
   }
   if (method === 'POST' && pathname === '/api/captain/points/purchase') {
     ctx.requireRole(['captain']);
-    rateLimit(request, 'point-purchase', user.id);
+    await rateLimit(ctx, request, 'point-purchase', user.id);
     const points = Number(body.points || 1);
     if (!Number.isInteger(points) || points < 1 || points > 100) {
       throw httpError(422, 'عدد النقاط من 1 إلى 100');
@@ -3673,7 +3784,7 @@ export async function handleRequest(request, env = {}) {
   }
   if (method === 'GET' && pathname === '/api/places/search') {
     ctx.requireRole(SWITCHABLE_ROLES);
-    rateLimit(request, 'places', user.id);
+    await rateLimit(ctx, request, 'places', user.id);
     const q = String(url.searchParams.get('q') || '').trim();
     if (q.length < 2 || q.length > 120) throw httpError(422, 'اكتب اسم المكان');
     const bias = validatePin({ biasLat: url.searchParams.get('lat'), biasLng: url.searchParams.get('lng'), biasPinConfirmed: true }, 'bias', 'موقع البحث', []);
@@ -3702,7 +3813,7 @@ export async function handleRequest(request, env = {}) {
 
   if (pathname.startsWith('/api/admin/')) {
     ctx.requireRole(PRIVILEGED_ROLES);
-    rateLimit(request, 'admin', user.id);
+    await rateLimit(ctx, request, 'admin', user.id);
     const supportAllowed = (method === 'GET' && pathname === '/api/admin/dashboard')
       || (method === 'POST' && /^\/api\/admin\/complaints\/[^/]+\/status$/.test(pathname));
     const developerAllowed = (method === 'GET' && pathname === '/api/admin/dashboard')
@@ -3718,6 +3829,7 @@ export async function handleRequest(request, env = {}) {
       const enabled = body.enabled !== false;
       const requested = Array.isArray(body.roles) ? body.roles : [];
       const roles = [...new Set([baseRole(target), ...requested.filter((role) => SWITCHABLE_ROLES.includes(role))])];
+      const removedRoles = grantedRoles(target).filter((role) => !enabled || !roles.includes(role));
       if (enabled && roles.length < 2) throw httpError(422, 'اختر دورًا إضافيًا واحدًا على الأقل');
       const statements = [];
       if (enabled) {
@@ -3730,6 +3842,7 @@ export async function handleRequest(request, env = {}) {
       } else {
         statements.push(['UPDATE users SET multi_role_enabled=0, granted_roles=NULL, active_role=NULL WHERE id=?', [target.id]]);
       }
+      if (removedRoles.length) statements.push(['DELETE FROM sessions WHERE user_id=?', [target.id]]);
       statements.push(['INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)',
         [newId('aud'), user.id, 'user', target.id, enabled ? 'multi_role_granted' : 'multi_role_revoked',
           JSON.stringify({ roles: enabled ? roles : [] }), nowIso()]]);
@@ -3740,6 +3853,7 @@ export async function handleRequest(request, env = {}) {
     }
     const adminExport = pathname.match(/^\/api\/admin\/export\/(orders|users|ledger|complaints)\.csv$/);
     if (method === 'GET' && adminExport) {
+      await rateLimit(ctx, request, 'admin-export', `${user.id}:${adminExport[1]}`);
       const datasets = {
         orders: ['SELECT id,customer_id,captain_id,type,status,purchase_estimate,proposed_fare,final_fare,platform_fee,created_at,completed_at FROM orders ORDER BY created_at DESC LIMIT 5000', ['id','customer_id','captain_id','type','status','purchase_estimate','proposed_fare','final_fare','platform_fee','created_at','completed_at']],
         users: ['SELECT id,role,active_role,multi_role_enabled,granted_roles,name,phone,email,status,verification_status,vehicle_type,vehicle_plate,fee_exempt_orders,created_at FROM users ORDER BY created_at DESC LIMIT 5000', ['id','role','active_role','multi_role_enabled','granted_roles','name','phone','email','status','verification_status','vehicle_type','vehicle_plate','fee_exempt_orders','created_at']],
@@ -3908,7 +4022,10 @@ export async function handleRequest(request, env = {}) {
         if (PRIVILEGED_ROLES.includes(baseRole(target)) || grantedRoles(target).some((role) => PRIVILEGED_ROLES.includes(role))) {
           throw httpError(422, 'لا يمكن إيقاف حساب له صلاحيات إدارية من هنا');
         }
-        await ctx.db.run("UPDATE users SET status='suspended' WHERE id=? AND role<>'admin'", userId);
+        await ctx.db.batch([
+          ["UPDATE users SET status='suspended' WHERE id=? AND role<>'admin'", [userId]],
+          ['DELETE FROM sessions WHERE user_id=?', [userId]],
+        ]);
       }
       if (action === 'activate') {
         await ctx.db.run("UPDATE users SET status='active' WHERE id=?", userId);

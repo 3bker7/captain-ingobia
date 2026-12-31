@@ -2398,6 +2398,9 @@ document.addEventListener('click', async (event) => {
     button.disabled = true;
     if (action === 'switch-role') {
       const result = await api('/api/me/active-role', { method: 'POST', body: { role: button.dataset.role } });
+      // Role switch rotates the session token; adopt the replacement or the
+      // next request would use the revoked token.
+      if (result.token) { state.token = result.token; safeStorageSet('ingobia_token', state.token); }
       state.user = result.user; state.points = result.points; state.admin = null; state.adminDocumentPreview = null;
       await loadOrders();
       if (state.user.role === 'captain' && captainProfileIncomplete()) setView('profile');

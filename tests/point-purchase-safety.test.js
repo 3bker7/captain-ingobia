@@ -59,12 +59,12 @@ test('Node purchase safety: required idempotency/reference, self-review, active 
   await req(`/api/admin/users/${captain.user.id}/multi-role`, {
     method: 'POST', token: admin.token, body: { roles: ['customer', 'captain', 'admin', 'support', 'developer'] },
   });
-  await req('/api/me/active-role', { method: 'POST', token: captain.token, body: { role: 'admin' } });
+  captain.token = (await req('/api/me/active-role', { method: 'POST', token: captain.token, body: { role: 'admin' } })).data.token;
   const self = await req(`/api/admin/point-purchases/${purchase.data.purchase.id}/confirm`, {
     method: 'POST', token: captain.token, body: { transferReference: 'TRX-100' },
   });
   assert.equal(self.status, 403); assert.equal(self.data.code, 'self_purchase_review_forbidden');
-  await req('/api/me/active-role', { method: 'POST', token: captain.token, body: { role: 'captain' } });
+  captain.token = (await req('/api/me/active-role', { method: 'POST', token: captain.token, body: { role: 'captain' } })).data.token;
 
   server.db.prepare("UPDATE users SET status='suspended' WHERE id=?").run(captain.user.id);
   const suspended = await req(`/api/admin/point-purchases/${purchase.data.purchase.id}/confirm`, {

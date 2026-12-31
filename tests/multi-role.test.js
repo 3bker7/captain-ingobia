@@ -56,7 +56,7 @@ test('Node multi-role: grant, switch, captain wallet/verification, support/devel
   assert.equal(complaint.status, 201, JSON.stringify(complaint.data));
 
   const captainMode = await req('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'captain' } });
-  assert.equal(captainMode.status, 200, JSON.stringify(captainMode.data));
+  assert.equal(captainMode.status, 200, JSON.stringify(captainMode.data)); owner.data.token = captainMode.data.token;
   assert.equal(captainMode.data.user.role, 'captain');
   assert.equal(captainMode.data.user.baseRole, 'customer');
   assert.equal(captainMode.data.user.verificationStatus, 'pending');
@@ -77,7 +77,7 @@ test('Node multi-role: grant, switch, captain wallet/verification, support/devel
   assert.ok(!open.data.orders.some((row) => row.id === order.data.order.id), 'own customer order stays hidden in captain mode');
 
   const supportMode = await req('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'support' } });
-  assert.equal(supportMode.status, 200, JSON.stringify(supportMode.data));
+  assert.equal(supportMode.status, 200, JSON.stringify(supportMode.data)); owner.data.token = supportMode.data.token;
   const supportDashboard = await req('/api/admin/dashboard', { token: owner.data.token });
   assert.equal(supportDashboard.status, 200, JSON.stringify(supportDashboard.data).slice(0, 300));
   assert.ok(Array.isArray(supportDashboard.data.complaints));
@@ -100,7 +100,7 @@ test('Node multi-role: grant, switch, captain wallet/verification, support/devel
   assert.equal(reviewing.data.complaint.assignedTo, owner.data.user.id);
 
   const developerMode = await req('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'developer' } });
-  assert.equal(developerMode.status, 200, JSON.stringify(developerMode.data));
+  assert.equal(developerMode.status, 200, JSON.stringify(developerMode.data)); owner.data.token = developerMode.data.token;
   const developerDashboard = await req('/api/admin/dashboard', { token: owner.data.token });
   assert.equal(developerDashboard.status, 200);
   assert.ok(Array.isArray(developerDashboard.data.audit));
@@ -120,7 +120,7 @@ test('Node multi-role: grant, switch, captain wallet/verification, support/devel
   assert.deepEqual(persisted.data.user.grantedRoles, ALL_ROLES);
 
   const adminMode = await req('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'admin' } });
-  assert.equal(adminMode.status, 200, JSON.stringify(adminMode.data));
+  assert.equal(adminMode.status, 200, JSON.stringify(adminMode.data)); owner.data.token = adminMode.data.token;
   const fullDashboard = await req('/api/admin/dashboard', { token: owner.data.token });
   assert.equal(fullDashboard.status, 200);
   assert.ok(fullDashboard.data.audit.some((row) => row.action === 'role_switched'));
@@ -197,19 +197,19 @@ test('Worker multi-role parity: denied switch, captain wallet, support/developer
   assert.equal(grant.data.user.baseRole, 'customer');
 
   const captainMode = await wreq('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'captain' } });
-  assert.equal(captainMode.status, 200, JSON.stringify(captainMode.data));
+  assert.equal(captainMode.status, 200, JSON.stringify(captainMode.data)); owner.data.token = captainMode.data.token;
   assert.equal(captainMode.data.user.verificationStatus, 'pending');
   assert.equal(captainMode.data.points.freeRemaining, 3);
   assert.equal((await wreq('/api/orders/open', { token: owner.data.token })).status, 403);
 
-  await wreq('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'support' } });
+  owner.data.token = (await wreq('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'support' } })).data.token;
   const supportDashboard = await wreq('/api/admin/dashboard', { token: owner.data.token });
   assert.equal(supportDashboard.status, 200);
   assert.equal(supportDashboard.data.ledger, undefined);
   assert.equal(supportDashboard.data.stats.platformFees, undefined);
   assert.equal((await wreq('/api/admin/export/ledger.csv', { token: owner.data.token, raw: true })).status, 403);
 
-  await wreq('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'developer' } });
+  owner.data.token = (await wreq('/api/me/active-role', { method: 'POST', token: owner.data.token, body: { role: 'developer' } })).data.token;
   const developerDashboard = await wreq('/api/admin/dashboard', { token: owner.data.token });
   assert.equal(developerDashboard.status, 200);
   assert.ok(Array.isArray(developerDashboard.data.audit));

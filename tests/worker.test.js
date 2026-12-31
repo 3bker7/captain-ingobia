@@ -97,7 +97,10 @@ test('exported helpers preserve domain rules and CORS allowlist', async () => {
     details: 'طلب', purchaseEstimate: 200, proposedFare: 29,
   }).ok, false);
   assert.equal(worker.allowedCorsOrigin('https://ingobia.pages.dev'), 'https://ingobia.pages.dev');
-  assert.equal(worker.allowedCorsOrigin('http://localhost:3000'), 'http://localhost:3000');
+  assert.equal(worker.allowedCorsOrigin('http://localhost:3000'), null, 'http localhost is dev-only');
+  assert.equal(worker.allowedCorsOrigin('http://localhost:3000', { ENVIRONMENT: 'development' }), 'http://localhost:3000');
+  assert.equal(worker.allowedCorsOrigin('https://localhost'), 'https://localhost', 'Capacitor Android');
+  assert.equal(worker.allowedCorsOrigin('https://preview.ingobia.pages.dev'), null, 'no preview wildcard');
   assert.equal(worker.allowedCorsOrigin('https://evil.example'), null);
   const hash = await worker.hashPassword('password123');
   assert.match(hash, /^pbkdf2-sha256:/);

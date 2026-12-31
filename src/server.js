@@ -36,6 +36,11 @@ const RATE_LIMITS = {
   'delivery-code': { limit: 15, windowMs: 15 * 60 * 1000 },
   'delivery-code-verify': { limit: 15, windowMs: 15 * 60 * 1000 },
   'captain-document-upload': { limit: 12, windowMs: 60 * 60 * 1000 },
+  'coupon-redeem': { limit: 10, windowMs: 15 * 60 * 1000 },
+  complaint: { limit: 10, windowMs: 60 * 60 * 1000 },
+  'fcm-device': { limit: 30, windowMs: 60 * 60 * 1000 },
+  export: { limit: 5, windowMs: 60 * 60 * 1000 },
+  'admin-export': { limit: 10, windowMs: 60 * 60 * 1000 },
 };
 const API_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const WEB_CSP = [
@@ -49,17 +54,47 @@ const WEB_CSP = [
   "frame-src 'self' https://accounts.google.com https://captain-ingobia.firebaseapp.com",
   "worker-src 'self'", "manifest-src 'self'",
 ].join('; ');
-function allowedCorsOrigin(origin) {
-  if (!origin) return null;
-  const configured = String(process.env.CORS_ALLOWED_ORIGINS || '').split(',').map((v) => v.trim()).filter(Boolean);
-  if (origin === 'https://ingobia.pages.dev' || /^https:\/\/[a-z0-9-]+\.ingobia\.pages\.dev$/.test(origin) || configured.includes(origin)) return origin;
+// Explicit origins only: no wildcard/preview-subdomain trust. Extra exact
+// origins (e.g. a named preview) go in CORS_ALLOWED_ORIGINS, comma-separated.
+// https://localhost + capacitor://localhost are the Capacitor Android/iOS
+// WebView origins (Bearer auth); http://localhost:* is development only.
+const EXPLICIT_CORS_ORIGINS = new Set([
+  'https://ingobia.pages.dev', 'https://localhost', 'capacitor://localhost',
+]);
+function isExactOrigin(value) {
+  if (value === 'capacitor://localhost') return true; // opaque URL origin
   try {
+    const url = new URL(value);
+    if (url.origin !== value) return false;
+    return url.protocol === 'https:' || url.protocol === 'capacitor:'
+      || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname));
+  } catch { return false; }
+}
+function allowedCorsOrigin(origin) {
+  if (!origin || !isExactOrigin(origin)) return null;
+  if (EXPLICIT_CORS_ORIGINS.has(origin)) return origin;
+  const configured = String(process.env.CORS_ALLOWED_ORIGINS || '').split(',').map((v) => v.trim()).filter(Boolean);
+  if (configured.includes(origin)) return origin;
+  if (process.env.NODE_ENV !== 'production') {
     const url = new URL(origin);
-    if ((url.hostname === 'localhost' || url.hostname === '127.0.0.1')
-      && (url.protocol === 'http:' || url.protocol === 'https:')) return origin;
-  } catch { /* invalid origin */ }
+    if (['localhost', '127.0.0.1'].includes(url.hostname)
+      && ['http:', 'https:'].includes(url.protocol)) return origin;
+  }
   return null;
 }
+// CSRF-style guard: a browser mutation carrying a disallowed Origin is
+// rejected outright (CORS alone only hides the response). Requests without
+// Origin (Android Bearer, server-to-server) and signed payment webhooks pass.
+function mutationOriginAllowed(method, pathname, origin) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true;
+  if (!origin) return true;
+  if (/^\/api\/webhooks\//.test(pathname)) return true;
+  return Boolean(allowedCorsOrigin(origin));
+}
+const SESSION_IDLE_MS = 1000 * 60 * 60 * 24 * 7;
+const SESSION_ABSOLUTE_MS = 1000 * 60 * 60 * 24 * 30;
+const SESSION_COOKIE = '__Host-ingobia_session';
+const LEGACY_SESSION_COOKIE = 'ingobia_session';
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -85,14 +120,19 @@ function grantedRoles(user) {
   return [...new Set(parsed.filter((role) => SWITCHABLE_ROLES.includes(role)))];
 }
 function baseRole(user) { return user?.base_role || user?.role || 'customer'; }
-function effectiveRole(user) {
+function effectiveRole(user, sessionRole) {
   if (!user) return null;
   const granted = grantedRoles(user);
+  // Per-session role wins; it must still be granted (or the base role), so a
+  // revoked grant demotes live sessions immediately instead of lingering.
+  if (SWITCHABLE_ROLES.includes(sessionRole)
+    && (sessionRole === baseRole(user) || granted.includes(sessionRole))) return sessionRole;
   return granted.includes(user.active_role) ? user.active_role : baseRole(user);
 }
-function withEffectiveRole(user) {
+function withEffectiveRole(user, sessionRole) {
   if (!user) return null;
-  return { ...user, base_role: baseRole(user), role: effectiveRole(user) };
+  const role = effectiveRole(user, sessionRole);
+  return { ...user, base_role: baseRole(user), role, active_role: role };
 }
 function hasGrantedRole(user, role) {
   return baseRole(user) === role || grantedRoles(user).includes(role);
@@ -123,7 +163,8 @@ function initDb(dbPath, options = {}) {
     );
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
-      expires_at TEXT NOT NULL, created_at TEXT NOT NULL
+      expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
+      active_role TEXT, last_seen_at TEXT
     );
     CREATE TABLE IF NOT EXISTS orders (
       id TEXT PRIMARY KEY, customer_id TEXT NOT NULL REFERENCES users(id), captain_id TEXT REFERENCES users(id),
@@ -283,6 +324,12 @@ function initDb(dbPath, options = {}) {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_codes_one_active ON delivery_confirmation_codes(order_id) WHERE status='active';
     CREATE INDEX IF NOT EXISTS idx_delivery_codes_order_created ON delivery_confirmation_codes(order_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS rate_limit_counters (
+      bucket TEXT NOT NULL, key_hash TEXT NOT NULL,
+      window_start INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0,
+      reset_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      PRIMARY KEY(bucket, key_hash, window_start)
+    );
     CREATE TABLE IF NOT EXISTS fraud_flags (
       id TEXT PRIMARY KEY, user_id TEXT, order_id TEXT, reason TEXT NOT NULL,
       severity TEXT NOT NULL DEFAULT 'medium', status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL
@@ -305,12 +352,20 @@ function initDb(dbPath, options = {}) {
     ['notifications','read_at','TEXT'], ['complaints','resolution_note','TEXT'],
     ['complaints','resolution_outcome','TEXT'], ['complaints','resolved_by','TEXT'], ['complaints','resolved_at','TEXT'], ['complaints','sla_due_at','TEXT'], ['complaints','first_response_at','TEXT'], ['complaints','assigned_to','TEXT'], ['complaints','assigned_at','TEXT'],
     ['coupon_redemptions','idempotency_key','TEXT'],
+    ['sessions','active_role','TEXT'], ['sessions','last_seen_at','TEXT'],
     ['captain_documents','expires_at','TEXT'], ['captain_documents','superseded_at','TEXT'],
     ['captain_documents','image_width','INTEGER'], ['captain_documents','image_height','INTEGER'],
   ]) {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
     if (!cols.includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
   }
+  // Legacy sessions: idle clock starts at creation, idle expiry capped at
+  // now+7d so pre-hardening 30-day tokens cannot outlive the new policy.
+  db.prepare(`UPDATE sessions SET last_seen_at=created_at,
+    expires_at=CASE WHEN expires_at>? THEN ? ELSE expires_at END
+    WHERE last_seen_at IS NULL`)
+    .run(new Date(Date.now() + SESSION_IDLE_MS).toISOString(),
+      new Date(Date.now() + SESSION_IDLE_MS).toISOString());
   const purchaseColumns = db.prepare('PRAGMA table_info(point_purchases)').all().map((c) => c.name);
   for (const [name, definition] of [
     ['provider','TEXT'], ['provider_checkout_id','TEXT'], ['provider_status','TEXT'],
@@ -342,6 +397,7 @@ function initDb(dbPath, options = {}) {
     CREATE INDEX IF NOT EXISTS idx_ratings_ratee_rater ON ratings(ratee_id,rater_id);
     CREATE INDEX IF NOT EXISTS idx_orders_cancelled_by ON orders(cancelled_by,status);
     CREATE INDEX IF NOT EXISTS idx_users_multi_role ON users(multi_role_enabled, active_role);
+    CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_reset ON rate_limit_counters(reset_at);
   `);
   const tierCount = db.prepare('SELECT COUNT(*) AS c FROM fee_tiers WHERE active=1').get().c;
   if (!tierCount) {
@@ -386,7 +442,6 @@ function createApp(options = {}) {
   const providerAdapters = providers.createProviderAdapters(env, options.providerAdapters || {});
   const dbPath = options.dbPath || process.env.DATABASE_PATH || path.join(ROOT, 'data', 'ingobia.sqlite');
   const db = initDb(dbPath === ':memory:' ? ':memory:' : path.resolve(ROOT, dbPath), options);
-  const authAttempts = new Map();
 
   const one = (sql, ...params) => db.prepare(sql).get(...params);
   const all = (sql, ...params) => db.prepare(sql).all(...params);
@@ -1359,6 +1414,9 @@ function createApp(options = {}) {
   async function handleApi(req, res, url) {
     const method = req.method;
     const pathname = url.pathname;
+    if (!mutationOriginAllowed(method, pathname, req.headers.origin)) {
+      throw httpError(403, 'مصدر الطلب غير مسموح', 'origin_not_allowed');
+    }
     const rawBody = ['POST', 'PUT', 'PATCH'].includes(method) ? await readRawBody(req) : '';
     let body = rawBody.trim() ? parseJsonBody(rawBody) : {};
     const user = authenticate(req);
@@ -1483,7 +1541,7 @@ function createApp(options = {}) {
         if (role === 'captain') run('INSERT INTO point_wallets VALUES(?,0)', userId);
         recordConsent(userId, role, 'register'); audit(userId, 'user', userId, 'registered', { role, referredBy, legalVersions: legalVersions() });
       });
-      return sendAuth(res, one('SELECT * FROM users WHERE id=?', userId), 201);
+      return sendAuth(res, one('SELECT * FROM users WHERE id=?', userId), 201, req);
     }
 
     if (method === 'POST' && pathname === '/api/auth/login') {
@@ -1497,7 +1555,7 @@ function createApp(options = {}) {
       }
       if (found.status !== 'active') throw httpError(403, 'الحساب موقوف');
       audit(found.id, 'user', found.id, 'login_success', { method: 'password' });
-      return sendAuth(res, found, 200);
+      return sendAuth(res, found, 200, req);
     }
     if (method === 'POST' && pathname === '/api/auth/google') {
       rateLimit(req, 'google');
@@ -1517,14 +1575,14 @@ function createApp(options = {}) {
           if (!user.email) run('UPDATE users SET email=? WHERE id=?', identity.email, user.id);
           audit(user.id, 'user', user.id, 'google_linked', {});
         });
-        return sendAuth(res, one('SELECT * FROM users WHERE id=?', user.id), 200);
+        return sendAuth(res, one('SELECT * FROM users WHERE id=?', user.id), 200, req);
       }
       if (linked) {
         const found = one('SELECT * FROM users WHERE id=?', linked.user_id);
         if (!found || found.status !== 'active') throw httpError(403, 'الحساب موقوف', 'google_account_suspended');
         run('UPDATE auth_identities SET email=?, updated_at=? WHERE provider=? AND subject=?',
           identity.email, nowIso(), 'google', identity.subject);
-        return sendAuth(res, found, 200);
+        return sendAuth(res, found, 200, req);
       }
       if (one('SELECT id FROM users WHERE email=?', identity.email)) {
         const error = httpError(409, 'البريد ده مسجل بحساب تاني. جرّب حساب Google مختلف.');
@@ -1562,14 +1620,14 @@ function createApp(options = {}) {
         if (raced) {
           const found = one('SELECT * FROM users WHERE id=?', raced.user_id);
           if (!found || found.status !== 'active') throw httpError(403, 'الحساب موقوف', 'google_account_suspended');
-          return sendAuth(res, found, 200);
+          return sendAuth(res, found, 200, req);
         }
         if (one('SELECT id FROM users WHERE email=?', identity.email)) {
           throw httpError(409, 'البريد ده مسجل بحساب تاني. جرّب حساب Google مختلف.', 'google_account_exists');
         }
         throw httpError(503, 'تعذر إكمال الدخول دلوقتي. جرّب بعد لحظات.', 'google_backend_unavailable');
       }
-      return sendAuth(res, one('SELECT * FROM users WHERE id=?', userId), 201);
+      return sendAuth(res, one('SELECT * FROM users WHERE id=?', userId), 201, req);
     }
     if ((method === 'PATCH' || method === 'POST') && ['/api/me/phone', '/api/me/profile'].includes(pathname)) {
       requireRole(user, SWITCHABLE_ROLES);
@@ -1603,10 +1661,10 @@ function createApp(options = {}) {
           });
         }
       }
-      const token = bearerToken(req) || cookieValue(req, 'ingobia_session');
+      const token = bearerToken(req) || sessionCookieValue(req);
       if (token) run('DELETE FROM sessions WHERE token_hash=?', sha256(token));
       if (user) audit(user.id, 'user', user.id, 'logout', {});
-      res.setHeader('Set-Cookie', 'ingobia_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
+      res.setHeader('Set-Cookie', clearSessionCookies(req));
       return sendJson(res, 200, { ok: true });
     }
     if (method === 'POST' && pathname === '/api/me/active-role') {
@@ -1619,7 +1677,18 @@ function createApp(options = {}) {
         throw error;
       }
       const previousRole = user.role;
+      const rotatedToken = crypto.randomBytes(32).toString('base64url');
       tx(() => {
+        // Rotate: the old token dies here; the new session carries nextRole
+        // alone, so other devices keep their own role. Absolute lifetime is
+        // preserved from the original session creation.
+        const current = one('SELECT * FROM sessions WHERE token_hash=?', sha256(sessionToken(req) || ''));
+        run('DELETE FROM sessions WHERE token_hash=?', sha256(sessionToken(req) || ''));
+        const createdAt = current?.created_at || nowIso();
+        const absoluteExpiry = Date.parse(createdAt) + SESSION_ABSOLUTE_MS;
+        const idleExpiry = Math.min(Date.now() + SESSION_IDLE_MS, absoluteExpiry);
+        run('INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at) VALUES(?,?,?,?,?,?)',
+          sha256(rotatedToken), user.id, new Date(idleExpiry).toISOString(), createdAt, nextRole, nowIso());
         run('UPDATE users SET active_role=? WHERE id=?', nextRole, user.id);
         if (nextRole === 'captain') {
           run('INSERT OR IGNORE INTO point_wallets VALUES(?,0)', user.id);
@@ -1627,8 +1696,9 @@ function createApp(options = {}) {
         }
         audit(user.id, 'user', user.id, 'role_switched', { from: previousRole, to: nextRole, baseRole: baseRole(user) });
       });
-      const updated = withEffectiveRole(one('SELECT * FROM users WHERE id=?', user.id));
-      return sendJson(res, 200, { user: publicUser(updated), points: updated.role === 'captain' ? pointState(updated.id) : null });
+      const updated = withEffectiveRole(one('SELECT * FROM users WHERE id=?', user.id), nextRole);
+      res.setHeader('Set-Cookie', sessionCookie(req, rotatedToken));
+      return sendJson(res, 200, { user: publicUser(updated), token: rotatedToken, points: updated.role === 'captain' ? pointState(updated.id) : null });
     }
     if (method === 'GET' && pathname === '/api/me') {
       requireRole(user, SWITCHABLE_ROLES);
@@ -1646,6 +1716,7 @@ function createApp(options = {}) {
     }
     if (method === 'POST' && pathname === '/api/me/coupons/redeem') {
       requireRole(user, ['customer','captain']);
+      rateLimit(req, 'coupon-redeem', user.id);
       const code = String(body.code || '').trim().toUpperCase();
       const idempotencyKey = String(req.headers['idempotency-key'] || body.idempotencyKey || '').trim() || null;
       if (idempotencyKey && !/^[A-Za-z0-9._:-]{8,160}$/.test(idempotencyKey)) throw httpError(422, 'مفتاح منع تكرار تفعيل الكوبون غير صحيح', 'idempotency_key_invalid');
@@ -1695,7 +1766,7 @@ function createApp(options = {}) {
     }
     if (method === 'GET' && pathname === '/api/me/export') {
       requireRole(user, SWITCHABLE_ROLES);
-      rateLimit(req,'admin',user.id);
+      rateLimit(req,'export',user.id);
       const payload = accountExport(user);
       audit(user.id,'user',user.id,'data_exported',{orders:payload.orders.length,complete:true});
       res.setHeader('Content-Disposition','attachment; filename="ingobia-my-data.json"');
@@ -1728,7 +1799,7 @@ function createApp(options = {}) {
           `deleted:${user.id}`,`deleted:${crypto.randomBytes(24).toString('hex')}`,nowIso(),user.id);
         audit(user.id,'user',user.id,'account_deleted_anonymized',{retained:'order_financial_audit_records'});
       });
-      res.setHeader('Set-Cookie','ingobia_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
+      res.setHeader('Set-Cookie', clearSessionCookies(req));
       return sendJson(res,200,{ok:true,deleted:true});
     }
     if (pathname === '/api/me/documents' && method === 'GET') {
@@ -1843,6 +1914,7 @@ function createApp(options = {}) {
       requireRole(user, SWITCHABLE_ROLES);
       const device = providers.validatePushDevice(body);
       if (!device.ok) throw httpError(422, device.error);
+      rateLimit(req, 'fcm-device', `${user.id}:${device.tokenHash}`);
       const existing = one('SELECT * FROM push_devices WHERE token_hash=?', device.tokenHash);
       const deviceId = existing?.id || id('dev');
       if (existing && existing.user_id !== user.id) {
@@ -1864,6 +1936,7 @@ function createApp(options = {}) {
       requireRole(user, SWITCHABLE_ROLES);
       const device = providers.validatePushDevice(body);
       if (!device.ok) throw httpError(422, device.error);
+      rateLimit(req, 'fcm-device', `${user.id}:${device.tokenHash}`);
       const existing = one('SELECT * FROM push_devices WHERE token_hash=? AND user_id=?', device.tokenHash, user.id);
       if (existing) tx(() => {
         run(`UPDATE notification_deliveries SET status='cancelled', next_attempt_at=NULL,
@@ -1877,6 +1950,7 @@ function createApp(options = {}) {
     const pushDeviceMatch = pathname.match(/^\/api\/me\/push-devices\/([^/]+)$/);
     if (method === 'DELETE' && pushDeviceMatch) {
       requireRole(user, SWITCHABLE_ROLES);
+      rateLimit(req, 'fcm-device', `${user.id}:${pushDeviceMatch[1]}`);
       const changed = run("UPDATE push_devices SET status='disabled', updated_at=? WHERE id=? AND user_id=?", nowIso(), pushDeviceMatch[1], user.id);
       if (!changed.changes) throw httpError(404, 'جهاز الإشعارات غير موجود');
       run(`UPDATE notification_deliveries SET status='cancelled', next_attempt_at=NULL,
@@ -2293,6 +2367,7 @@ function createApp(options = {}) {
         }
         if (requested !== 'support') requireDeliveryCodeSecret();
         if (requested === 'support') {
+          rateLimit(req, 'complaint', `${user.id}:${orderId}`);
           const result = tx(() => {
             const order = getOrder(orderId);
             if (order.status !== 'delivered') throw httpError(409, 'لا يمكن فتح مراجعة دعم الآن');
@@ -2424,6 +2499,7 @@ function createApp(options = {}) {
         requireRole(user, ['customer', 'captain']);
         const order = getOrder(orderId);
         if (order.customer_id !== user.id && order.captain_id !== user.id) throw httpError(403, 'لست طرفًا في هذا الطلب');
+        rateLimit(req, 'complaint', `${user.id}:${orderId}`);
         if (['completed','cancelled','disputed'].includes(order.status)) throw httpError(409, 'لا يمكن فتح نزاع على طلب منتهي أو متنازع عليه بالفعل');
         run('UPDATE orders SET pre_dispute_status=? WHERE id=?', order.status, orderId);
         const updated = tx(() => {
@@ -2459,6 +2535,7 @@ function createApp(options = {}) {
         requireRole(user, ['customer', 'captain']);
         const order = getOrder(orderId);
         if (order.customer_id !== user.id && order.captain_id !== user.id) throw httpError(403, 'لست طرفًا في هذا الطلب');
+        rateLimit(req, 'complaint', `${user.id}:${orderId}`);
         const category = String(body.category || 'other').trim().toLowerCase();
         if (![...domain.TRUST_INCIDENT_TYPES, 'general','dispute','price','behavior','quality'].includes(category)) throw httpError(422, 'نوع المشكلة غير صحيح');
         const details = String(body.details || '').trim();
@@ -2583,6 +2660,7 @@ function createApp(options = {}) {
         const enabled = body.enabled !== false;
         const requested = Array.isArray(body.roles) ? body.roles : [];
         const roles = [...new Set([baseRole(target), ...requested.filter((role) => SWITCHABLE_ROLES.includes(role))])];
+        const removedRoles = grantedRoles(target).filter((role) => !enabled || !roles.includes(role));
         if (enabled && roles.length < 2) throw httpError(422, 'اختر دورًا إضافيًا واحدًا على الأقل');
         tx(() => {
           if (enabled) {
@@ -2595,12 +2673,16 @@ function createApp(options = {}) {
           } else {
             run('UPDATE users SET multi_role_enabled=0, granted_roles=NULL, active_role=NULL WHERE id=?', target.id);
           }
+          // Role revocation kills existing sessions (force fresh sign-in);
+          // pure additions keep sessions, demoted by grant check if needed.
+          if (removedRoles.length) run('DELETE FROM sessions WHERE user_id=?', target.id);
           audit(user.id, 'user', target.id, enabled ? 'multi_role_granted' : 'multi_role_revoked', { roles: enabled ? roles : [] });
         });
         return sendJson(res, 200, { user: publicUser(one('SELECT * FROM users WHERE id=?', target.id)) });
       }
       const adminExport = pathname.match(/^\/api\/admin\/export\/(orders|users|ledger|complaints)\.csv$/);
       if (method === 'GET' && adminExport) {
+        rateLimit(req, 'admin-export', `${user.id}:${adminExport[1]}`);
         const datasets = {
           orders: ['SELECT id,customer_id,captain_id,type,status,purchase_estimate,proposed_fare,final_fare,platform_fee,created_at,completed_at FROM orders ORDER BY created_at DESC LIMIT 5000',
             ['id','customer_id','captain_id','type','status','purchase_estimate','proposed_fare','final_fare','platform_fee','created_at','completed_at']],
@@ -2721,7 +2803,10 @@ function createApp(options = {}) {
           if (PRIVILEGED_ROLES.includes(baseRole(target)) || grantedRoles(target).some((role) => PRIVILEGED_ROLES.includes(role))) {
             throw httpError(422, 'لا يمكن إيقاف حساب له صلاحيات إدارية من هنا');
           }
-          run("UPDATE users SET status='suspended' WHERE id=? AND role<>'admin'", userId);
+          tx(() => {
+            run("UPDATE users SET status='suspended' WHERE id=? AND role<>'admin'", userId);
+            run('DELETE FROM sessions WHERE user_id=?', userId);
+          });
         }
         if (action === 'activate') run("UPDATE users SET status='active' WHERE id=?", userId);
         if (action === 'lift-order-suspension') run('UPDATE users SET order_suspended_until=NULL, suspension_reason=NULL WHERE id=?', userId);
@@ -2931,42 +3016,78 @@ function createApp(options = {}) {
   }
 
   function authenticate(req) {
-    const token = bearerToken(req) || cookieValue(req, 'ingobia_session');
+    const token = sessionToken(req);
     if (!token) return null;
-    const session = one('SELECT * FROM sessions WHERE token_hash=? AND expires_at>?', sha256(token), nowIso());
-    return session ? withEffectiveRole(one('SELECT * FROM users WHERE id=?', session.user_id)) : null;
+    const session = one('SELECT * FROM sessions WHERE token_hash=?', sha256(token));
+    if (!session) return null;
+    const now = Date.now();
+    const absoluteExpiry = Date.parse(session.created_at) + SESSION_ABSOLUTE_MS;
+    if (Date.parse(session.expires_at) <= now || absoluteExpiry <= now) {
+      run('DELETE FROM sessions WHERE token_hash=?', session.token_hash);
+      return null;
+    }
+    const account = one('SELECT * FROM users WHERE id=?', session.user_id);
+    if (!account || account.status !== 'active' || account.deleted_at) {
+      run('DELETE FROM sessions WHERE token_hash=?', session.token_hash);
+      return null;
+    }
+    // Slide the 7-day idle window at most hourly to avoid a write per request.
+    if (!session.last_seen_at || now - Date.parse(session.last_seen_at) > 60 * 60 * 1000) {
+      run('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?',
+        nowIso(), new Date(Math.min(now + SESSION_IDLE_MS, absoluteExpiry)).toISOString(), session.token_hash);
+    }
+    return withEffectiveRole(account, session.active_role);
   }
-  function sendAuth(res, rawUser, status) {
+  function sendAuth(res, rawUser, status, req) {
     const user = withEffectiveRole(rawUser);
     const token = crypto.randomBytes(32).toString('base64url');
-    const expires = new Date(Date.now() + 1000 * 60 * 60 * 24 * 30).toISOString();
-    run('INSERT INTO sessions VALUES(?,?,?,?)', sha256(token), user.id, expires, nowIso());
-    res.setHeader('Set-Cookie', `ingobia_session=${token}; HttpOnly; Path=/; Max-Age=${60 * 60 * 24 * 30}; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
+    const expires = new Date(Date.now() + SESSION_IDLE_MS).toISOString();
+    run('INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at) VALUES(?,?,?,?,?,?)',
+      sha256(token), user.id, expires, nowIso(), user.role, nowIso());
+    res.setHeader('Set-Cookie', sessionCookie(req, token));
     return sendJson(res, status, { user: publicUser(user), token, points: user.role === 'captain' ? pointState(user.id) : null });
   }
   function rateLimit(req, bucket, subject = '') {
     const config = RATE_LIMITS[bucket] || { limit: 100, windowMs: 15 * 60 * 1000 };
-    const ip = (process.env.TRUST_PROXY === '1'
-      ? req.headers['x-forwarded-for']?.split(',')[0]?.trim() : null)
-      || req.socket.remoteAddress || 'local';
-    const key = `${bucket}:${ip}:${subject}`;
+    // Forwarded headers are never trusted: only the socket peer counts as
+    // the network dimension, so X-Forwarded-For cannot mint fresh buckets.
+    const ip = String(req.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+    const subjectText = String(subject || '').trim().slice(0, 200);
+    // Composite dimensions, each enforced durably: the subject (user /
+    // identity / provider / user:order / user:device) survives IP rotation,
+    // and subject+network stops one network hammering many subjects.
+    // Anonymous buckets have only the network dimension. Keys are hashed;
+    // no raw IP or subject is stored.
+    const dimensions = subjectText
+      ? [`subject:${subjectText}`, `network:${ip}:${subjectText}`]
+      : [`network:${ip}:anonymous`];
     const now = Date.now();
-    const current = authAttempts.get(key) || { count: 0, reset: now + config.windowMs };
-    if (now > current.reset) { current.count = 0; current.reset = now + config.windowMs; }
-    current.count += 1; authAttempts.set(key, current);
-    if (authAttempts.size > 10_000) {
-      for (const [candidate, value] of authAttempts) if (now > value.reset) authAttempts.delete(candidate);
-      if (authAttempts.size > 10_000) authAttempts.clear();
+    const windowStart = Math.floor(now / config.windowMs) * config.windowMs;
+    const resetAt = windowStart + config.windowMs;
+    // Bounded expiry cleanup only; active counters are never cleared.
+    run(`WITH expired AS (
+           SELECT bucket, key_hash, window_start FROM rate_limit_counters
+           WHERE reset_at <= ? ORDER BY reset_at LIMIT 100)
+         DELETE FROM rate_limit_counters
+         WHERE (bucket, key_hash, window_start) IN (SELECT bucket, key_hash, window_start FROM expired)`, now);
+    let highest = 0;
+    for (const dimension of dimensions) {
+      const row = one(`INSERT INTO rate_limit_counters(bucket,key_hash,window_start,count,reset_at,updated_at)
+        VALUES(?,?,?,1,?,?)
+        ON CONFLICT(bucket,key_hash,window_start)
+        DO UPDATE SET count=count+1, updated_at=excluded.updated_at
+        RETURNING count`, bucket, sha256(`${bucket}:${dimension}`), windowStart, resetAt, now);
+      highest = Math.max(highest, Number(row.count));
     }
     req.rateLimit = {
       limit: config.limit,
-      remaining: Math.max(0, config.limit - current.count),
-      reset: Math.ceil(current.reset / 1000),
+      remaining: Math.max(0, config.limit - highest),
+      reset: Math.ceil(resetAt / 1000),
     };
-    if (current.count > config.limit) {
+    if (highest > config.limit) {
       const error = httpError(429, 'محاولات كثيرة، حاول لاحقًا');
       error.code = 'rate_limited';
-      error.retryAfter = Math.max(1, Math.ceil((current.reset - now) / 1000));
+      error.retryAfter = Math.max(1, Math.ceil((resetAt - now) / 1000));
       error.rateLimit = req.rateLimit;
       throw error;
     }
@@ -2979,7 +3100,10 @@ function createApp(options = {}) {
     req.startedAt = Date.now();
     try {
       setSecurityHeaders(req, res);
-      if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+      if (req.method === 'OPTIONS') {
+        if (req.headers.origin && !allowedCorsOrigin(req.headers.origin)) return sendJson(res, 403, { error: 'مصدر الطلب غير مسموح', code: 'origin_not_allowed' });
+        res.writeHead(204); return res.end();
+      }
       const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
       if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
       return serveStatic(req, res, url.pathname);
@@ -3032,6 +3156,29 @@ function cookieValue(req, name) {
   const found = cookies.find((c) => c.startsWith(`${name}=`));
   return found ? decodeURIComponent(found.slice(name.length + 1)) : null;
 }
+function sessionCookieValue(req) {
+  return cookieValue(req, SESSION_COOKIE) || cookieValue(req, LEGACY_SESSION_COOKIE);
+}
+function sessionToken(req) { return bearerToken(req) || sessionCookieValue(req); }
+function requestIsSecure(req) {
+  // Forwarded proto headers are not trusted; production is HTTPS by policy.
+  return process.env.NODE_ENV === 'production' || Boolean(req?.socket?.encrypted);
+}
+// __Host- prefix (Secure + Path=/ + no Domain) wherever the transport is
+// HTTPS; plain name only for local HTTP development, where __Host- is
+// rejected by browsers. Legacy cookie is still read once for migration.
+function sessionCookie(req, token) {
+  const secure = requestIsSecure(req);
+  const name = secure ? SESSION_COOKIE : LEGACY_SESSION_COOKIE;
+  return `${name}=${token}; HttpOnly; Path=/; Max-Age=${SESSION_ABSOLUTE_MS / 1000}; SameSite=Lax${secure ? '; Secure' : ''}`;
+}
+function clearSessionCookies(req) {
+  const secure = requestIsSecure(req);
+  return [
+    `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax; Secure`,
+    `${LEGACY_SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${secure ? '; Secure' : ''}`,
+  ];
+}
 function readRawBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = []; let rejected = false;
@@ -3083,8 +3230,7 @@ function setSecurityHeaders(req, res) {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
-  const forwardedProto = process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() : '';
-  if (forwardedProto === 'https' || process.env.NODE_ENV === 'production') {
+  if (req.socket?.encrypted || process.env.NODE_ENV === 'production') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
   const origin = allowedCorsOrigin(req.headers.origin);
@@ -3115,4 +3261,4 @@ if (require.main === module) {
   createApp().listen(port, host, () => console.log(`انجوبيا تعمل على http://${host}:${port}`));
 }
 
-module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken, allowedCorsOrigin, APP_VERSION, RATE_LIMITS, providers };
+module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken, allowedCorsOrigin, mutationOriginAllowed, SESSION_IDLE_MS, SESSION_ABSOLUTE_MS, APP_VERSION, RATE_LIMITS, providers };
