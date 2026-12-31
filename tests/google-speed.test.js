@@ -32,7 +32,8 @@ test('Worker seed initialization is memoized and batched, JWKS has stale fallbac
   assert.doesNotMatch(workerSource, /pragma_table_info\('users'\)[\s\S]{0,400}UNION ALL/, 'D1 rejects compound pragma SELECT');
   assert.doesNotMatch(workerSource, /SELECT name FROM pragma_table_info\('\$\{table\}'\)/,
     'cold init must not pay one D1 round trip per table');
-  assert.match(workerSource, /for \(const row of await db\.all\(READINESS_TABLE_COLUMNS_SQL\)\)/);
+  assert.match(workerSource, /schemaRowsFromMaster\(await db\.all\(SCHEMA_MASTER_SQL\)\)/);
+  assert.doesNotMatch(workerSource, /JOIN pragma_/, 'D1 authorizer rejects pragma table functions');
   assert.match(workerSource, /firebaseJwksInFlight/);
   assert.match(workerSource,
     /if \(firebaseJwksCache\.keys && nowMs - firebaseJwksCache\.fetchedAt < JWKS_STALE_MAX_MS\) return firebaseJwksCache\.keys/,

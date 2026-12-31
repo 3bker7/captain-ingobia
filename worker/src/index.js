@@ -1067,9 +1067,62 @@ function rankingsCacheFor(db) {
   if (!entry) { entry = { captains: null, customers: null }; rankingsCache.set(db, entry); }
   return entry;
 }
-const READINESS_TABLE_COLUMNS_SQL = "SELECT m.name AS tbl, p.name AS col FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table'";
-const READINESS_INDEXES_SQL = "SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL";
-const READINESS_UNIQUE_SQL = 'SELECT m.name AS tbl, i.name AS idx, ii.seqno AS seqno, ii.name AS col FROM sqlite_master m JOIN pragma_index_list(m.name) i JOIN pragma_index_info(i.name) ii WHERE m.type=\'table\' AND i."unique"=1 AND i.partial=0';
+// D1 rejects pragma_table_info/pragma_index_list queries (SQLITE_AUTH via
+// the API authorizer), which once made runtime schema ensure throw before
+// its ALTERs and turned every API route into database_unavailable while
+// health stayed ok. Column/unique facts are therefore parsed from the
+// CREATE TABLE / CREATE INDEX text in sqlite_master, which D1 allows.
+const SCHEMA_MASTER_SQL = "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL";
+function splitTopLevelSql(body) {
+  const parts = []; let depth = 0; let cur = ''; let quote = null;
+  for (const ch of body) {
+    if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; cur += ch; continue; }
+    if (ch === '(') depth += 1;
+    if (ch === ')') depth -= 1;
+    if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; } else cur += ch;
+  }
+  if (cur.trim()) parts.push(cur);
+  return parts;
+}
+function sqlIdentifier(token) {
+  return String(token || '').trim().replace(/^["'`\[]|["'`\]]$/g, '').toLowerCase();
+}
+function schemaRowsFromMaster(masterRows) {
+  const tableColumns = []; const indexRows = []; const uniqueRows = [];
+  let uniqueSeq = 0;
+  const addUnique = (tbl, cols) => {
+    const clean = cols.map(sqlIdentifier).filter(Boolean);
+    if (!clean.length || clean.some((c) => !/^[a-z_][a-z0-9_]*$/.test(c))) return;
+    const idx = 'parsed_unique_' + (uniqueSeq += 1);
+    clean.forEach((col, seqno) => uniqueRows.push({ tbl, idx, seqno, col }));
+  };
+  for (const row of masterRows) {
+    const sql = String(row.sql || '');
+    if (row.type === 'index') {
+      indexRows.push({ name: row.name, sql });
+      const uniqueIndex = sql.match(/^\s*CREATE\s+UNIQUE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?["'`\[]?[\w]+["'`\]]?\s+ON\s+["'`\[]?(\w+)["'`\]]?\s*\(([^)]*)\)(\s+WHERE\b[\s\S]*)?$/i);
+      if (uniqueIndex && !uniqueIndex[3]) addUnique(uniqueIndex[1].toLowerCase(), uniqueIndex[2].split(',').map((c) => c.trim().split(/\s+/)[0]));
+      continue;
+    }
+    if (row.type !== 'table') continue;
+    const tbl = String(row.name).toLowerCase();
+    const open = sql.indexOf('('); const close = sql.lastIndexOf(')');
+    if (open < 0 || close <= open) continue;
+    for (const part of splitTopLevelSql(sql.slice(open + 1, close))) {
+      const text = part.trim();
+      if (!text) continue;
+      const constraint = text.match(/^(?:CONSTRAINT\s+\S+\s+)?(UNIQUE|PRIMARY\s+KEY)\s*\(([^)]*)\)/i);
+      if (constraint) { addUnique(tbl, constraint[2].split(',').map((c) => c.trim().split(/\s+/)[0])); continue; }
+      if (/^(FOREIGN\s+KEY|CHECK)\b/i.test(text)) continue;
+      const col = sqlIdentifier(text.split(/\s+/)[0]);
+      if (!/^[a-z_][a-z0-9_]*$/.test(col)) continue;
+      tableColumns.push({ tbl, col });
+      if (/\bUNIQUE\b/i.test(text) || /\bPRIMARY\s+KEY\b/i.test(text)) addUnique(tbl, [col]);
+    }
+  }
+  return { tableColumns, indexRows, uniqueRows };
+}
 
 const SESSION_COOKIE = '__Host-ingobia_session';
 const LEGACY_SESSION_COOKIE = 'ingobia_session';
@@ -3364,7 +3417,7 @@ async function ensureSeedDataOnce(db, env) {
   // column in a single D1 round trip instead of thirteen; never UNION.
   const ensuredTables = new Set(['users','orders','point_purchases','notifications','complaints','coupon_redemptions','captain_documents','sessions','provider_events','referral_rewards','support_threads','offers','capability_grants']);
   const existingColumns = new Set();
-  for (const row of await db.all(READINESS_TABLE_COLUMNS_SQL)) {
+  for (const row of schemaRowsFromMaster(await db.all(SCHEMA_MASTER_SQL)).tableColumns) {
     if (ensuredTables.has(row.tbl)) existingColumns.add(`${row.tbl}.${row.col}`);
   }
   const alterStatements = columnDefinitions
@@ -8090,11 +8143,8 @@ export async function handleRequest(request, env = {}) {
       if (cached && Date.now() - cached.at < 15000) schema = cached.schema;
       else {
         try {
-          const [tableColumns, indexRows, uniqueRows] = await Promise.all([
-            ctx.db.all(READINESS_TABLE_COLUMNS_SQL),
-            ctx.db.all(READINESS_INDEXES_SQL),
-            ctx.db.all(READINESS_UNIQUE_SQL),
-          ]);
+          const { tableColumns, indexRows, uniqueRows } =
+            schemaRowsFromMaster(await ctx.db.all(SCHEMA_MASTER_SQL));
           schema = readinessSchemaOk(tableColumns, indexRows, uniqueRows) ? 'ok' : 'missing';
         } catch { schema = 'error'; }
         // Cache only a proven-ok schema: a missing one must be re-proven

@@ -14,11 +14,11 @@ function fakeD1(sqlite) {
     const st = {
       bind(...v) { params = v.map((x) => x === undefined ? null : x); return st; },
       async first() {
-        if (/UNION ALL/i.test(sql) && /pragma_table_info/i.test(sql)) throw new Error('too many terms in compound SELECT: SQLITE_ERROR');
+        if (/pragma_/i.test(sql)) throw new Error('not authorized: SQLITE_AUTH');
         return sqlite.prepare(sql).get(...params) || null;
       },
       async all() {
-        if (/UNION ALL/i.test(sql) && /pragma_table_info/i.test(sql)) throw new Error('too many terms in compound SELECT: SQLITE_ERROR');
+        if (/pragma_/i.test(sql)) throw new Error('not authorized: SQLITE_AUTH');
         return { results: sqlite.prepare(sql).all(...params) };
       },
       async run() { const r = sqlite.prepare(sql).run(...params); return { success: true, meta: { changes: Number(r.changes || 0) } }; },
