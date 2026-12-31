@@ -3,18 +3,83 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Weekly full re-run catches time-dependent rot between pushes.
+  # Deep nightly property/fuzz expansion is a documented gap
+  # (docs/security-audit-2026-12-31/ci-gates.md), not silently absent.
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+# Least privilege: jobs that need more declare it themselves.
+permissions:
+  contents: read
 jobs:
-  test:
+  # Layered gates: every tests/*.test.js file is classified into exactly
+  # one layer by scripts/ci-gates.mjs (integration is the catch-all, so
+  # new tests cannot escape CI). Zero tests, bare skips, count mismatch
+  # or budget overrun fail the layer. No continue-on-error, no retries.
+  gates:
+    name: gate-${{ matrix.layer }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        layer: [fast, integration, security, property, e2e, load, android]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
       - name: Install dependencies (esbuild is required by performance-build)
         run: npm ci
+      - name: Reject committed secrets (values are never printed)
+        if: matrix.layer == 'fast'
+        run: node scripts/check-secrets.mjs
+      - name: Audit dependencies (root and Worker)
+        if: matrix.layer == 'fast'
+        run: |
+          npm audit --audit-level=high
+          npm audit --prefix worker --audit-level=high
+      - name: Reject duplicate migration numbers (exact legacy 0006 pair only)
+        if: matrix.layer == 'fast'
+        run: npm run check:migrations
       - name: Clean stale hashed assets (manifest publishing cannot delete old pairs)
         run: npm run build:web
-      - run: npm run check
-      - run: npm test
+      - name: Run ${{ matrix.layer }} gate (declared vs executed counts enforced)
+        run: node scripts/ci-gates.mjs run ${{ matrix.layer }}
+  android:
+    # Debug build only: CI has no release keystore and no Firebase
+    # Android config (both gitignored), and the Gradle gate allows
+    # debug without Firebase config while refusing release. This job
+    # proves the Android project compiles, lints, and unit-tests; it
+    # never produces or publishes a release APK.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies (Capacitor CLI syncs web assets)
+        run: npm ci
+      - name: Use the runner JDK 21 and ensure Android 36 SDK pieces
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          if [ ! -d "$ANDROID_HOME/platforms/android-36" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+          fi
+      - name: Sync Capacitor web assets
+        run: |
+          npm run build:web
+          npx cap sync android
+      - name: Android unit tests, lint and debug build
+        working-directory: android
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug

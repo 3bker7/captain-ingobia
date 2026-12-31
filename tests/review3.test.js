@@ -14,12 +14,11 @@ const redirects = read('public/_redirects');
 const sw = read('public/sw.js');
 const gradle = read('android/app/build.gradle');
 
-test('review3 font is one consistently loaded Arabic family', () => {
-  assert.match(index, /family=IBM\+Plex\+Sans\+Arabic:wght@400;700&display=swap/);
-  assert.doesNotMatch(index, /media="print"/);
-  assert.doesNotMatch(`${index}\n${css}\n${app}`, /Readex Pro|Noto Sans Arabic|Almarai/);
-  assert.match(css, /body\{[^}]*font-family:"IBM Plex Sans Arabic"/);
-  assert.match(css, /body\{background:radial-gradient[^}]*font-family:"IBM Plex Sans Arabic"/);
+test('review3 font is the device system Arabic stack with no webfont', () => {
+  assert.doesNotMatch(index, /fonts\.googleapis\.com|fonts\.gstatic\.com|media="print"/);
+  assert.doesNotMatch(`${index}\n${css}\n${app}`, /Readex Pro|Almarai|IBM Plex/);
+  assert.match(css, /body\{[^}]*font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans Arabic",Tahoma,Arial,sans-serif/);
+  assert.match(css, /body\{background:radial-gradient[^}]*font-family:system-ui/);
 });
 
 test('review3 trust and account deletion are public shareable routes', () => {
@@ -54,11 +53,10 @@ test('review3 home search prefills اشتريلي and can be cleared', () => {
   assert.match(app, /enterkeyhint="go"/);
 });
 
-test('review3 APK card and native update check are distinct and versioned', () => {
-  assert.match(app, /function apkHomeCard\(\)/);
-  assert.match(app, /تنزيل مباشر APK، منفصل عن تثبيت الموقع كتطبيق ويب/);
-  assert.match(app, /ملف APK مخصص لأندرويد فقط/);
-  assert.match(app, /if \(isNativeApp\(\) \|\| isStandaloneApp\(\)\) return '';/);
+test('review3 APK install card and native update check are distinct and versioned', () => {
+  assert.match(app, /function installCard\(\)/);
+  assert.match(app, /href="\/download\/captain-ingobia\.apk" download>تنزيل تطبيق أندرويد/);
+  assert.match(app, /if \(isStandaloneApp\(\) \|\| isNativeApp\(\)\) return '';/);
   assert.match(app, /const BUNDLED_ANDROID_VERSION_CODE = 4;/);
   assert.match(app, /const BUNDLED_ANDROID_VERSION_NAME = '1\.3';/);
   assert.match(gradle, /versionCode 4/);
@@ -143,5 +141,6 @@ test('direct load, refresh, and shared trailing-slash public routes render their
   }
   assert.match(app, /function routeViewFromPath/);
   assert.match(app, /view: routeViewFromPath\(\)/);
-  assert.match(app, /state\.view = routeViewFromPath\(\) \|\| 'home'/);
+  assert.match(app, /const nextView = \(KNOWN_VIEWS\.has\(stateView\) \? stateView : null\) \|\| routeViewFromPath\(\) \|\| 'home'/);
+  assert.match(app, /state\.view = nextView/);
 });

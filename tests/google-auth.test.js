@@ -175,6 +175,32 @@ test('existing email is not auto-linked; signed-in owner can link Google safely'
   });
 });
 
+
+test('Google return prunes expired temporary roles before the first response (Node)', async () => {
+  await withServer(async (req, server) => {
+    const created = await req('/api/auth/google', {
+      method: 'POST', body: { idToken: token({ sub: 'google-expired-role', email: 'expired-role@example.com' }), role: 'customer' },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    const adminExpiry = new Date(Date.now() + 7 * 86400000).toISOString();
+    server.db.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=?, active_role='support' WHERE id=?")
+      .run(JSON.stringify(['customer', 'support', 'admin']),
+        JSON.stringify({ support: new Date(Date.now() - 86400000).toISOString(), admin: adminExpiry }),
+        created.data.user.id);
+    const returned = await req('/api/auth/google', {
+      method: 'POST', body: { idToken: token({ sub: 'google-expired-role', email: 'expired-role@example.com' }), role: 'customer' },
+    });
+    assert.equal(returned.status, 200, JSON.stringify(returned.data));
+    assert.equal(returned.data.user.role, 'customer', 'expired active support role must not surface');
+    assert.ok(!returned.data.user.grantedRoles.includes('support'));
+    assert.ok(returned.data.user.grantedRoles.includes('admin'), 'unexpired grant survives');
+    assert.equal(returned.data.user.grantedRoleExpiries.admin, adminExpiry);
+    const row = server.db.prepare('SELECT granted_roles, granted_role_expiries, active_role FROM users WHERE id=?').get(created.data.user.id);
+    assert.ok(!JSON.parse(row.granted_roles).includes('support'), 'pruned in DB before response');
+    assert.equal(row.active_role, 'customer');
+  });
+});
+
 test('Worker verifies Google token and creates linked session', async () => {
   const fs = require('node:fs');
   const path = require('node:path');
@@ -230,6 +256,25 @@ test('Worker verifies Google token and creates linked session', async () => {
   const returned = await call({ idToken: token(), role: 'captain' });
   assert.equal(returned.status, 200);
   assert.equal(returned.data.user.role, 'customer');
+  // Regression: the linked-account lookup must carry granted_role_expiries
+  // into sendAuth/prune. A partial projection once made an expired
+  // temporary support grant look permanent in the first auth response.
+  const adminExpiry = new Date(Date.now() + 7 * 86400000).toISOString();
+  sqlite.prepare("UPDATE users SET multi_role_enabled=1, granted_roles=?, granted_role_expiries=?, active_role='support' WHERE id=?")
+    .run(JSON.stringify(['customer', 'support', 'admin']),
+      JSON.stringify({ support: new Date(Date.now() - 86400000).toISOString(), admin: adminExpiry }),
+      created.data.user.id);
+  const pruned = await call({ idToken: token(), role: 'customer' });
+  assert.equal(pruned.status, 200, JSON.stringify(pruned.data));
+  assert.equal(pruned.data.user.role, 'customer', 'expired active support role must not surface');
+  assert.ok(!pruned.data.user.grantedRoles.includes('support'));
+  assert.ok(pruned.data.user.grantedRoles.includes('admin'), 'unexpired grant survives');
+  assert.equal(pruned.data.user.grantedRoleExpiries.admin, adminExpiry);
+  const prunedRow = sqlite.prepare('SELECT granted_roles, granted_role_expiries, active_role FROM users WHERE id=?').get(created.data.user.id);
+  assert.ok(!JSON.parse(prunedRow.granted_roles).includes('support'), 'pruned in DB before response');
+  assert.equal(prunedRow.active_role, 'customer');
+  assert.ok(!(pruned.data.user.capabilities || []).some((c) => String(c).startsWith('support.')),
+    'no support capabilities from the expired grant');
   const [raceA, raceB] = await Promise.all([
     call({ idToken: token({ sub: 'worker-race', email: 'worker-race@example.com' }), role: 'customer', gender: 'female' }),
     call({ idToken: token({ sub: 'worker-race', email: 'worker-race@example.com' }), role: 'customer', gender: 'female' }),

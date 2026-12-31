@@ -201,7 +201,7 @@ test('PWA install/offline, Pages headers, Capacitor, backup, and operations docs
   assert.equal(capacitor.android.allowMixedContent, false);
   assert.equal(capacitor.android.webContentsDebuggingEnabled, false);
   assert.match(apiConfig, /window\.Capacitor/);
-  assert.match(backup, /wrangler d1 export/);
+  assert.match(backup, /wrangler@4\.177\.0 d1 export/);
   assert.match(backup, /--remote/);
   assert.match(backup, /sha256/);
   assert.match(deployment, /npm run backup:d1/);

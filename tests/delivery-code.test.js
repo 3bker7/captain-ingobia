@@ -67,6 +67,12 @@ test('Node delivery code: owner-only, lock after 5, support dispute, resume need
   assert.equal(delivered.data.order.deliveryConfirmation.required, true);
   assert.equal((await display(req, stranger, order)).status, 403);
   assert.equal((await display(req, captain, order)).status, 403);
+  const strangerView = await req(`/api/orders/${order.id}`, { token: stranger.token });
+  assert.ok(strangerView.status === 403 || strangerView.data.order.deliveryConfirmation === null,
+    'non-party must not receive delivery-code status');
+  const adminView = await req(`/api/orders/${order.id}`, { token: admin.token });
+  assert.equal(adminView.status, 200, JSON.stringify(adminView.data));
+  assert.equal(adminView.data.order.deliveryConfirmation.required, true);
   let dash = await req('/api/admin/dashboard', { token: admin.token });
   assert.equal(dash.data.stats.platformFees, 0);
   assert.equal(dash.data.ledger.filter((r) => r.type === 'platform_fee').length, 0);
@@ -185,10 +191,17 @@ test('Worker delivery code parity: hashed storage, owner display, one-time verif
     assert.equal(r.status, 201, JSON.stringify(r.data)); return r.data;
   };
   const customer = await register('customer');
+  const stranger = await register('customer');
   const captain = await register('captain', { vehicleType: 'taxi' });
   await approveCaptainDocuments(req, captain.token, admin.token);
   await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: admin.token, body: {} });
   const { order, delivered } = await deliveredPurchase(req, customer, captain, 'worker-code-accept');
+  const strangerView = await req(`/api/orders/${order.id}`, { token: stranger.token });
+  assert.ok(strangerView.status === 403 || strangerView.data.order.deliveryConfirmation === null,
+    'worker non-party must not receive delivery-code status');
+  const adminView = await req(`/api/orders/${order.id}`, { token: admin.token });
+  assert.equal(adminView.status, 200, JSON.stringify(adminView.data));
+  assert.equal(adminView.data.order.deliveryConfirmation.required, true);
   assert.equal(delivered.data.deliveryCode, undefined);
   const shown = await display(req, customer, order);
   assert.equal(shown.status, 200, JSON.stringify(shown.data));

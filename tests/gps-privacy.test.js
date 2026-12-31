@@ -59,7 +59,7 @@ test('Node GPS privacy: exact address/coords/accuracy only owner, orders.view, s
   assert.ok(openOrder);
   assert.equal(openOrder.locationExact, false);
   assert.equal(openOrder.coordinatesExact, false);
-  assert.equal(openOrder.pickupLat, 30.59);
+  assert.equal(openOrder.pickupLat, 30.6);
   assert.equal(openOrder.pickupAccuracy, null);
   assert.equal(openOrder.dropoffAccuracy, null);
   for (const leak of ['شارع سري', 'شارع البيت', 'صيدلية سرية', '5 شارع']) {
@@ -77,16 +77,17 @@ test('Node GPS privacy: exact address/coords/accuracy only owner, orders.view, s
     body: { action: 'mode', roles: ['customer', 'support'], activeRole: 'support', reason: 'تعيين دعم', expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } });
   const support = (await req('/api/auth/login', { method: 'POST', body: { identifier: staff.phone, password: 'password123' } })).data;
   assert.equal((await req(`/api/orders/${order.id}`, { token: support.token })).status, 403);
-  // Even where support reaches orderView (dashboard with accounting.view),
-  // location stays approximate until orders.view is explicitly granted.
+  // Support + accounting.view reaches only the ledger: the dashboard no
+  // longer carries this order at all (orders need orders.view/_limited
+  // complaint scope), so no location leaks through accounting.
   const now = new Date().toISOString();
   const grant = server.db.prepare(`INSERT INTO capability_grants(id,subject_type,subject_id,capability,granted_by,reason,expires_at,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?,?)`);
   grant.run('cap_acc', 'user', support.user.id, 'accounting.view', admin.user.id, 'اختبار', new Date(Date.now() + 86400000).toISOString(), now, now);
   const dash = await req('/api/admin/dashboard', { token: support.token });
-  const dashOrder = dash.data.orders.find((o) => o.id === order.id);
-  assert.equal(dashOrder.locationExact, false);
-  assert.ok(!JSON.stringify(dashOrder).includes('شارع سري'));
+  const dashOrder = (dash.data.orders || []).find((o) => o.id === order.id);
+  assert.equal(dashOrder, undefined);
+  assert.ok(!JSON.stringify(dash.data).includes('شارع سري'));
   grant.run('cap_ov', 'user', support.user.id, 'orders.view', admin.user.id, 'اختبار', new Date(Date.now() + 86400000).toISOString(), now, now);
   const grantedView = await req(`/api/orders/${order.id}`, { token: support.token });
   assert.equal(grantedView.data.order.locationExact, true);
@@ -191,6 +192,12 @@ test('Worker GPS privacy + Nominatim gate/cache parity', async (t) => {
   sqlite.prepare(`INSERT INTO orders(id,customer_id,type,place_name,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,pickup_accuracy,dropoff_accuracy,details,purchase_estimate,proposed_fare,status,created_at,updated_at)
     VALUES('ord1','cust1','purchase','صيدلية سرية','12 شارع سري، حي الزهور، الزقازيق، الشرقية، مصر','5 شارع البيت، حي النور، الزقازيق، الشرقية، مصر',30.58771,31.50201,30.04441,31.23571,18.3,42,'دواء',100,50,'published',?,?)`).run(now, now);
   const worker = await import('../worker/src/index.js');
+  for (const [uid, docs] of [['cust1', ['privacy', 'customerTerms']], ['cap1', ['privacy', 'captainGuide']]]) {
+    for (const doc of docs) {
+      sqlite.prepare('INSERT INTO consent_records VALUES(?,?,?,?,?,?)')
+        .run(`con-${uid}-${doc}`, uid, doc, worker.LEGAL_DOCUMENTS[doc].version, 'register', now);
+    }
+  }
   const env = { DB: fakeD1(sqlite), ENVIRONMENT: 'production', DELIVERY_CODE_SECRET: 'test-delivery-secret-123456' };
   const call = async (pathname, token, method = 'GET', body) => {
     const res = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
@@ -265,11 +272,13 @@ test('frontend: one-shot GPS generation cancels on logout/navigation/leave, accu
   assert.doesNotMatch(app, /watchPosition/);
   assert.match(app, /let geolocationGeneration = 0/);
   assert.match(app, /function cancelGeolocationRequests\(\) \{\s*geolocationGeneration \+= 1/);
-  assert.match(app, /function clearSessionLocal\(\) \{\s*cancelGeolocationRequests\(\)/);
+  assert.match(app, /async function clearSessionLocal\(\) \{\s*cancelGeolocationRequests\(\);/);
   assert.match(app, /if \(state\.view !== view\) cancelGeolocationRequests\(\)/);
-  assert.match(app, /addEventListener\('popstate', \(\) => \{\s*cancelGeolocationRequests\(\)/);
+  assert.match(app, /addEventListener\('popstate', \(event\) => \{\s*cancelGeolocationRequests\(\)/);
   assert.match(app, /addEventListener\('pagehide', cancelGeolocationRequests\)/);
+  assert.match(app, /addEventListener\('pagehide', invalidateSupportThreadOpen\)/);
   assert.match(app, /addEventListener\('beforeunload', cancelGeolocationRequests\)/);
+  assert.match(app, /addEventListener\('beforeunload', invalidateSupportThreadOpen\)/);
   assert.match(app, /generation !== geolocationGeneration \|\| state\.view !== viewAtStart/);
   assert.match(app, /reverseGeocode\(prefix, lat, lng, generation\)/);
   assert.match(app, /order\.locationExact && order\.pickupAccuracy/);

@@ -9,32 +9,121 @@ on:
       - 'worker/**'
       - 'src/**'
       - 'tests/**'
+      - 'scripts/**'
       - 'package.json'
       - 'package-lock.json'
       - 'wrangler.toml'
       - '.github/workflows/deploy-cloudflare-pages.yml'
+# Least privilege: jobs that need more declare it themselves.
+permissions:
+  contents: read
+# Production deploys are strictly serial: a second run queues behind the
+# first instead of racing it, and a running deploy is never cancelled
+# half-way (which could leave Worker and Pages on different releases).
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
 jobs:
-  verify:
+  # C-16 split: this job runs dependency install scripts, build and tests
+  # and has NO production secrets and no environment. A compromised
+  # dependency can at worst poison the artifact it produces; it never
+  # shares a runner with Cloudflare credentials.
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # Production is main-only. A manual dispatch from any other branch
+      # fails here, before checkout, secrets, or any deploy step.
+      - name: Refuse non-main production deploy
+        env:
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::production deploy is main-only; refusing ref $GITHUB_REF"
+            exit 1
+          fi
+          echo "production ref check ok: $GITHUB_REF"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Audit dependencies (root and Worker) before packaging
+        run: |
+          npm audit --audit-level=high
+          npm audit --prefix worker --audit-level=high
+      - name: Reject committed secrets (values are never printed)
+        run: node scripts/check-secrets.mjs
+      - name: Reject duplicate migration numbers (exact legacy 0006 pair only)
+        run: npm run check:migrations
       - name: Clean stale hashed assets (manifest publishing cannot delete old pairs)
         run: npm run build:web
       - run: npm run check
       - run: npm test
+      # One tested artifact: package exactly the tree that just passed
+      # check+test and checksum it. The deploy job extracts and deploys
+      # only this; no rebuild after tests, so what was tested is
+      # byte-for-byte what ships.
+      - name: Package the single tested release artifact
+        run: |
+          tar -czf release-artifact.tar.gz public functions worker/src worker/migrations worker/schema.sql worker/wrangler.toml worker/package.json worker/package-lock.json
+          sha256sum release-artifact.tar.gz > release-artifact.tar.gz.sha256
+          sha256sum -c release-artifact.tar.gz.sha256
+          {
+            echo "## Tested release artifact"
+            echo ""
+            echo "- Git SHA: \`${{ github.sha }}\`"
+            echo "- Artifact SHA-256: \`$(awk '{print $1}' release-artifact.tar.gz.sha256)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Hand the tested artifact to the deploy job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tested-release
+          path: |
+            release-artifact.tar.gz
+            release-artifact.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1
+  # Deploy job: fresh runner, production environment/secrets, and no
+  # dependency installation at all — it only extracts the tested artifact
+  # and runs the pinned Wrangler action plus repo scripts from a
+  # credential-free checkout.
   deploy:
-    needs: verify
+    needs: build
     runs-on: ubuntu-latest
+    environment: production
     permissions:
       contents: read
       deployments: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Refuse non-main production deploy
+        env:
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::production deploy is main-only; refusing ref $GITHUB_REF"
+            exit 1
+          fi
+          echo "production ref check ok: $GITHUB_REF"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Download the tested release artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: tested-release
+      - name: Verify and extract the tested release artifact
+        run: |
+          sha256sum -c release-artifact.tar.gz.sha256
+          mkdir release
+          tar -xzf release-artifact.tar.gz -C release
       - name: Check Cloudflare secrets are present (values never printed)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -44,20 +133,58 @@ jobs:
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then echo "::error::CLOUDFLARE_API_TOKEN secret is missing or empty in GitHub Actions secrets"; missing=1; else echo "CLOUDFLARE_API_TOKEN present: true"; fi
           if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then echo "::error::CLOUDFLARE_ACCOUNT_ID secret is missing or empty in GitHub Actions secrets"; missing=1; else echo "CLOUDFLARE_ACCOUNT_ID present: true"; fi
           exit $missing
+      # Record the live Worker version + Pages deployment before touching
+      # production, so every later failure has a real rollback target.
+      # Only ids are recorded (step summary + workspace file); no secrets.
+      - name: Record previous production release
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/deployment-safety.mjs record-previous previous-release.json
+      # Backup gate: export D1, checksum it, and drill-restore it in memory
+      # before deploying. The dump holds user/financial data, so it never
+      # leaves this ephemeral runner: it is deleted in the same step and
+      # only its SHA-256 + row counts are logged. A failed export, checksum,
+      # or restore drill blocks the deploy (fail closed).
+      - name: Backup gate - export D1 (ephemeral, never uploaded)
+        uses: cloudflare/wrangler-action@9681c2997648301493e78cacbfb790a9f19c833f # v3.9.0
+        with:
+          wranglerVersion: '4.177.0'
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: release/worker
+          command: d1 export captain-ingobia --remote --output ../../.deploy-backup.sql
+      - name: Backup gate - checksum and restore-drill, then delete the dump
+        run: |
+          trap 'rm -f .deploy-backup.sql .deploy-backup.sql.sha256' EXIT
+          test -s .deploy-backup.sql
+          grep -qi 'CREATE TABLE' .deploy-backup.sql
+          sha256sum .deploy-backup.sql | awk '{print $1"  .deploy-backup.sql"}' > .deploy-backup.sql.sha256
+          node scripts/verify-backup-restore.mjs .deploy-backup.sql
+          {
+            echo "## D1 backup gate"
+            echo ""
+            echo "- Export checksum-verified and restore-drilled in-runner; dump deleted, never uploaded."
+            echo "- Backup SHA-256: \`$(awk '{print $1}' .deploy-backup.sql.sha256)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Verify D1 migrations state (read-only)
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9681c2997648301493e78cacbfb790a9f19c833f # v3.9.0
         with:
+          wranglerVersion: '4.177.0'
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: worker
+          workingDirectory: release/worker
           command: d1 migrations list captain-ingobia --remote
-      - name: Deploy API Worker
-        uses: cloudflare/wrangler-action@v3
+      - name: Deploy API Worker from tested artifact
+        uses: cloudflare/wrangler-action@9681c2997648301493e78cacbfb790a9f19c833f # v3.9.0
         with:
+          wranglerVersion: '4.177.0'
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: worker
-          command: deploy
+          workingDirectory: release/worker
+          command: deploy --var BUILD_SHA:${{ github.sha }} --var APP_VERSION:1.3
+      - name: Mark Worker deployed (enables rollback on later failure)
+        run: echo "WORKER_DEPLOYED=1" >> "$GITHUB_ENV"
       - name: Verify Worker readiness and config before Pages
         run: |
           for attempt in 1 2 3 4 5 6; do
@@ -68,18 +195,36 @@ jobs:
             echo "Readiness not OK yet (attempt $attempt), retrying..."
             sleep 10
           done
-          echo "::error::Worker readiness/config failed after deploy; Pages deploy is gated and will not run"
+          echo "::error::Worker readiness/config failed after deploy; Pages deploy is gated and Worker will be rolled back"
           exit 1
-      - uses: actions/setup-node@v4
+      - name: Deploy static PWA to Cloudflare Pages from tested artifact
+        uses: cloudflare/wrangler-action@9681c2997648301493e78cacbfb790a9f19c833f # v3.9.0
         with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - name: Rebuild web assets so stale hashed pairs are not deployed
-        run: npm run build:web
-      - name: Deploy static PWA to Cloudflare Pages
-        uses: cloudflare/wrangler-action@v3
-        with:
+          wranglerVersion: '4.177.0'
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy public --project-name=ingobia
+          command: pages deploy release/public --project-name=ingobia --branch=main
+      - name: Mark Pages deployed (enables rollback on later failure)
+        run: echo "PAGES_DEPLOYED=1" >> "$GITHUB_ENV"
+      # Monitoring window, not one lucky curl: six consecutive samples must
+      # prove the expected version, an ok schema, and a live Pages shell
+      # before success is declared. Any bad sample fails here and the
+      # failure handler below rolls back to the recorded previous release.
+      # This bounds detection time; it is not a canary (traffic is 100%).
+      - name: Monitor live release window after deploy
+        env:
+          EXPECTED_VERSION: '1.3'
+          MONITOR_SAMPLES: '6'
+          MONITOR_INTERVAL_MS: '10000'
+        run: node scripts/deployment-safety.mjs monitor
+      # Real rollback: restore the exact Worker version and Pages deployment
+      # recorded before this deploy. Runs only for the side(s) that were
+      # actually deployed in this run.
+      - name: Roll back to previous production release on failure
+        if: failure() && (env.WORKER_DEPLOYED == '1' || env.PAGES_DEPLOYED == '1')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ROLLBACK_WORKER: ${{ env.WORKER_DEPLOYED == '1' && '1' || '0' }}
+          ROLLBACK_PAGES: ${{ env.PAGES_DEPLOYED == '1' && '1' || '0' }}
+        run: node scripts/deployment-safety.mjs rollback previous-release.json

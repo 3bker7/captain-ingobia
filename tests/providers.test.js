@@ -70,17 +70,17 @@ test('provider status never claims configured/sent from partial env', async () =
   const message = providers.buildFcmHttpV1Message({
     token: 'token', title: 'عنوان', body: 'نص', notificationId: 'ntf_1', orderId: 'ord_1',
   });
-  assert.deepEqual(message.message.data, { type: 'update' });
+  assert.deepEqual(message.message.data, { type: 'update', category: 'account' });
   assert.equal(message.message.android.notification.visibility, 'PRIVATE');
-  assert.equal(message.message.android.priority, 'high');
+  assert.equal(message.message.android.notification.channel_id, 'ingobia_account');
+  assert.equal(message.message.android.priority, 'normal');
 });
 
 test('Node pending purchase/phone/push states and admin fallback are honest', async () => {
   await withServer({}, async (req, server) => {
     const config = await req('/api/config');
-    assert.equal(config.data.paymentProviderConfigured, false);
-    assert.equal(config.data.providers.payment.mode, 'manual_admin_fallback');
-    assert.equal(config.data.providers.push.adapterImplemented, true);
+    assert.equal(config.data.providers, undefined, 'C-11: provider detail is staff-only');
+    assert.equal(config.data.paymentProviderConfigured, undefined);
 
     const captain = await register(req, '1001');
     const purchase = await req('/api/captain/points/purchase', {
@@ -160,8 +160,8 @@ test('Node signed payment webhook confirms once and rejects mismatch/bad signatu
       method: 'POST', token: captain.token, body: { points: 1 },
       headers: { 'Idempotency-Key': 'webhook-purchase-1' },
     });
-    assert.equal(purchase.data.purchase.checkout.status, 'pending_provider');
-    server.db.prepare('UPDATE point_purchases SET provider_checkout_id=? WHERE id=?').run('chk_1', purchase.data.purchase.id);
+    assert.equal(purchase.data.purchase.checkout.status, 'pending_manual_review', 'credentials without a checkout adapter must not claim pending_provider');
+    server.db.prepare("UPDATE point_purchases SET provider='examplepay', provider_checkout_id=? WHERE id=?").run('chk_1', purchase.data.purchase.id);
 
     const sendWebhook = async (payload) => {
       const rawBody = JSON.stringify(payload);
@@ -259,9 +259,7 @@ test('Worker provider parity: pending states, push registry, signed webhook idem
   };
 
   const config = await call('/api/config');
-  assert.equal(config.data.providers.payment.configured, true);
-  assert.equal(config.data.providers.payment.adapterImplemented, false);
-  assert.equal(config.data.providers.push.configured, false);
+  assert.equal(config.data.providers, undefined, 'C-11: provider detail is staff-only');
 
   const captain = await call('/api/auth/register', {
     method: 'POST',
@@ -278,13 +276,13 @@ test('Worker provider parity: pending states, push registry, signed webhook idem
     headers: { 'Idempotency-Key': 'worker-purchase-1' },
   });
   assert.equal(purchase.status, 201, JSON.stringify(purchase.data));
-  assert.equal(purchase.data.purchase.checkout.status, 'pending_provider');
+  assert.equal(purchase.data.purchase.checkout.status, 'pending_manual_review', 'credentials without a checkout adapter must not claim pending_provider');
   const duplicatePurchase = await call('/api/captain/points/purchase', {
     method: 'POST', token: captain.data.token, body: { points: 1 },
     headers: { 'Idempotency-Key': 'worker-purchase-1' },
   });
   assert.equal(duplicatePurchase.data.duplicatePrevented, true);
-  db.sqlite.prepare('UPDATE point_purchases SET provider_checkout_id=? WHERE id=?').run('chk_worker_1', purchase.data.purchase.id);
+  db.sqlite.prepare("UPDATE point_purchases SET provider='examplepay', provider_checkout_id=? WHERE id=?").run('chk_worker_1', purchase.data.purchase.id);
 
   const phone = await call('/api/me/phone/verification/start', {
     method: 'POST', token: captain.data.token, body: { phone: '01000001003' },
@@ -352,7 +350,7 @@ test('FCM HTTP v1 sender signs OAuth JWT and Worker outbox marks sent/invalid ho
     }
     const message = JSON.parse(options.body).message;
     assert.equal(options.headers.Authorization, 'Bearer test-access-token');
-    assert.equal(message.android.notification.channel_id, 'ingobia_orders');
+    assert.equal(message.android.notification.channel_id, 'ingobia_account');
     if (message.token.startsWith('invalid-')) {
       return new Response(JSON.stringify({ error: { status: 'NOT_FOUND', details: [{ errorCode: 'UNREGISTERED' }] } }),
         { status: 404, headers: { 'Content-Type': 'application/json' } });
@@ -401,5 +399,5 @@ test('FCM HTTP v1 sender signs OAuth JWT and Worker outbox marks sent/invalid ho
   assert.deepEqual(processed, { configured: true, claimed: 2, sent: 1, failed: 0, invalidToken: 1 });
   assert.equal(db.sqlite.prepare('SELECT status FROM notification_deliveries WHERE id=?').get('dlv_valid').status, 'sent');
   assert.equal(db.sqlite.prepare('SELECT status FROM notification_deliveries WHERE id=?').get('dlv_invalid').status, 'invalid_token');
-  assert.equal(db.sqlite.prepare('SELECT status FROM push_devices WHERE id=?').get('dev_invalid').status, 'disabled');
+  assert.equal(db.sqlite.prepare('SELECT id FROM push_devices WHERE id=?').get('dev_invalid'), undefined);
 });

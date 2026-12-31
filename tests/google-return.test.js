@@ -26,26 +26,29 @@ async function run({search='',local={},session={},redirectToken='firebase-token'
  await new Promise(r=>setTimeout(r,80));
  return{appEl,toastEl,localStorage,sessionStorage,calls,location};
 }
-test('Google redirect return recovers from URL marker when sessionStorage was lost and lands in account',async()=>{
- const startedAt=Date.now();
- const r=await run({search:`?googleAuth=${startedAt}-abc&googleRole=customer`});
- assert.ok(r.calls.some(c=>c.url.endsWith('/api/auth/google')),'exchange must run even if pending storage was lost');
+function storedPending(startedAt,role='customer'){const nonce='a'.repeat(32);return{attemptId:`${startedAt}-${nonce}`,nonce,startedAt,stage:'redirecting',role,pendingCreate:false}}
+test('Google redirect return recovers from stored nonce pending when sessionStorage was lost and lands in account',async()=>{
+ const startedAt=Date.now(); const pending=storedPending(startedAt);
+ const r=await run({search:`?googleAuth=${pending.attemptId}&googleRole=captain`,local:{ingobia_google_pending:JSON.stringify(pending)}});
+ assert.ok(r.calls.some(c=>c.url.endsWith('/api/auth/google')),'exchange must run for a stored-nonce attempt');
+ const exchange=r.calls.find(c=>c.url.endsWith('/api/auth/google'));
+ assert.equal(JSON.parse(exchange.options.body).role,'customer','role comes from stored attempt, never the URL');
  assert.equal(r.localStorage.map.get('ingobia_token'),'session-token');
  assert.match(r.appEl.innerHTML,/حسابي|وضع الحساب/);
  assert.match(r.appEl.innerHTML,/احمد/);
  assert.doesNotMatch(r.location.search,/googleAuth/);
 });
 test('Google redirect failure stays on auth with persistent Arabic retry, not guest home',async()=>{
- const startedAt=Date.now();
- const r=await run({search:`?googleAuth=${startedAt}-abc&googleRole=captain`,redirectToken:null});
+ const startedAt=Date.now(); const pending=storedPending(startedAt,'captain');
+ const r=await run({search:`?googleAuth=${pending.attemptId}&googleRole=captain`,local:{ingobia_google_pending:JSON.stringify(pending)},redirectToken:null});
  assert.match(r.appEl.innerHTML,/أهلًا بيك في انجوبيا/);
  assert.match(r.appEl.innerHTML,/محاولة الدخول لم تكتمل/);
  assert.match(r.appEl.innerHTML,/المتابعة باستخدام Google/);
  assert.equal(r.localStorage.map.get('ingobia_token'),undefined);
 });
 test('malformed auth success is not treated as signed-in guest home',async()=>{
- const startedAt=Date.now();
- const r=await run({search:`?googleAuth=${startedAt}-abc&googleRole=customer`,authResult:{}});
+ const startedAt=Date.now(); const pending=storedPending(startedAt);
+ const r=await run({search:`?googleAuth=${pending.attemptId}&googleRole=customer`,local:{ingobia_google_pending:JSON.stringify(pending)},authResult:{}});
  assert.match(r.appEl.innerHTML,/أهلًا بيك في انجوبيا/);
  assert.match(r.appEl.innerHTML,/تعذر إكمال الدخول/);
  assert.equal(r.localStorage.map.get('ingobia_token'),undefined);
@@ -53,4 +56,44 @@ test('malformed auth success is not treated as signed-in guest home',async()=>{
 test('pending attempt is mirrored to localStorage for tab/context changes',()=>{
  assert.match(app,/writeGooglePending[\s\S]*localStorage[\s\S]*sessionStorage/);
  assert.match(app,/readGooglePending[\s\S]*localStorage[\s\S]*sessionStorage/);
+});
+test('Google return with incomplete profile keeps the guest order draft for completion',async()=>{
+ const startedAt=Date.now(); const pending={...storedPending(startedAt),pendingCreate:true};
+ const draft={type:'purchase',details:'طلب مسودة مهم',pickupAddress:'أ',dropoffAddress:'ب',proposedFare:'50',purchaseEstimate:'100'};
+ const user={id:'u-draft',name:'احمد',role:'customer',baseRole:'customer',activeRole:'customer',multiRoleEnabled:false,grantedRoles:['customer'],needsPhone:true,needsGender:true,phone:'',gender:null,verificationStatus:'not_required',trust:{level:'جديد',badges:[]}};
+ const r=await run({
+  search:`?googleAuth=${pending.attemptId}&googleRole=customer`,
+  local:{
+   ingobia_google_pending:JSON.stringify(pending),
+   ingobia_order_draft:JSON.stringify({savedAt:startedAt,value:draft}),
+   ingobia_create_resume:JSON.stringify({savedAt:startedAt,value:{step:3,pendingCreate:true}}),
+  },
+  authResult:{token:'session-token',user,points:null},
+ });
+ assert.match(r.appEl.innerHTML,/حفظ وكمّل طلبك/);
+ assert.match(r.localStorage.map.get('ingobia_order_draft'),/طلب مسودة مهم/);
+ assert.match(r.localStorage.map.get('ingobia_create_resume'),/pendingCreate":true/);
+});
+test('Google return failure keeps the guest order draft and the retry path',async()=>{
+ const startedAt=Date.now(); const pending={...storedPending(startedAt),pendingCreate:true};
+ const draft={type:'purchase',details:'مسودة بعد فشل',pickupAddress:'أ',dropoffAddress:'ب',proposedFare:'50',purchaseEstimate:'100'};
+ const r=await run({
+  search:`?googleAuth=${pending.attemptId}&googleRole=customer`,
+  local:{
+   ingobia_google_pending:JSON.stringify(pending),
+   ingobia_order_draft:JSON.stringify({savedAt:startedAt,value:draft}),
+   ingobia_create_resume:JSON.stringify({savedAt:startedAt,value:{step:3,pendingCreate:true}}),
+  },
+  redirectToken:null,
+ });
+ assert.match(r.appEl.innerHTML,/محاولة الدخول لم تكتمل/);
+ assert.match(r.appEl.innerHTML,/المتابعة باستخدام Google/);
+ assert.match(r.localStorage.map.get('ingobia_order_draft'),/مسودة بعد فشل/);
+});
+test('crafted URL marker alone never exchanges a leftover Firebase session (C-14)',async()=>{
+ const startedAt=Date.now();
+ const r=await run({search:`?googleAuth=${startedAt}-${'b'.repeat(32)}&googleRole=captain`});
+ assert.equal(r.calls.some(c=>c.url.endsWith('/api/auth/google')),false,'no stored nonce = no exchange');
+ assert.equal(r.localStorage.map.get('ingobia_token'),undefined);
+ assert.doesNotMatch(r.location.search,/googleAuth/,'foreign marker is stripped');
 });

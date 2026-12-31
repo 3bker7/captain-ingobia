@@ -2,7 +2,7 @@
   "appId": "com.captainingobia.app",
   "appName": "انجوبيا",
   "webDir": "public",
-  "backgroundColor": "#f4f7f6",
+  "backgroundColor": "#f7f3ea",
   "server": {
     "androidScheme": "https",
     "cleartext": false,

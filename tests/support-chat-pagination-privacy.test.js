@@ -259,6 +259,7 @@ test('frontend polling never wipes loaded support pages', () => {
   // internal-note purge on capability loss.
   for (const marker of ['supportPagesLoaded', 'supportOlderPagesLoaded',
     'preserveLoadedPages: silent && (state.supportPagesLoaded || 1) > 1',
-    "(state.supportOlderPagesLoaded || 0) > 0",
+    'const olderPagesAtStart = sameThread ? (state.supportOlderPagesLoaded || 0) : 0',
+    'olderPagesAtStart > 0',
     'canViewInternalNotes === false']) assert.ok(app.includes(marker), marker);
 });

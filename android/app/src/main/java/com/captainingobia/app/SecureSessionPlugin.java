@@ -22,8 +22,14 @@ import javax.crypto.spec.GCMParameterSpec;
  *
  * The value is encrypted with an AES-256-GCM key that never leaves the
  * Android Keystore; only the ciphertext (IV + payload, Base64) lands in
- * app-private SharedPreferences. This replaces the old WebView
- * localStorage copy, which any script in the WebView could read.
+ * app-private SharedPreferences. This protects the credential at rest
+ * (backup/transfer exclusion is separate, in the manifest rules). It is
+ * not XSS-proof: get() returns the plaintext to JavaScript, which holds
+ * it in state and sends it in the refresh request body, so a script
+ * running in the WebView could still read it. The key is also not bound
+ * to user authentication / lock screen. Moving the refresh call itself
+ * into native code is the recorded follow-up
+ * (docs/security-audit-2026-12-31/android.md).
  */
 @CapacitorPlugin(name = "SecureSession")
 public class SecureSessionPlugin extends Plugin {

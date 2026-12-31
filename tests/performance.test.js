@@ -72,8 +72,12 @@ test('Node keyset pagination: mine/open/admin/power, stable ties, invalid cursor
     VALUES('ord_done_1',?,?,'purchase','مكان','أ','ب','غرض',100,60,60,10,'completed',datetime('now'),datetime('now'))`)
     .run(customer.user.id, captain.user.id);
   const captainMine = await req('/api/orders/mine?limit=1', { token: captain.token });
-  assert.deepEqual(captainMine.data.summary,
-    { completedOrders: 1, grossFare: 60, platformFees: 10, netEarnings: 50 });
+  assert.equal(captainMine.data.summary.completedOrders, 1);
+  assert.equal(captainMine.data.summary.grossFare, 60);
+  assert.equal(captainMine.data.summary.platformFees, 10);
+  assert.equal(captainMine.data.summary.netEarnings, 50);
+  assert.equal(captainMine.data.summary.timezone, 'Africa/Cairo');
+  assert.equal(captainMine.data.summary.periods.total.netEarnings, 50);
 
   // Admin dashboard + power overview paginate users/orders independently.
   const dash1 = await req('/api/admin/dashboard?ordersLimit=2&usersLimit=1', { token: admin.token });
@@ -246,7 +250,10 @@ test('Worker parity: keyset mine/open/dashboard/support + SQL gender filter', as
 test('frontend: page-scoped polling, hidden stop, no overlap, skeleton, no-render-without-change', () => {
   const app = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'public/styles.css'), 'utf8');
-  assert.doesNotMatch(app, /setInterval\(/, 'no fixed intervals remain');
+  // No fixed polling interval: the only timer is the 6-hour PWA update
+  // re-check, which itself refuses while hidden/offline/native.
+  assert.equal((app.match(/setInterval\(/g) || []).length, 1);
+  assert.match(app, /setInterval\(\(\) => checkForPwaUpdate\(\), 6 \* 60 \* 60 \* 1000\)/);
   assert.match(app, /function pollPlan\(\)/);
   assert.match(app, /document\.hidden/);
   assert.match(app, /pollInFlight/);

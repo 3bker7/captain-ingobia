@@ -1,7 +1,9 @@
 {
   "version": 1,
   "include": [
-    "/__/auth/*"
+    "/__/auth/*",
+    "/api",
+    "/api/*"
   ],
   "exclude": []
 }

@@ -47,11 +47,16 @@ async function completeOrder(order, captainAccount, actual = order.purchaseEstim
     assert.equal(result.status, 200, JSON.stringify(result.data));
   }
   result = await req(`/api/orders/${order.id}/purchase`, { method: 'POST', token: captainAccount.token,
-    body: { actualPurchaseAmount: actual, invoiceData: 'data:image/png;base64,iVBORw0KGgo=' } });
+    body: { actualPurchaseAmount: actual, invoiceData: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=' } });
   assert.equal(result.status, 200, JSON.stringify(result.data));
   if (result.data.needsApproval) {
     result = await req(`/api/orders/${order.id}/price-approval`, { method: 'POST', token: customer.token, body: { approved: true } });
     assert.equal(result.status, 200, JSON.stringify(result.data));
+    assert.equal(result.data.order.status, 'arrived_pickup');
+    result = await req(`/api/orders/${order.id}/purchase`, { method: 'POST', token: captainAccount.token,
+      body: { actualPurchaseAmount: actual, invoiceData: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=' } });
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    assert.equal(result.data.needsApproval, false);
   }
   for (const status of ['en_route_customer', 'delivered']) {
     result = await req(`/api/orders/${order.id}/transition`, { method: 'POST', token: captainAccount.token, body: { status } });
@@ -151,17 +156,31 @@ test('fare 30-49 is fully exempt from platform fee', async () => {
 });
 
 test('fare above 200 needs explicit admin fee tier before activation', async () => {
+  // M-01: without an admin tier the fare is refused clearly at order
+  // creation and at negotiation (before any point can burn), never
+  // published as an order no captain can be assigned to.
+  const blockedOrder = await req('/api/orders', { method: 'POST', token: customer.token, body: {
+    type: 'purchase', placeName: 'محل', pickupAddress: 'أ', dropoffAddress: 'ب',
+    details: 'طلب', purchaseEstimate: 0, proposedFare: 250,
+  }});
+  assert.equal(blockedOrder.status, 422, JSON.stringify(blockedOrder.data));
+  assert.match(blockedOrder.data.error, /أعلى من 200 جنيه تحتاج إعداد شريحة رسوم/);
+  const openOrder = await makeOrder(50, 0);
+  const blockedOffer = await req(`/api/orders/${openOrder.id}/offers`, { method: 'POST', token: captain.token,
+    body: { kind: 'negotiate', fare: 250, idempotencyKey: 'above-200-negotiate' } });
+  assert.equal(blockedOffer.status, 422, JSON.stringify(blockedOffer.data));
+  assert.equal(blockedOffer.data.code, 'fare_fee_tier_unconfigured');
+  assert.match(blockedOffer.data.error, /ما اتخصمتش نقطة/);
+  const tier = await req('/api/admin/fee-tiers', { method: 'POST', token: adminToken, body: { minFare: 201, maxFare: 500, fee: 25, reason: 'تغطية أجرة فوق 200' } });
+  assert.equal(tier.status, 201, JSON.stringify(tier.data));
   const order = await makeOrder(250, 0);
   const offer = await req(`/api/orders/${order.id}/offers`, { method: 'POST', token: captain.token,
     body: { kind: 'accept', idempotencyKey: 'above-200-accept' } });
-  assert.equal(offer.status, 201);
-  assert.equal(offer.data.offer.feeNeedsAdminConfig, true);
-  const blocked = await req(`/api/orders/${order.id}/accept-offer`, { method: 'POST', token: customer.token, body: { offerId: offer.data.offer.id } });
-  assert.equal(blocked.status, 422);
-  const tier = await req('/api/admin/fee-tiers', { method: 'POST', token: adminToken, body: { minFare: 201, maxFare: 500, fee: 25 } });
-  assert.equal(tier.status, 201, JSON.stringify(tier.data));
+  assert.equal(offer.status, 201, JSON.stringify(offer.data));
+  assert.equal(offer.data.offer.feeNeedsAdminConfig, false);
   const accepted = await req(`/api/orders/${order.id}/accept-offer`, { method: 'POST', token: customer.token, body: { offerId: offer.data.offer.id } });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  assert.equal(accepted.data.order.standardPlatformFee, 25);
 });
 
 test('captain referral grants 15 fee-exempt orders to both after verification and first completed order', async () => {

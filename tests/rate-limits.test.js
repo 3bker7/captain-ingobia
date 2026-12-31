@@ -82,8 +82,9 @@ test('rate-limit config covers coupon/complaint/FCM/export and no trusted-proxy 
 
 test('Node: XFF spoofing cannot mint buckets; counters are durable rows with hashed keys', async () => {
   await withNode(async (req, server) => {
-    // Seed >100 expired rows plus one active row: cleanup is bounded and
-    // must never clear active counters.
+    // Seed >100 expired rows plus one active row: requests must NOT clean
+    // up (scheduled purge only), and the purge must never clear active
+    // counters.
     const insert = server.db.prepare(`INSERT INTO rate_limit_counters(bucket,key_hash,window_start,count,reset_at,updated_at)
       VALUES('seed',?,0,1,?,?)`);
     for (let i = 0; i < 150; i++) insert.run(sha256(`expired-${i}`), Date.now() - 1000, Date.now());
@@ -93,8 +94,8 @@ test('Node: XFF spoofing cannot mint buckets; counters are durable rows with has
       last = await req('/api/auth/register', { method: 'POST', body: { role: 'invalid' },
         headers: { 'X-Forwarded-For': `203.0.113.${i}`, 'X-Forwarded-Proto': 'https' } });
       if (i === 0) {
-        // One call cleans at most 100 expired rows (bounded, not clear-all).
-        assert.ok(server.db.prepare("SELECT COUNT(*) c FROM rate_limit_counters WHERE bucket='seed' AND reset_at<=?").get(Date.now()).c >= 50);
+        // No expiry DELETE on the request path: all expired rows remain.
+        assert.equal(server.db.prepare("SELECT COUNT(*) c FROM rate_limit_counters WHERE bucket='seed' AND reset_at<=?").get(Date.now()).c, 150);
       }
     }
     assert.equal(last.status, 429);
@@ -106,7 +107,10 @@ test('Node: XFF spoofing cannot mint buckets; counters are durable rows with has
     assert.match(rows[0].key_hash, /^[0-9a-f]{64}$/);
     assert.equal(JSON.stringify(rows).includes('203.0.113'), false);
     assert.equal(JSON.stringify(rows).includes('127.0.0.1'), false);
-    // Active seed survived every cleanup (never clear-all).
+    // The scheduled purge drains every expired row; the active seed
+    // survives it (never clear-all).
+    assert.equal(server.cleanupExpiredRateLimitCounters(), 150);
+    assert.equal(server.db.prepare("SELECT COUNT(*) c FROM rate_limit_counters WHERE bucket='seed' AND reset_at<=?").get(Date.now()).c, 0);
     assert.equal(server.db.prepare("SELECT count FROM rate_limit_counters WHERE bucket='seed' AND key_hash=?").get(sha256('active-seed')).count, 1);
   });
 });
@@ -163,6 +167,11 @@ test('Worker: D1 counters persist, XFF is ignored, user limit survives IP rotati
       body: body ? JSON.stringify(body) : undefined }), env);
     return { status: res.status, headers: res.headers, data: await res.json().catch(() => ({})) };
   };
+  // Expired counters are purged by the scheduled job, not by requests.
+  const seed = db.sqlite.prepare(`INSERT INTO rate_limit_counters(bucket,key_hash,window_start,count,reset_at,updated_at)
+    VALUES('seed',?,0,1,?,?)`);
+  for (let i = 0; i < 150; i++) seed.run(sha256(`w-expired-${i}`), Date.now() - 1000, Date.now());
+  seed.run(sha256('w-active-seed'), Date.now() + 3600000, Date.now());
   // Anonymous register bucket: same CF IP, rotating spoofed XFF -> still 429.
   let last;
   for (let i = 0; i < 31; i++) {
@@ -170,6 +179,11 @@ test('Worker: D1 counters persist, XFF is ignored, user limit survives IP rotati
   }
   assert.equal(last.status, 429);
   assert.equal(db.sqlite.prepare("SELECT MAX(count) c FROM rate_limit_counters WHERE bucket='register'").get().c, 31);
+  // 31 rate-limited requests deleted nothing; the scheduled purge does.
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) c FROM rate_limit_counters WHERE bucket='seed' AND reset_at<=?").get(Date.now()).c, 150);
+  assert.equal(await worker.processRateLimitCleanup(env), 150);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) c FROM rate_limit_counters WHERE bucket='seed' AND reset_at<=?").get(Date.now()).c, 0);
+  assert.equal(db.sqlite.prepare("SELECT count FROM rate_limit_counters WHERE bucket='seed' AND key_hash=?").get(sha256('w-active-seed')).count, 1);
   // Authenticated coupon limit is subject-keyed: rotating CF IP cannot reset it.
   const reg = await call('/api/auth/register', { method: 'POST', ip: '198.51.100.8', body: {
     role: 'customer', name: 'عميل عامل', phone: '01000004999', email: 'wrate@example.com', password: 'password123', gender: 'female',

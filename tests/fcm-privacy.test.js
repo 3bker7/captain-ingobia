@@ -38,7 +38,7 @@ test('FCM payload is generic, private, and carries no sensitive ids', async () =
     const text = JSON.stringify(message);
     assert.equal(message.message.notification.title, 'انجوبيا');
     assert.match(message.message.notification.body, /تحديث جديد/);
-    assert.deepEqual(message.message.data, { type: 'update' });
+    assert.deepEqual(message.message.data, { type: 'update', category: 'account' });
     assert.equal(message.message.android.notification.visibility, 'PRIVATE');
     for (const secret of ['سر', 'الهاتف', 'ntf_secret', 'ord_secret', '0100']) assert.equal(text.includes(secret), false, secret);
   }
@@ -93,13 +93,13 @@ test('Node: rebind cancels prior pending, ownership blocks mismatch, logout/dele
     queue('b1', b.user.id);
     processed = await server.processNotificationDeliveries();
     assert.equal(processed.sent, 1);
-    assert.deepEqual(sent[0].data, { type: 'update' });
+    assert.deepEqual(sent[0].data, { type: 'update', category: 'account' });
     assert.equal('title' in sent[0] || 'orderId' in sent[0] || 'notificationId' in sent[0], false);
-    // Logout with pushToken disables device and cancels B pending.
+    // Logout with pushToken deletes the token row and cancels B pending.
     queue('b2', b.user.id);
     const out = await req('/api/auth/logout', { method: 'POST', token: b.token, body: { pushToken: TOKEN, platform: 'android' } });
     assert.equal(out.status, 200);
-    assert.equal(server.db.prepare('SELECT status FROM push_devices WHERE id=?').get(deviceId).status, 'disabled');
+    assert.equal(server.db.prepare('SELECT id FROM push_devices WHERE id=?').get(deviceId), undefined);
     assert.equal(server.db.prepare("SELECT status FROM notification_deliveries WHERE id='dlv_b2'").get().status, 'cancelled');
     // Account deletion order leaves no deliveries/devices/notifications.
     const c = await register(3);
@@ -144,5 +144,5 @@ test('Worker: ownership condition and rebind cancellation', async () => {
   // Unregister only own device.
   const un = await call('/api/me/push-devices/unregister', { method: 'POST', token: b.token, body: { token: TOKEN, platform: 'android' } });
   assert.deepEqual(un.data, { ok: true, unregistered: true });
-  assert.equal(db.sqlite.prepare('SELECT status FROM push_devices WHERE id=?').get(dev.data.device.id).status, 'disabled');
+  assert.equal(db.sqlite.prepare('SELECT id FROM push_devices WHERE id=?').get(dev.data.device.id), undefined);
 });

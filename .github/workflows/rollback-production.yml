@@ -1,0 +1,61 @@
+name: Roll back production
+# Manual rollback to a previously recorded release. Copy the Worker version
+# id and/or Pages deployment id from the "Previous production release"
+# section of a deploy run summary. Leave a field empty to roll back only
+# the other side. Ids are validated before any API call; no secret is
+# printed or stored.
+on:
+  workflow_dispatch:
+    inputs:
+      worker_version_id:
+        description: 'Previous Worker version id (empty = skip Worker)'
+        required: false
+        type: string
+      pages_deployment_id:
+        description: 'Previous Pages deployment id (empty = skip Pages)'
+        required: false
+        type: string
+permissions:
+  contents: read
+# Serial with production deploys: a rollback never races a deploy.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Refuse non-main rollback
+        env:
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::production rollback is main-only; refusing ref $GITHUB_REF"
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Write rollback target record from inputs
+        env:
+          WORKER_VERSION_ID: ${{ inputs.worker_version_id }}
+          PAGES_DEPLOYMENT_ID: ${{ inputs.pages_deployment_id }}
+        run: |
+          node -e "const fs=require('fs');const r={};if(process.env.WORKER_VERSION_ID)r.workerVersionId=process.env.WORKER_VERSION_ID;if(process.env.PAGES_DEPLOYMENT_ID)r.pagesDeploymentId=process.env.PAGES_DEPLOYMENT_ID;if(!Object.keys(r).length){console.error('provide at least one of worker_version_id / pages_deployment_id');process.exit(1)}fs.writeFileSync('previous-release.json',JSON.stringify(r,null,2)+'\n',{mode:0o600})"
+      - name: Roll back Worker and/or Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/deployment-safety.mjs rollback previous-release.json
+      # Same monitoring window after rollback (no expected version: the
+      # target is whatever previous release was recorded). A bad sample
+      # means the old code cannot read the current schema or Pages is down.
+      - name: Monitor live release window after rollback
+        env:
+          MONITOR_SAMPLES: '6'
+          MONITOR_INTERVAL_MS: '10000'
+        run: node scripts/deployment-safety.mjs monitor

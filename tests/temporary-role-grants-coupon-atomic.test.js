@@ -195,10 +195,10 @@ for (const kind of ['node', 'worker']) {
 
     insertCoupon(`cpn_expired_${kind}`, `EXPIRED${kind.toUpperCase()}`, inDays(-10), inDays(-1));
     let r = await redeem(`EXPIRED${kind.toUpperCase()}`, `${kind}-expired-1`);
-    assert.equal(r.status, 404, JSON.stringify(r.data));
+    assert.equal(r.status, 409, JSON.stringify(r.data)); assert.equal(r.data.code, 'coupon_expired');
     insertCoupon(`cpn_future_${kind}`, `FUTURE${kind.toUpperCase()}`, inDays(1), inDays(30));
     r = await redeem(`FUTURE${kind.toUpperCase()}`, `${kind}-future-1`);
-    assert.equal(r.status, 404, JSON.stringify(r.data));
+    assert.equal(r.status, 409, JSON.stringify(r.data)); assert.equal(r.data.code, 'coupon_not_started');
     assert.equal(balance(), 0);
     assert.equal(s.sqlite.prepare('SELECT COUNT(*) c FROM coupon_redemptions WHERE user_id=?').get(customer.user.id).c, 0);
     assert.equal(s.sqlite.prepare("SELECT COUNT(*) c FROM ledger WHERE user_id=? AND type LIKE 'coupon_%'").get(customer.user.id).c, 0);
@@ -210,11 +210,11 @@ for (const kind of ['node', 'worker']) {
       insertCoupon('cpn_race', 'RACEWORKER', inDays(-1), inDays(30));
       s.db.beforeBatch = (sqlite) => sqlite.prepare("UPDATE coupons SET expires_at=? WHERE id='cpn_race'").run(inDays(-1));
       r = await redeem('RACEWORKER', 'worker-race-expire');
-      assert.equal(r.status, 404, JSON.stringify(r.data));
+      assert.equal(r.status, 409, JSON.stringify(r.data)); assert.equal(r.data.code, 'coupon_expired');
       s.sqlite.prepare("UPDATE coupons SET expires_at=? WHERE id='cpn_race'").run(inDays(30));
       s.db.beforeBatch = (sqlite) => sqlite.prepare("UPDATE coupons SET starts_at=? WHERE id='cpn_race'").run(inDays(1));
       r = await redeem('RACEWORKER', 'worker-race-start');
-      assert.equal(r.status, 404, JSON.stringify(r.data));
+      assert.equal(r.status, 409, JSON.stringify(r.data)); assert.equal(r.data.code, 'coupon_not_started');
       s.sqlite.prepare("UPDATE coupons SET starts_at=? WHERE id='cpn_race'").run(inDays(-1));
       s.db.beforeBatch = (sqlite) => sqlite.prepare("UPDATE coupons SET audience='captain' WHERE id='cpn_race'").run();
       r = await redeem('RACEWORKER', 'worker-race-audience');

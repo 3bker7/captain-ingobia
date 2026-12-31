@@ -200,7 +200,7 @@ test('full fake-D1 flow: register, verify, direct accept, stages, completion and
     token: captain.data.token,
     body: {
       actualPurchaseAmount: 230,
-      invoiceData: 'data:image/png;base64,iVBORw0KGgo=',
+      invoiceData: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
     },
   });
   assert.equal(purchase.status, 200, JSON.stringify(purchase.data));
@@ -210,6 +210,13 @@ test('full fake-D1 flow: register, verify, direct accept, stages, completion and
     method: 'POST', token: customer.data.token, body: { approved: true },
   });
   assert.equal(approval.status, 200, JSON.stringify(approval.data));
+  assert.equal(approval.data.order.status, 'arrived_pickup');
+  const finalPurchase = await req(`/api/orders/${orderId}/purchase`, {
+    method: 'POST', token: captain.data.token,
+    body: { actualPurchaseAmount: 230, invoiceData: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=' },
+  });
+  assert.equal(finalPurchase.status, 200, JSON.stringify(finalPurchase.data));
+  assert.equal(finalPurchase.data.needsApproval, false);
 
   for (const status of ['en_route_customer', 'delivered']) {
     const transition = await req(`/api/orders/${orderId}/transition`, {

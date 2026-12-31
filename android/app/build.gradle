@@ -20,11 +20,13 @@ def releaseKeyAlias = releaseSetting('INGOBIA_RELEASE_KEY_ALIAS') ?: 'captain-in
 def releaseKeyPassword = releaseSetting('INGOBIA_RELEASE_KEY_PASSWORD') ?: releaseStorePassword
 def hasReleaseSigning = releaseKeystore.exists() && releaseStorePassword && releaseKeyPassword
 
+def expectedApplicationId = 'com.captainingobia.app'
+
 android {
-    namespace = "com.captainingobia.app"
+    namespace = expectedApplicationId
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.captainingobia.app"
+        applicationId expectedApplicationId
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 4
@@ -90,11 +92,39 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
-try {
-    def servicesJSON = file('google-services.json')
-    if (servicesJSON.text) {
-        apply plugin: 'com.google.gms.google-services'
+// Firebase client config is gitignored and injected locally. A debug
+// build may proceed without it (push simply stays unavailable), but a
+// release build must never silently ship an APK whose FCM registration
+// cannot work. Validate presence, JSON shape, and the Android package
+// without ever logging file contents, keys, or project identifiers.
+def googleServicesFile = file('google-services.json')
+def googleServicesReleaseError = null
+if (!googleServicesFile.exists()) {
+    googleServicesReleaseError = "google-services.json is missing; download the Firebase Android config for ${expectedApplicationId} before a release build."
+    logger.info('google-services.json not found; debug push notifications will not work, and release builds will fail.')
+} else {
+    try {
+        def googleServices = new groovy.json.JsonSlurper().parse(googleServicesFile)
+        def packages = (googleServices.client ?: []).collect {
+            it?.client_info?.android_client_info?.package_name
+        }.findAll { it }
+        if (packages.contains(expectedApplicationId)) {
+            apply plugin: 'com.google.gms.google-services'
+        } else {
+            googleServicesReleaseError = "google-services.json has no Android client for ${expectedApplicationId}; the Firebase file belongs to a different package/app."
+            logger.warn('google-services.json package mismatch; release builds will fail.')
+        }
+    } catch (Exception ignored) {
+        googleServicesReleaseError = 'google-services.json is not valid JSON; download it again from Firebase before a release build.'
+        logger.warn('google-services.json is not valid JSON; release builds will fail.')
     }
-} catch(Exception e) {
-    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def releaseRequested = graph.allTasks.any { task ->
+        task.project == project && task.name.toLowerCase().contains('release')
+    }
+    if (releaseRequested && googleServicesReleaseError) {
+        throw new GradleException("Android release blocked: ${googleServicesReleaseError}")
+    }
 }

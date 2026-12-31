@@ -1,19 +1,102 @@
 name: Deploy Firebase Hosting
 on:
   workflow_dispatch:
+# Least privilege: jobs that need more declare it themselves.
+permissions:
+  contents: read
+# Same serial production queue as the Cloudflare deploy: never race or
+# cancel a production publish half-way.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
 jobs:
-  deploy:
+  # C-16 split (same as Cloudflare): install/build/test here with no
+  # production secrets; the deploy job only extracts the tested artifact.
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # Production is main-only, even for manual dispatch.
+      - name: Refuse non-main production deploy
+        env:
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::production deploy is main-only; refusing ref $GITHUB_REF"
+            exit 1
+          fi
+          echo "production ref check ok: $GITHUB_REF"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Audit dependencies (root and Worker) before packaging
+        run: |
+          npm audit --audit-level=high
+          npm audit --prefix worker --audit-level=high
+      - name: Reject committed secrets (values are never printed)
+        run: node scripts/check-secrets.mjs
+      - name: Clean stale hashed assets (manifest publishing cannot delete old pairs)
+        run: npm run build:web
+      # Test the exact tree that ships; no rebuild after this point.
+      - run: npm run check
+      - run: npm test
+      - name: Package the single tested Firebase artifact
+        run: |
+          tar -czf firebase-release.tar.gz public firebase.json firestore.rules storage.rules
+          sha256sum firebase-release.tar.gz > firebase-release.tar.gz.sha256
+          sha256sum -c firebase-release.tar.gz.sha256
+      - name: Hand the tested artifact to the deploy job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tested-firebase-release
+          path: |
+            firebase-release.tar.gz
+            firebase-release.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Refuse non-main production deploy
+        env:
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::production deploy is main-only; refusing ref $GITHUB_REF"
+            exit 1
+          fi
+          echo "production ref check ok: $GITHUB_REF"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Download the tested Firebase artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: tested-firebase-release
+      - name: Verify and extract the tested Firebase artifact
+        run: |
+          sha256sum -c firebase-release.tar.gz.sha256
+          mkdir release
+          tar -xzf firebase-release.tar.gz -C release
+      # Residual C-16 item: FIREBASE_TOKEN is still a long-lived CI token.
+      # Replacing it needs owner-side workload-identity/OIDC setup in
+      # Google Cloud; until then it exists only in this deploy job/step.
       - name: Deploy static PWA and locked rules to Firebase
         env:
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
           FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+        working-directory: release
         run: |
           test -n "$FIREBASE_TOKEN"
           test -n "$FIREBASE_PROJECT_ID"
-          npx --yes firebase-tools@latest deploy --only hosting,firestore:rules,storage --project "$FIREBASE_PROJECT_ID" --non-interactive
+          npx --yes firebase-tools@16.0.1 deploy --only hosting,firestore:rules,storage --project "$FIREBASE_PROJECT_ID" --non-interactive

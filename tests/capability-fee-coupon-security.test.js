@@ -99,6 +99,12 @@ for (const kind of ['node', 'worker']) {
       r = await grant(dev.token, { subjectType: 'role', subjectId: 'support', capability, expiresAt: inDays(30) });
       assert.equal(r.status, 403, capability); assert.equal(r.data.code, 'coupon_support_forbidden');
     }
+    // Captain document images are likewise admin/developer only: support
+    // can neither be granted view nor review.
+    for (const capability of ['documents.view', 'documents.review']) {
+      r = await grant(dev.token, { subjectType: 'role', subjectId: 'support', capability, expiresAt: inDays(30) });
+      assert.equal(r.status, 403, capability); assert.equal(r.data.code, 'document_support_forbidden');
+    }
     // Legacy permanent grant confers nothing; a dated grant works and is audited with granter role.
     const stamp = new Date().toISOString();
     s.sqlite.prepare(`INSERT INTO capability_grants(id,subject_type,subject_id,capability,granted_by,reason,expires_at,revoked_at,created_at,updated_at)

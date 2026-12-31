@@ -116,7 +116,7 @@ test('Node provider webhook requires stored checkout match and handles failed/di
   const { server, req, register } = await nodeHarness(t, env);
   const captain = await register('0002');
   const purchase = await buy(req, captain.token, 'node-webhook-1', 1, '');
-  server.db.prepare('UPDATE point_purchases SET provider_checkout_id=? WHERE id=?').run('chk_real', purchase.data.purchase.id);
+  server.db.prepare("UPDATE point_purchases SET provider='examplepay', provider_checkout_id=? WHERE id=?").run('chk_real', purchase.data.purchase.id);
   const send = async (id, status, checkout = 'chk_real') => {
     const rawBody = JSON.stringify({ id, data: {
       purchaseId: purchase.data.purchase.id, providerCheckoutId: checkout, amount: 5, currency: 'EGP', status,
@@ -136,7 +136,7 @@ test('Node provider webhook requires stored checkout match and handles failed/di
   assert.equal(server.db.prepare('SELECT balance FROM point_wallets WHERE captain_id=?').get(captain.user.id).balance, 0);
 
   const second = await buy(req, captain.token, 'node-webhook-2', 1, '');
-  server.db.prepare('UPDATE point_purchases SET provider_checkout_id=? WHERE id=?').run('chk_fail', second.data.purchase.id);
+  server.db.prepare("UPDATE point_purchases SET provider='examplepay', provider_checkout_id=? WHERE id=?").run('chk_fail', second.data.purchase.id);
   const rawBody = JSON.stringify({ id: 'evt_failed_real', data: {
     purchaseId: second.data.purchase.id, providerCheckoutId: 'chk_fail', amount: 5, currency: 'EGP', status: 'failed',
   } });

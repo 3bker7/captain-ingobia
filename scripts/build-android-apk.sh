@@ -4,6 +4,35 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# Fail before SDK work, Capacitor sync, or signing if the gitignored
+# Firebase Android config is missing, malformed, or for another package.
+# The checker prints no values from the file.
+node scripts/check-android-google-services.mjs
+
+# Release identity gate, also before any SDK work: the next APK must carry
+# a versionCode strictly greater than the last published one recorded in
+# android/release-baseline.json, and that file pins the approved release
+# signer certificate (public fingerprint only). Rebuilding the same
+# versionCode over the published APK is refused here, not discovered by
+# users whose phones reject the "update".
+BASELINE_FILE="android/release-baseline.json"
+test -f "$BASELINE_FILE" || { echo "Missing $BASELINE_FILE (published versionCode + signer pin)" >&2; exit 1; }
+read -r BASELINE_APP_ID BASELINE_VERSION_CODE BASELINE_CERT_SHA256 <<EOF
+$(node -e "
+const b = require('./android/release-baseline.json');
+if (!/^[0-9a-f]{64}$/.test(b.signerCertificateSha256 || '')) process.exit(2);
+if (!Number.isInteger(b.publishedVersionCode) || b.publishedVersionCode < 1) process.exit(3);
+console.log(b.applicationId, b.publishedVersionCode, b.signerCertificateSha256);
+")
+EOF
+GRADLE_VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]+([0-9]+).*/\1/p' android/app/build.gradle | head -1)"
+GRADLE_VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]+\"([^\"]+)\".*/\1/p' android/app/build.gradle | head -1)"
+test -n "$GRADLE_VERSION_CODE" || { echo "versionCode not found in android/app/build.gradle" >&2; exit 1; }
+if [ "$GRADLE_VERSION_CODE" -le "$BASELINE_VERSION_CODE" ]; then
+  echo "Refusing to build: versionCode $GRADLE_VERSION_CODE is not greater than published $BASELINE_VERSION_CODE. Bump versionCode in android/app/build.gradle first." >&2
+  exit 1
+fi
+
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/workspace/.android-sdk}"
 export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
 if [ -z "${JAVA_HOME:-}" ] && [ -d "$HOME/workspace/.android-tools/jdk-21" ]; then
@@ -65,13 +94,24 @@ if [ -f "$APK_PUBLIC" ]; then
   APK_BACKUP="$(mktemp /tmp/captain-ingobia-previous.XXXXXX.apk)"
   mv "$APK_PUBLIC" "$APK_BACKUP"
 fi
+APK_STAGED=""
+APK_INSTALL_TMP=""
 restore_previous() {
+  # Any failure before the verified install below must leave the
+  # previously published APK exactly where it was.
+  if [ -n "$APK_STAGED" ]; then rm -f "$APK_STAGED"; fi
+  if [ -n "$APK_INSTALL_TMP" ]; then rm -f "$APK_INSTALL_TMP"; fi
   if [ -n "$APK_BACKUP" ] && [ -f "$APK_BACKUP" ] && [ ! -f "$APK_PUBLIC" ]; then
     mkdir -p public/download
     mv "$APK_BACKUP" "$APK_PUBLIC"
   fi
 }
-trap restore_previous ERR
+APK_PUBLISHED=0
+restore_on_failure() {
+  if [ "$APK_PUBLISHED" != "1" ]; then restore_previous; fi
+}
+# EXIT (not only ERR): explicit `exit 1` refusals must also restore.
+trap restore_on_failure EXIT INT TERM
 
 npm run build:web
 npx cap sync android
@@ -105,18 +145,84 @@ cd "$ROOT"
 
 SOURCE_APK="android/app/build/outputs/apk/release/app-release.apk"
 test -s "$SOURCE_APK"
-mkdir -p public/download docs/download
-cp "$SOURCE_APK" "$APK_PUBLIC"
-cp "$SOURCE_APK" docs/download/captain-ingobia.apk
-if [ -n "$APK_BACKUP" ]; then rm -f "$APK_BACKUP"; fi
-trap - ERR
 
-sha256sum "$APK_PUBLIC" | tee public/download/captain-ingobia.apk.sha256
-ls -lh "$APK_PUBLIC"
-SIGNER_OUTPUT="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK_PUBLIC")"
+# Verify the staged copy first. The published APK (public/ + docs/) is
+# replaced only after signature, signer pin, package, and versionCode
+# increase all pass; a failed check leaves the previous APK untouched
+# (restore_previous) instead of a broken download.
+APK_STAGED="$(mktemp /tmp/captain-ingobia-staged.XXXXXX.apk)"
+cp "$SOURCE_APK" "$APK_STAGED"
+
+SIGNER_OUTPUT="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK_STAGED")"
 printf '%s\n' "$SIGNER_OUTPUT"
 if printf '%s' "$SIGNER_OUTPUT" | grep -qi 'Android Debug'; then
   echo "Refusing debug-signed APK for release download" >&2
   exit 1
 fi
-"$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK_PUBLIC" | head -5
+SIGNER_SHA256="$(printf '%s\n' "$SIGNER_OUTPUT" | sed -nE 's/^Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]+).*/\1/p' | head -1 | tr 'A-F' 'a-f')"
+if [ "$SIGNER_SHA256" != "$BASELINE_CERT_SHA256" ]; then
+  echo "Refusing APK: signer certificate does not match the approved pin in $BASELINE_FILE" >&2
+  exit 1
+fi
+
+BADGING="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK_STAGED" | head -1)"
+printf '%s\n' "$BADGING"
+STAGED_APP_ID="$(printf '%s' "$BADGING" | sed -nE "s/^package: name='([^']+)'.*/\1/p")"
+STAGED_VERSION_CODE="$(printf '%s' "$BADGING" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")"
+STAGED_VERSION_NAME="$(printf '%s' "$BADGING" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")"
+if [ "$STAGED_APP_ID" != "$BASELINE_APP_ID" ]; then
+  echo "Refusing APK: package $STAGED_APP_ID is not $BASELINE_APP_ID" >&2
+  exit 1
+fi
+if [ -z "$STAGED_VERSION_CODE" ] || [ "$STAGED_VERSION_CODE" -le "$BASELINE_VERSION_CODE" ]; then
+  echo "Refusing APK: versionCode $STAGED_VERSION_CODE is not greater than published $BASELINE_VERSION_CODE" >&2
+  exit 1
+fi
+if [ "$STAGED_VERSION_CODE" != "$GRADLE_VERSION_CODE" ] || [ "$STAGED_VERSION_NAME" != "$GRADLE_VERSION_NAME" ]; then
+  echo "Refusing APK: badging $STAGED_VERSION_NAME ($STAGED_VERSION_CODE) does not match Gradle $GRADLE_VERSION_NAME ($GRADLE_VERSION_CODE)" >&2
+  exit 1
+fi
+if [ -n "$APK_BACKUP" ] && [ -f "$APK_BACKUP" ]; then
+  PREVIOUS_VERSION_CODE="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK_BACKUP" | head -1 | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")"
+  if [ -z "$PREVIOUS_VERSION_CODE" ] || [ "$STAGED_VERSION_CODE" -le "$PREVIOUS_VERSION_CODE" ]; then
+    echo "Refusing APK: versionCode $STAGED_VERSION_CODE does not increase over the APK it would replace ($PREVIOUS_VERSION_CODE)" >&2
+    exit 1
+  fi
+fi
+
+# All checks passed: install atomically (temp file in the target
+# directory, then rename) so readers never see a half-copied APK.
+mkdir -p public/download docs/download
+APK_INSTALL_TMP="$(mktemp public/download/.captain-ingobia.XXXXXX.apk)"
+cp "$APK_STAGED" "$APK_INSTALL_TMP"
+chmod 644 "$APK_INSTALL_TMP"
+mv "$APK_INSTALL_TMP" "$APK_PUBLIC"
+APK_INSTALL_TMP="$(mktemp docs/download/.captain-ingobia.XXXXXX.apk)"
+cp "$APK_STAGED" "$APK_INSTALL_TMP"
+chmod 644 "$APK_INSTALL_TMP"
+mv "$APK_INSTALL_TMP" docs/download/captain-ingobia.apk
+APK_INSTALL_TMP=""
+APK_SHA256="$(sha256sum "$APK_STAGED" | cut -d' ' -f1)"
+printf '%s  %s\n' "$APK_SHA256" "$APK_PUBLIC" | tee public/download/captain-ingobia.apk.sha256
+
+# Record the new published identity so the next build must increase again.
+node -e "
+const fs = require('fs');
+const file = 'android/release-baseline.json';
+const baseline = JSON.parse(fs.readFileSync(file, 'utf8'));
+baseline.publishedVersionCode = Number(process.argv[1]);
+baseline.publishedVersionName = process.argv[2];
+baseline.publishedSizeBytes = fs.statSync('public/download/captain-ingobia.apk').size;
+baseline.publishedDate = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+}).format(new Date());
+baseline.publishedSha256 = process.argv[3];
+fs.writeFileSync(file, JSON.stringify(baseline, null, 2) + '\n');
+" "$STAGED_VERSION_CODE" "$STAGED_VERSION_NAME" "$APK_SHA256"
+
+rm -f "$APK_STAGED"
+APK_STAGED=""
+if [ -n "$APK_BACKUP" ]; then rm -f "$APK_BACKUP"; fi
+APK_PUBLISHED=1
+trap - EXIT INT TERM
+ls -lh "$APK_PUBLIC"

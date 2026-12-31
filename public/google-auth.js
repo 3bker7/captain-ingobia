@@ -44,6 +44,15 @@ async function firebaseAuth() {
     // This avoids cross-origin storage blocking in Brave/Safari/Chrome.
     const authDomain = location.hostname === 'ingobia.pages.dev' ? location.hostname : config.authDomain;
     auth = getAuth(initializeApp({ ...config, authDomain }));
+    // Explicit persistence (C-14), chosen deliberately: local persistence
+    // is what lets a full-page redirect return in Brave/in-app browsers
+    // recover the result; session/in-memory persistence loses it when the
+    // return lands in a new tab/context. The leftover-session risk is
+    // closed in app.js instead: a stored-nonce pending attempt is required
+    // before any exchange, and clearSessionLocal/cancel/failure sign
+    // Firebase out. Set once, before any sign-in attempt.
+    const { setPersistence, browserLocalPersistence } = await loadFirebase();
+    await setPersistence(auth, browserLocalPersistence);
   }
   auth.languageCode = 'ar';
   return auth;
@@ -110,8 +119,9 @@ window.ingobiaGoogleSignIn = () => {
 // Consume a redirect result at most once per page load. Some browsers
 // return null from getRedirectResult even though Firebase restored the
 // signed-in user, so fall back to authStateReady()/currentUser. The app
-// only calls this when a fresh, unexpired pending attempt exists, so a
-// stale Firebase session is never silently exchanged.
+// only calls this when a fresh, unexpired, stored-nonce pending attempt
+// from an explicit click in this browser exists (never from a URL marker
+// alone), so a stale Firebase session is never silently exchanged.
 window.ingobiaGoogleRedirectToken = () => {
   if (redirectResultInFlight) return redirectResultInFlight;
   redirectResultInFlight = (async () => {
@@ -123,8 +133,8 @@ window.ingobiaGoogleRedirectToken = () => {
       : Promise.resolve(currentAuth.currentUser);
     // Fast recovery: some browsers restore currentUser quickly while
     // getRedirectResult hangs on its iframe/storage handshake. The app only
-    // calls this for a fresh pending attempt, so using that restored user
-    // cannot silently exchange a stale unrelated session.
+    // calls this for a fresh stored-nonce pending attempt, so using that
+    // restored user cannot silently exchange a stale unrelated session.
     const fastUser = await Promise.race([
       redirectPromise.then((result) => result?.user || null),
       readyPromise.then(async (user) => {
@@ -154,4 +164,13 @@ window.ingobiaGoogleSignOut = async () => {
     const [{ signOut }, auth] = await Promise.all([loadFirebase(), firebaseAuth()]);
     await signOut(auth);
   } catch { /* local session is cleared by the app */ }
+};
+
+// Token for an already-restored Firebase user (e.g. after a redirect
+// return) without starting a new sign-in. Used by the ban-appeal proof
+// so a suspended user is not redirected away a second time.
+window.ingobiaGoogleCurrentToken = async () => {
+  const currentAuth = await firebaseAuth();
+  if (typeof currentAuth.authStateReady === 'function') await currentAuth.authStateReady().catch(() => {});
+  return currentAuth.currentUser ? currentAuth.currentUser.getIdToken(false) : null;
 };

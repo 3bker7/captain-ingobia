@@ -22,8 +22,8 @@ The redesign therefore uses warm neutral surfaces, one clear primary action, pro
 
 - Arabic-first kits treat RTL, light/dark variables, components, and prototypes as one system rather than flipping an English file at the end. Yameen describes Arabic RTL and English LTR with light/dark variables and component variants; Karoon similarly exposes locale and color as variable modes and includes auth templates and RTL rules for icons, numerals, and mixed-direction text. [1][2]
 - Delivery kits repeatedly separate foundations, reusable components, home, tracking, checkout, and account. Their useful lesson is coverage and token discipline, not their visual identity. [3][4]
-- Arabic UI requires its own metrics: line-height around 1.7 for body text, `letter-spacing: 0`, logical properties (`margin-inline`, `padding-inline`, `inset-inline`, `text-align:start`), and mirroring only directional icons. Search, cart, phone, plate, and media controls do not mirror; back/forward and progress do. [5]
-- Readex Pro is a strong Arabic UI face; Alexandria is a useful display alternative. Use one family only to avoid visual noise: **Readex Pro** for UI, with system fallback. [1][5]
+- Arabic UI requires its own metrics: line-height around 1.7 for body text, `letter-spacing: 0`, logical properties (`margin-inline`, `padding-inline`, `inset-inline`, `text-align:start`), and mirroring only directional icons. Search, storefront, phone, plate, and media controls do not mirror; back/forward and progress do. [5]
+- Readex Pro is a strong Arabic UI face; Alexandria is a useful display alternative. Implementation uses the device **system Arabic stack** only (no webfont download, no licensed asset, first paint never waits on a font); Readex Pro remains a research reference, not a shipped dependency. [1][5]
 
 ### Giant-app patterns worth adapting
 
@@ -58,7 +58,8 @@ Warm paper in light mode and warm charcoal-green in dark mode reduce glare versu
 | `--surface-2` | `#F1EBDD` | `#1F2C28` | grouped areas, inputs |
 | `--surface-3` | `#E8E0CF` | `#283832` | pressed/selected neutral |
 | `--text` | `#173A35` | `#F3EFE6` | primary text |
-| `--muted` | `#5B6B66` | `#B9C4BE` | secondary text |
+| `--muted` | `#4D5F59` | `#C2D0C9` | secondary text |
+| `--input-line` | `#8A7A5C` | `#7D9187` | essential control boundary (≥3:1) |
 | `--outline` | `#C9C2B2` | `#3A4B45` | hairlines |
 | `--primary` | `#087F6F` | `#63D6BE` | primary action/selected |
 | `--on-primary` | `#FFFFFF` | `#06231D` | text on primary |
@@ -75,10 +76,10 @@ Warm paper in light mode and warm charcoal-green in dark mode reduce glare versu
 Verified contrast examples (WCAG relative luminance):
 
 - Light text/bg: **11.20:1**
-- Light muted/bg: **5.07:1**
+- Light muted/bg: **6.12:1**
 - White/primary: **4.91:1**
 - Dark text/bg: **15.42:1**
-- Dark muted/bg: **9.86:1**
+- Dark muted/bg: **11.09:1**
 - Dark on-primary/primary: **9.39:1**
 - Accent-container pairs: **6.66:1 light**, **11.19:1 dark**
 - Error-container pairs: **5.98:1 light**, **9.42:1 dark**
@@ -115,7 +116,7 @@ Implementation requirements:
 Font stack:
 
 ```css
-font-family: "Readex Pro", "Noto Sans Arabic", system-ui, sans-serif;
+font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Arabic", Tahoma, Arial, sans-serif;
 ```
 
 | Role | Size | Weight | Line-height | Use |
@@ -130,7 +131,10 @@ font-family: "Readex Pro", "Noto Sans Arabic", system-ui, sans-serif;
 | Caption | 12.5px | 500 | 1.55 | metadata only |
 
 - Arabic `letter-spacing: 0` always.
-- Inputs at 16px to prevent iOS zoom.
+- Inputs at `1rem` (16px at default root) to prevent iOS zoom while still scaling with user font size; no `font-size` in px anywhere, so 200% text zoom/resize works.
+- Gold is an accent only: small text uses `--accent-text` (`#7A4A00` light / `#FFD28A` dark, ≥6.6:1 on its container), gold fills always carry dark text, and raw `--accent` never carries small text.
+- Deep-green cards (earnings/active order) keep cream text in both themes; dark `--primary-dark` is a light mint and must never pair with white text.
+- At 360px and under 200% zoom, dense rows (home links, auth benefits, preview money, captain stats) stack to one column and bottom-nav labels wrap instead of clipping.
 - Prices use tabular numerals where available; keep Western digits consistently in money and phone/plate values, wrapped with `<bdi>` when mixed with Arabic.
 - Maximum two weights visible on one screen besides the title.
 - No technical terms on user screens: no Firebase, API, token, provider, internal, migration, or raw error codes.
@@ -165,22 +169,37 @@ Motion explains state; it is not decoration.
 
 | Token | Duration | Easing | Use |
 |---|---:|---|---|
-| `--motion-fast` | 120ms | `cubic-bezier(.2,0,0,1)` | press, chip select |
-| `--motion-base` | 200ms | `cubic-bezier(.2,0,0,1)` | tabs, cards, theme |
-| `--motion-enter` | 280ms | `cubic-bezier(.05,.7,.1,1)` | sheet/page enter |
-| `--motion-exit` | 180ms | `cubic-bezier(.3,0,.8,.15)` | sheet/page exit |
+| `--motion-fast` | 100ms | `ease` | press, chip select |
+| `--motion-base` | 160ms | `ease` | tabs, cards, command results |
+| `--motion-enter` | 240ms | `ease` | toast only |
+| `--motion-spin` | 800ms | `linear` | refresh spinner only (loading, not a transition) |
+
+Instinct motion inspected 2026-12-31: icons on a 24 grid with
+stroke-width 2 and 24px base size were applied. The proposed 120ms floor
+and uncapped 60ms stagger were rejected as prolongation. The 240ms cap
+includes delay: command results animate once for 160ms with a 20ms
+stagger capped at 80ms (`min(index,4)`), so the last result also finishes
+by 240ms. Animated properties are transform/opacity only; colour,
+border, shadow, width and background-position changes are instant. No
+entrance animation replays on render, no pulse/shimmer/ambient motion,
+and dangerous/destructive controls (`.btn.danger`, account-deletion
+summary, dispute and team-task-close actions) have zero transition,
+animation, hover lift or press scale. The refresh spinner is the sole
+repeating loading indicator. Programmatic scrolling uses
+`preferredScrollBehavior()`, so reduced motion gets instant scrolling.
+The supermarket shortcut uses a storefront icon; there is no shopping
+cart journey or cart motion. The bottom bar is never auto-hidden;
+content padding and sticky bars clear it including the safe-area inset.
 
 Patterns:
 
-- Press: scale `.985`, no bounce.
-- Selection: container color + check icon fade/slide 4px.
-- Page change: fade + 8px inline-start shift; RTL direction respected.
-- Bottom sheet: translateY 24px → 0 with scrim fade.
-- Offer arrival: one soft highlight pulse on the new card, then stop.
-- Loading: skeleton shimmer only where layout is known; button spinner replaces label without changing width.
-- Success: check draw 320ms once.
-- Theme toggle: icon rotate/morph 180ms; colors cross-fade 200ms. Do not animate layout.
-- Hero: optional 12s ambient gradient drift at ≤4% opacity; pause off-screen.
+- Press: scale `.985`, no bounce; dangerous actions stay still.
+- Selection: instant container colour + check icon; no colour transition.
+- Page change: no entrance replay on render.
+- Toast: opacity + translateY within 240ms, once per message.
+- Command results: opacity + translateY, once, delay included in cap.
+- Loading: static skeleton; refresh spinner only while work is running.
+- Theme toggle: instant colours; do not animate layout or paint.
 
 Reduced motion:
 

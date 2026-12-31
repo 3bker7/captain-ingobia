@@ -10,6 +10,7 @@ export async function onRequest(context) {
     headers,
     body: ['GET', 'HEAD'].includes(context.request.method) ? undefined : context.request.body,
     redirect: 'manual',
+    signal: AbortSignal.timeout(30000),
   });
   const outHeaders = new Headers(response.headers);
   outHeaders.delete('content-security-policy');

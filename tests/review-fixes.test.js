@@ -149,7 +149,7 @@ test('Worker completion batch failure rolls back, retry succeeds once, missing l
   assert.equal(completed.data.order.fareCreditApplied, 40);
   assert.equal(db.sqlite.prepare('SELECT fee_exempt_orders FROM users WHERE id=?').get(captain.user.id).fee_exempt_orders, 0);
   assert.equal(db.sqlite.prepare('SELECT fare_credit_balance FROM users WHERE id=?').get(customer.user.id).fare_credit_balance, 0);
-  assert.equal(db.sqlite.prepare('SELECT COUNT(*) c FROM ledger WHERE order_id=?').get(order.id).c, 3);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) c FROM ledger WHERE order_id=?').get(order.id).c, 4);
 
   // Simulate a legacy partial completion: completed, balances already debited, ledger lost.
   db.sqlite.prepare('DELETE FROM ledger WHERE order_id=?').run(order.id);
@@ -158,7 +158,7 @@ test('Worker completion batch failure rolls back, retry succeeds once, missing l
   assert.equal(repaired.data.duplicatePrevented, true);
   const ledger = db.sqlite.prepare('SELECT type, amount FROM ledger WHERE order_id=? ORDER BY type').all(order.id);
   assert.deepEqual(ledger.map((r) => [r.type, r.amount]), [
-    ['captain_net_fare', 50], ['coupon_fare_credit_applied', -40], ['platform_fee', 0],
+    ['captain_net_fare', 50], ['coupon_fare_credit_applied', -40], ['fee_exemption_applied', 10], ['platform_fee', 0],
   ]);
   assert.equal(db.sqlite.prepare('SELECT fee_exempt_orders FROM users WHERE id=?').get(captain.user.id).fee_exempt_orders, 0, 'repair must not re-debit exemption');
   assert.equal(db.sqlite.prepare('SELECT fare_credit_balance FROM users WHERE id=?').get(customer.user.id).fare_credit_balance, 0, 'repair must not re-debit fare credit');
@@ -228,7 +228,7 @@ test('production delivery-code secret fails closed; local/test fallback still wo
   const nOrder = await deliveredPurchase(node.req, nCustomer, nCaptain, 'review-secret-node', 503);
   assert.equal(nOrder.deliveredResult.data.code, 'delivery_code_secret_not_configured');
   const nConfig = await node.req('/api/config');
-  assert.equal(nConfig.data.deliveryCodeConfigured, false);
+  assert.equal(nConfig.data.deliveryCodeConfigured, undefined, 'C-11: staff-only');
   const nDb = new DatabaseSync(node.dbPath);
   nDb.prepare("UPDATE orders SET status='delivered' WHERE id=?").run(nOrder.id); nDb.close();
   const nShown = await display(node.req, nCustomer, nOrder);
@@ -246,7 +246,7 @@ test('production delivery-code secret fails closed; local/test fallback still wo
     const order = await deliveredPurchase(worker.req, customer, captain, `review-secret-worker-${seq}`, 503);
     assert.equal(order.deliveredResult.data.code, 'delivery_code_secret_not_configured');
     const config = await worker.req('/api/config');
-    assert.equal(config.data.deliveryCodeConfigured, false);
+    assert.equal(config.data.deliveryCodeConfigured, undefined, 'C-11: staff-only');
     worker.db.sqlite.prepare("UPDATE orders SET status='delivered' WHERE id=?").run(order.id);
     const shown = await display(worker.req, customer, order);
     assert.equal(shown.status, 503, JSON.stringify(shown.data));

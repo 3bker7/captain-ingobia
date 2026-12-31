@@ -33,6 +33,22 @@ test('trust domain: new user, purchased points excluded, anti-gaming caps, proba
   const smallSample = domain.trustProfile({ roleCompletedOrders: 3, ratingsCount: 2, ratingSum: 10 }, 'customer');
   assert.ok(smallSample.adjustedRating < 4.5);
 
+  // Public/counterparty average is suppressed below 3 revealed ratings;
+  // the count remains visible and internal scoring is unchanged.
+  assert.equal(domain.RATING_DISPLAY_MIN_COUNT, 3);
+  assert.equal(domain.publicTrustStats({ averageRating: 5, ratingsCount: 2 }).averageRating, null);
+  assert.equal(domain.publicTrustStats({ averageRating: 5, ratingsCount: 3 }).averageRating, 5);
+  const publicSmall = domain.publicTrustProfile(smallSample);
+  assert.equal(publicSmall.ratingsCount, 2);
+  assert.equal(publicSmall.adjustedRating, null);
+  assert.match(publicSmall.factors.find((f) => f.key === 'rating').detail, /المتوسط يظهر بعد 3 تقييمات/);
+  assert.equal(domain.publicCaptainRanking({
+    stats: { averageRating: 5, ratingsCount: 1 }, trust: { ratingsCount: 1, adjustedRating: 4.1 },
+  }).stats.averageRating, null);
+  assert.equal(domain.publicCustomerRanking({
+    stats: { averageRating: 5, ratingsCount: 2 }, trust: { ratingsCount: 2, adjustedRating: 4.3 },
+  }).trust.adjustedRating, null);
+
   assert.deepEqual(domain.trustIncidentClassification('theft'), { type: 'theft', severity: 'serious' });
   assert.deepEqual(domain.trustIncidentClassification('delay'), { type: 'delay', severity: 'medium' });
   assert.equal(domain.trustProbationPolicy('theft', 'serious').restriction, 'orders_paused');

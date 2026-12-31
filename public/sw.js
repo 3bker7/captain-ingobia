@@ -1,15 +1,20 @@
-const CACHE = 'ingobia-v18-903b98f7';
-// Critical shell only. Legal routes are precached as index copies; icons and
-// the native bridge are runtime-cached on first real use instead of competing
-// with first load on slow mobile data.
-const SHELL = ['/', '/index.html', '/assets/styles.12e8abcf056f.min.css', '/assets/app.e7a5f897cd4d.min.js', '/api-config.js', '/firebase-config.js', '/google-auth.js', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/account-deletion', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg'];
+const CACHE = 'ingobia-v18-ba6fac73';
+// The app cannot start offline without every CORE_SHELL entry, so a failed
+// core precache must fail installation instead of activating a broken shell.
+// '/' is not listed separately: navigation fallback already serves the
+// cached '/index.html', so precaching both fetched the same shell twice.
+// Legal chunk/routes, manifest, and icons improve the installed/offline experience
+// but must not block an otherwise usable update: on a weak phone the
+// optional icons alone are ~73 KB gzip, so they are fetched one by one in
+// the background only after activation, never awaited by install/activate.
+const CORE_SHELL = ['/index.html', '/assets/styles.48c23df2ba68.min.css', '/assets/app.58ee09709d87.min.js', '/api-config.js', '/firebase-config.js', '/google-auth.js'];
+const OPTIONAL_SHELL = ['/assets/legal.0013c752aa9a.min.js', '/assets/admin-legacy.04e46a348da2.min.js', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/account-deletion', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg', '/logo-lockup-dark.svg'];
 const NAVIGATION_TIMEOUT_MS = 2500;
 
 self.addEventListener('install', (event) => {
-  // One missing optional asset must not fail the whole precache.
-  event.waitUntil(caches.open(CACHE).then((cache) => Promise.allSettled(
-    SHELL.map((path) => cache.add(path)),
-  )));
+  // Critical shell only: install (and therefore the update becoming
+  // ready) waits for nothing optional.
+  event.waitUntil(caches.open(CACHE).then((cache) => Promise.all(CORE_SHELL.map((path) => cache.add(path)))));
 });
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
@@ -17,13 +22,60 @@ self.addEventListener('message', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(caches.keys()
     .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
-    .then(() => self.clients.claim()));
+    .then(() => self.clients.claim())
+    .then(() => {
+      // Optional shell fills in behind the already-active worker, one
+      // file at a time so it never competes with page data on a weak
+      // connection. Deliberately not returned/awaited: a slow or failed
+      // icon/legal route can neither delay activation nor fail it,
+      // and anything missed is runtime-cached on first real use. On
+      // save-data / 2G the background fill is skipped entirely: optional
+      // bytes must not spend a metered bundle or battery unasked.
+      const connection = self.navigator?.connection;
+      if (connection?.saveData || ['slow-2g', '2g'].includes(connection?.effectiveType)) return;
+      caches.open(CACHE).then(async (cache) => {
+        for (const path of OPTIONAL_SHELL) {
+          try { await cache.add(path); } catch { /* optional: retry on use */ }
+        }
+      }).catch(() => {});
+    }));
 });
 
-async function cacheResponse(request, response) {
+// Runtime caching is allowlist-only (C-17): a same-origin GET is cached
+// only if its path is a known shell/static asset. Query strings are
+// stripped from every cache key, so ?x=random variants cannot inflate the
+// cache, and the entry count is capped with oldest-first trimming that
+// never evicts the core shell. Auth/config helpers are network-first so a
+// security fix to them lands on the first online visit, not the next one;
+// the cached copy is only an offline fallback.
+const MAX_CACHE_ENTRIES = 80;
+const NETWORK_FIRST_PATHS = new Set(['/google-auth.js', '/api-config.js', '/firebase-config.js', '/native-notifications.js']);
+const NAVIGATION_PATHS = new Set(['/', '/index.html', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/trust/', '/account-deletion', '/account-deletion/']);
+const STATIC_PATHS = new Set([...CORE_SHELL, ...OPTIONAL_SHELL,
+  '/sw.js', '/assets/staff.6faa00cbbcda.min.js', '/manifest.webmanifest',
+  '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png',
+  '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg', '/logo-lockup-dark.svg']);
+const HASHED_ASSET = /^\/assets\/[a-z][a-z-]*\.[a-f0-9]{12}\.min\.(?:js|css)$/;
+const cacheKeyFor = (url) => `${url.origin}${url.pathname}`;
+
+async function trimCache(cache) {
+  const keys = await cache.keys();
+  let excess = keys.length - MAX_CACHE_ENTRIES;
+  if (excess <= 0) return;
+  for (const key of keys) {
+    if (excess <= 0) break;
+    const { pathname } = new URL(key.url);
+    if (CORE_SHELL.includes(pathname)) continue;
+    await cache.delete(key);
+    excess -= 1;
+  }
+}
+
+async function cacheResponse(url, response) {
   if (response.ok && response.type === 'basic') {
     const cache = await caches.open(CACHE);
-    await cache.put(request, response.clone());
+    await cache.put(cacheKeyFor(url), response.clone());
+    await trimCache(cache);
   }
   return response;
 }
@@ -35,11 +87,12 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/__/auth/') || url.pathname.startsWith('/download/')) return;
 
   if (request.mode === 'navigate') {
+    if (!NAVIGATION_PATHS.has(url.pathname)) return;
     // Fresh HTML when the network answers promptly; cached shell instead of
     // an indefinite spinner when it does not.
     event.respondWith((async () => {
       try {
-        const network = fetch(request).then((response) => cacheResponse(request, response));
+        const network = fetch(request).then((response) => cacheResponse(url, response));
         event.waitUntil(network.catch(() => {}));
         const response = await Promise.race([
           network,
@@ -47,7 +100,7 @@ self.addEventListener('fetch', (event) => {
         ]);
         return response;
       } catch {
-        return (await caches.match(request, { ignoreSearch: true }))
+        return (await caches.match(cacheKeyFor(url)))
           || (await caches.match('/index.html'))
           || fetch(request);
       }
@@ -55,13 +108,26 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for static assets: repeat visits paint from cache
-  // immediately while the fresh copy lands for the next visit. The previous
-  // network-first strategy made the cache useless for startup speed.
+  if (!STATIC_PATHS.has(url.pathname) && !HASHED_ASSET.test(url.pathname)) return;
+  const key = cacheKeyFor(url);
+
+  if (NETWORK_FIRST_PATHS.has(url.pathname)) {
+    event.respondWith((async () => {
+      try {
+        return await cacheResponse(url, await fetch(request));
+      } catch {
+        return (await caches.match(key)) || new Response('', { status: 504, statusText: 'Offline' });
+      }
+    })());
+    return;
+  }
+
+  // Stale-while-revalidate for hashed/static assets: repeat visits paint
+  // from cache immediately while the fresh copy lands for the next visit.
   event.respondWith((async () => {
-    const cached = await caches.match(request);
+    const cached = await caches.match(key);
     const network = fetch(request)
-      .then((response) => cacheResponse(request, response))
+      .then((response) => cacheResponse(url, response))
       .catch(() => cached || new Response('', { status: 504, statusText: 'Offline' }));
     if (cached) {
       event.waitUntil(network.catch(() => {}));

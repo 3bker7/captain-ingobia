@@ -10,18 +10,27 @@ const forbidden = [
   /(^|\/)node_modules\//,
 ];
 
+const allowedApkPaths = new Set([
+  'public/download/captain-ingobia.apk',
+  'docs/download/captain-ingobia.apk',
+]);
+
 export function forbiddenPublishPaths(manifest) {
-  return manifest.map((entry) => entry.path).filter((path) => forbidden.some((pattern) => pattern.test(path)));
+  return manifest.map((entry) => entry.path).filter((path) =>
+    forbidden.some((pattern) => pattern.test(path))
+    // A stray APK (e.g. an old debug build under android/public/) must
+    // never be published beside the verified release download.
+    || (/\.apk$/i.test(path) && !allowedApkPaths.has(path)));
 }
 
 // Hashed-asset hygiene: a manifest must never (re)publish a hashed
 // asset that index.html no longer references (that is how old pairs
 // accumulated and failed CI stale checks), and a manifest touching
-// the web sources/shell must carry the currently referenced pair.
+// the web sources/shell must carry the currently referenced assets.
 export function staleHashedAssetPaths(manifest, referenced) {
   const keep = new Set(referenced);
   return manifest.map((entry) => entry.path)
-    .filter((path) => /^public\/assets\/(?:app\..+\.min\.js|styles\..+\.min\.css)$/.test(path) && !keep.has(path));
+    .filter((path) => /^public\/assets\/(?:(?:app|legal|admin-legacy|staff)\..+\.min\.js|styles\..+\.min\.css)$/.test(path) && !keep.has(path));
 }
 export function missingHashedAssetPaths(manifest, referenced) {
   const paths = new Set(manifest.map((entry) => entry.path));
@@ -30,8 +39,13 @@ export function missingHashedAssetPaths(manifest, referenced) {
   return touchesWeb ? referenced.filter((path) => !paths.has(path)) : [];
 }
 export function referencedHashedAssets(root = process.cwd()) {
+  // Critical assets are referenced by index.html; lazy legal/admin chunks
+  // are referenced by the service worker optional shell. Both must be
+  // published together or offline legal/admin pages would 404.
   const index = readFileSync(path.join(root, 'public/index.html'), 'utf8');
-  return [...new Set([...index.matchAll(/\/(assets\/(?:app\.[a-f0-9]{12}\.min\.js|styles\.[a-f0-9]{12}\.min\.css))/g)]
+  const swPath = path.join(root, 'public/sw.js');
+  const sw = existsSync(swPath) ? readFileSync(swPath, 'utf8') : '';
+  return [...new Set([...(index + sw).matchAll(/\/(assets\/(?:(?:app|legal|admin-legacy|staff)\.[a-f0-9]{12}\.min\.js|styles\.[a-f0-9]{12}\.min\.css))/g)]
     .map((match) => `public/${match[1]}`))];
 }
 

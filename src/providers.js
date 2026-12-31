@@ -12,14 +12,12 @@
 
 const crypto = require('node:crypto');
 
-const PAYMENT_STATUSES = Object.freeze([
-  'pending', 'pending_provider', 'pending_manual_review', 'confirmed', 'rejected', 'expired', 'failed', 'refunded', 'disputed',
-]);
-const PHONE_VERIFICATION_STATUSES = Object.freeze([
-  'unverified', 'pending_provider', 'pending', 'verified', 'expired', 'failed',
+const PAYMENT_PROVIDER_STATUSES = Object.freeze([
+  'pending_provider', 'pending_manual_review', 'confirmed', 'rejected', 'expired', 'failed',
 ]);
 const PUSH_DELIVERY_STATUSES = Object.freeze([
-  'pending', 'pending_provider', 'skipped_provider_not_configured', 'sent', 'failed', 'invalid_token',
+  'pending', 'pending_provider', 'skipped_provider_not_configured', 'batched', 'suppressed',
+  'sent', 'failed', 'invalid_token', 'cancelled',
 ]);
 
 class ProviderNotConfiguredError extends Error {
@@ -69,8 +67,18 @@ function providerStatus(env = {}) {
   return {
     payment: {
       provider: paymentProvider,
+      // `configured` is the legacy alias for credentialsConfigured only.
+      // Credentials alone never mean a checkout can be created: that also
+      // requires a vendor adapter (adapterImplemented) implementing
+      // createCheckout, which is what checkoutAvailable reports.
       configured: paymentConfigured,
+      credentialsConfigured: paymentConfigured,
       adapterImplemented: false,
+      checkoutAvailable: false,
+      // The generic HMAC webhook contract below is implemented and the
+      // endpoint verifies/processes events once credentials exist, even
+      // though no vendor checkout adapter exists yet.
+      webhookVerificationAvailable: paymentConfigured,
       mode: paymentConfigured ? 'provider_pending_adapter' : 'manual_admin_fallback',
       currency: clean(env.PAYMENT_CURRENCY || 'EGP').toUpperCase(),
       webhookPath: paymentProvider ? `/api/webhooks/payment/${paymentProvider}` : null,
@@ -78,7 +86,9 @@ function providerStatus(env = {}) {
     phoneVerification: {
       provider: phoneProvider,
       configured: phoneConfigured,
+      credentialsConfigured: phoneConfigured,
       adapterImplemented: false,
+      sendAvailable: false,
       mode: phoneConfigured ? 'provider_pending_adapter' : 'manual_admin_fallback',
       required: bool(env.REQUIRE_PHONE_VERIFICATION),
       codeTtlSeconds: Math.min(900, Math.max(120, Number(env.PHONE_VERIFICATION_TTL_SECONDS || 600) || 600)),
@@ -88,7 +98,9 @@ function providerStatus(env = {}) {
       provider: 'fcm',
       projectId: fcmProjectId,
       configured: pushConfigured,
+      credentialsConfigured: pushConfigured,
       adapterImplemented: true,
+      deliveryAvailable: pushConfigured,
       mode: pushConfigured ? 'fcm_http_v1' : 'in_app_notifications_only',
       api: 'fcm-http-v1',
     },
@@ -107,6 +119,14 @@ function providerStatus(env = {}) {
  */
 function createProviderAdapters(env = {}, implementations = {}) {
   const status = providerStatus(env);
+  if (implementations.payment) {
+    status.payment.adapterImplemented = true;
+    status.payment.checkoutAvailable = status.payment.credentialsConfigured;
+  }
+  if (implementations.phoneVerification) {
+    status.phoneVerification.adapterImplemented = true;
+    status.phoneVerification.sendAvailable = status.phoneVerification.credentialsConfigured;
+  }
   const unavailable = (kind, configured, provider) => async () => {
     if (!configured) throw new ProviderNotConfiguredError(kind);
     throw new ProviderAdapterNotImplementedError(kind, provider);
@@ -129,9 +149,10 @@ function createProviderAdapters(env = {}, implementations = {}) {
 }
 
 function normalizeEgyptPhone(value) {
-  let phone = clean(value).replace(/[\s()-]/g, '');
+  let phone = clean(value).replace(/[\s().-]/g, '');
   if (phone.startsWith('0020')) phone = `+20${phone.slice(4)}`;
   else if (/^01\d{9}$/.test(phone)) phone = `+20${phone.slice(1)}`;
+  else if (/^1[0125]\d{8}$/.test(phone)) phone = `+20${phone}`;
   else if (/^201\d{9}$/.test(phone)) phone = `+${phone}`;
   return /^\+20(10|11|12|15)\d{8}$/.test(phone) ? phone : null;
 }
@@ -213,17 +234,31 @@ function validatePushDevice(input = {}) {
 
 // Privacy: lock-screen/FCM payload is always generic. Sensitive title/body,
 // orderId and notificationId stay in the authenticated in-app inbox only.
-function buildFcmHttpV1Message({ token }) {
+// A category-only tag/collapse key replaces the previous generic alert of
+// the same category instead of stacking duplicates (including an ambiguous
+// retry after FCM accepted but the local sent-update was lost).
+function buildFcmHttpV1Message({ token, category }) {
+  const safeCategory = ['orders', 'support', 'account', 'rewards', 'marketing']
+    .includes(category) ? category : 'account';
+  const collapseKey = `ingobia-${safeCategory}`;
+  // One Android channel per category lets the user silence support,
+  // rewards or marketing on the device without silencing orders/account.
+  // Only the non-sensitive category travels in data so the foreground
+  // bridge can pick the same channel.
+  const channelId = `ingobia_${safeCategory}`;
+  const urgent = safeCategory === 'orders';
   return {
     message: {
       token,
       notification: { title: 'انجوبيا', body: 'عندك تحديث جديد. افتح انجوبيا للتفاصيل.' },
-      data: { type: 'update' },
+      data: { type: 'update', category: safeCategory },
       android: {
-        priority: 'high',
-        notification: { channel_id: 'ingobia_orders', icon: 'ic_stat_ingobia', color: '#0F766E', visibility: 'PRIVATE' },
+        priority: urgent ? 'high' : 'normal',
+        collapse_key: collapseKey,
+        notification: { channel_id: channelId, icon: 'ic_stat_ingobia', color: '#0F766E',
+          visibility: 'PRIVATE', tag: collapseKey },
       },
-      apns: { headers: { 'apns-priority': '10' } },
+      apns: { headers: { 'apns-priority': urgent ? '10' : '5', 'apns-collapse-id': collapseKey } },
     },
   };
 }
@@ -270,7 +305,11 @@ function fcmErrorCode(payload, status) {
  * server env/secret storage, used to sign a short-lived OAuth JWT assertion,
  * and never returned or logged. fetchImpl/now are injectable for tests.
  */
-function createFcmPushAdapter(env = {}, { fetchImpl = globalThis.fetch, now = () => Date.now() } = {}) {
+// C-18: every upstream call is time-bounded so a hanging OAuth/FCM
+// endpoint cannot stall the outbox worker indefinitely.
+const FCM_UPSTREAM_TIMEOUT_MS = 10000;
+function createFcmPushAdapter(env = {}, { fetchImpl = globalThis.fetch, now = () => Date.now(), timeoutMs = FCM_UPSTREAM_TIMEOUT_MS } = {}) {
+  const upstreamTimeoutMs = Math.min(30000, Math.max(1000, Number(timeoutMs) || FCM_UPSTREAM_TIMEOUT_MS));
   const projectId = clean(env.FCM_PROJECT_ID || env.FIREBASE_PROJECT_ID);
   const clientEmail = clean(env.FCM_SERVICE_ACCOUNT_EMAIL);
   const privateKey = normalizePrivateKey(env.FCM_SERVICE_ACCOUNT_PRIVATE_KEY);
@@ -302,6 +341,7 @@ function createFcmPushAdapter(env = {}, { fetchImpl = globalThis.fetch, now = ()
       }
       const response = await fetchImpl('https://oauth2.googleapis.com/token', {
         method: 'POST',
+        signal: AbortSignal.timeout(upstreamTimeoutMs),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
           grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
@@ -330,6 +370,7 @@ function createFcmPushAdapter(env = {}, { fetchImpl = globalThis.fetch, now = ()
         `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,
         {
           method: 'POST',
+          signal: AbortSignal.timeout(upstreamTimeoutMs),
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify(buildFcmHttpV1Message(input)),
         },
@@ -348,11 +389,8 @@ function createFcmPushAdapter(env = {}, { fetchImpl = globalThis.fetch, now = ()
 }
 
 module.exports = {
-  PAYMENT_STATUSES,
-  PHONE_VERIFICATION_STATUSES,
+  PAYMENT_PROVIDER_STATUSES,
   PUSH_DELIVERY_STATUSES,
-  ProviderNotConfiguredError,
-  ProviderAdapterNotImplementedError,
   providerStatus,
   createProviderAdapters,
   normalizeEgyptPhone,
@@ -360,10 +398,8 @@ module.exports = {
   verifyHmacWebhook,
   normalizePaymentWebhookEvent,
   hashSecretValue,
-  hashPhoneCode,
   verifyPhoneCodeHash,
   validatePushDevice,
   buildFcmHttpV1Message,
   createFcmPushAdapter,
-  FcmDeliveryError,
 };

@@ -19,7 +19,7 @@ async function scenario(req, adminCreds, sqlite) {
     .run(JSON.stringify(ALL), staff.data.user.id);
   const order = await req('/api/orders', { method: 'POST', token: customer.data.token, body: { type: 'purchase', placeName: 'محل', pickupAddress: 'أ', dropoffAddress: 'ب', details: 'غرض', purchaseEstimate: 100, proposedFare: 50, recipientName: 'secret-recipient', recipientPhone: '01055550009' } });
   assert.equal(order.status, 201, JSON.stringify(order.data));
-  const complaint = await req(`/api/orders/${order.data.order.id}/complaint`, { method: 'POST', token: customer.data.token, body: { category: 'dispute', details: 'نزاع يحتاج مراجعة' } });
+  const complaint = await req(`/api/orders/${order.data.order.id}/complaint`, { method: 'POST', token: customer.data.token, body: { category: 'other', details: 'شكوى تحتاج مراجعة' } });
   assert.equal(complaint.status, 201, JSON.stringify(complaint.data));
   const switchRole = async (role) => {
     const result = await req('/api/me/active-role', { method: 'POST', token: staff.data.token, body: { role } });
@@ -59,13 +59,17 @@ async function scenario(req, adminCreds, sqlite) {
     assert.equal((await req(`/api/admin/export/${ds}.csv`, { token: staff.data.token, raw: true })).status, 200, ds);
   }
   // Developer coupon CRUD still works (Ahmed explicit rule).
-  const coupon = await req('/api/admin/coupons', { method: 'POST', token: staff.data.token, body: { code: 'DEVROLE1', title: 'تجربة', audience: 'customer', rewardType: 'negotiation_points', amount: 1, maxRedemptions: 5, perUserLimit: 1, active: true } });
+  const coupon = await req('/api/admin/coupons', { method: 'POST', token: staff.data.token, body: { code: 'DEVROLE1', title: 'تجربة', audience: 'captain', rewardType: 'negotiation_points', amount: 1, maxRedemptions: 5, perUserLimit: 1, active: true } });
   assert.equal(coupon.status, 201, JSON.stringify(coupon.data));
 
   await switchRole('admin');
   assert.equal((await req(`/api/orders/${order.data.order.id}`, { token: staff.data.token })).status, 200);
   assert.equal((await req('/api/admin/export/users.csv', { token: staff.data.token, raw: true })).status, 200);
-  const final = await req(`/api/admin/complaints/${complaint.data.complaintId}/status`, { method: 'POST', token: staff.data.token, body: { status: 'resolved', note: 'قرار الإدارة', outcome: 'resume' } });
+  // A dispute outcome is only recorded with a final decision on a
+  // currently-disputed order; this order is not disputed.
+  const badOutcome = await req(`/api/admin/complaints/${complaint.data.complaintId}/status`, { method: 'POST', token: staff.data.token, body: { status: 'resolved', note: 'قرار الإدارة', outcome: 'resume' } });
+  assert.equal(badOutcome.status, 422, JSON.stringify(badOutcome.data));
+  const final = await req(`/api/admin/complaints/${complaint.data.complaintId}/status`, { method: 'POST', token: staff.data.token, body: { status: 'resolved', note: 'قرار الإدارة' } });
   assert.equal(final.status, 200, JSON.stringify(final.data));
 }
 
@@ -112,6 +116,6 @@ test('Worker role security parity', async () => {
 test('role security UI + migration present', () => {
   const app = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
   assert.match(app, /!isAdmin \? '' : `<section class="form-card"><h2>تقارير وتصدير/);
-  assert.match(app, /isSupport \? '' : '<option value="proven">/);
+  assert.match(app, /canManageTrust \? '<option value="proven">/);
   assert.match(fs.readFileSync(path.join(root, 'worker/migrations/0014_role_security.sql'), 'utf8'), /assigned_to/);
 });

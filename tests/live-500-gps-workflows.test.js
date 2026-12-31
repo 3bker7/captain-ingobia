@@ -54,14 +54,14 @@ test('old D1 schema: health stays up, readiness reports missing, config runtime-
   assert.equal(health.data.requestId, 'test-request-500');
   const before = await call('/api/readiness');
   assert.equal(before.status, 503);
-  assert.equal(before.data.schema, 'missing');
-  assert.equal(before.data.deliveryCodeConfigured, true);
+  assert.equal(before.data.schema, undefined, 'C-11: staff-only detail');
+  assert.equal(before.data.deliveryCodeConfigured, undefined);
   const config = await call('/api/config');
   assert.equal(config.status, 200, JSON.stringify(config.data));
-  assert.equal(config.data.deliveryCodeConfigured, true);
+  assert.equal(config.data.deliveryCodeConfigured, undefined);
   const after = await call('/api/readiness');
   assert.equal(after.status, 200, JSON.stringify(after.data));
-  assert.equal(after.data.schema, 'ok');
+  assert.equal(after.data.schema, undefined, 'C-11: staff-only');
 });
 
 test('GPS coordinates masked before captain selection, exact for owner and selected captain', async () => {
@@ -88,8 +88,8 @@ test('GPS coordinates masked before captain selection, exact for owner and selec
   const open = await call('/api/orders/open', 'cap-token');
   assert.equal(open.status, 200, JSON.stringify(open.data));
   assert.equal(open.data.orders[0].coordinatesExact, false);
-  assert.equal(open.data.orders[0].pickupLat, 30.59);
-  assert.equal(open.data.orders[0].dropoffLng, 31.24);
+  assert.equal(open.data.orders[0].pickupLat, 30.6);
+  assert.equal(open.data.orders[0].dropoffLng, 31.2);
   const mine = await call('/api/orders/mine', 'cust-token');
   assert.equal(mine.data.orders[0].coordinatesExact, true);
   assert.equal(mine.data.orders[0].pickupLat, 30.58771);
@@ -104,9 +104,9 @@ test('GPS coordinates masked before captain selection, exact for owner and selec
 
 test('logout clears local GPS/draft, stale GPS retries fresh, Android location compatible', () => {
   const app = read('public/app.js');
-  assert.match(app, /safeStorageRemove\('ingobia_location'\); safeStorageRemove\('ingobia_order_draft'\)/);
-  assert.match(app, /ageMs > 60000 && !retriedStale/);
-  assert.match(app, /maximumAge: retriedStale \? 0 : 30000/);
+  assert.match(app, /safeStorageRemove\('ingobia_location'\);\s+safeStorageRemove\('ingobia_order_draft'\)/);
+  assert.match(app, /\(ageUnknown \|\| ageMs > 60000\) && !retriedStale/);
+  assert.match(app, /maximumAge: 0/);
   assert.match(app, /enableHighAccuracy: true/);
   const manifest = read('android/app/src/main/AndroidManifest.xml');
   assert.match(manifest, /ACCESS_COARSE_LOCATION/);
@@ -117,7 +117,9 @@ test('workflows install deps, gate deploy, check secrets without printing values
   const ci = read('.github/workflows/ci.yml');
   const deploy = read('.github/workflows/deploy-cloudflare-pages.yml');
   assert.match(ci, /npm ci/);
-  assert.match(deploy, /needs: verify/);
+  // Single tested-artifact job: check+test run before packaging/deploy.
+  assert.ok(deploy.indexOf('- run: npm run check') < deploy.indexOf('Package the single tested release artifact'));
+  assert.ok(deploy.indexOf('- run: npm test') < deploy.indexOf('Package the single tested release artifact'));
   assert.match(deploy, /npm ci/);
   assert.match(deploy, /CLOUDFLARE_API_TOKEN present: true/);
   assert.match(deploy, /d1 migrations list captain-ingobia --remote/);

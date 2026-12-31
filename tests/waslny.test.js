@@ -202,6 +202,30 @@ test('worker parity: prohibited attempt suspended, female captain allowed', asyn
   }});
   assert.equal(sonOrder.status, 201, JSON.stringify(sonOrder.data));
   assert.equal(sonOrder.data.order.passengerGender, 'male');
+  const savedMismatch = await wreq('/api/orders', { method: 'POST', token: customer.data.token, body: {
+    type: 'ride', vehicleType: 'motorcycle', pickupAddress: 'أ', dropoffAddress: 'ب', passengerCount: 1,
+    proposedFare: 60, savedPassengerId: saved.data.passenger.id, passengerGender: 'female',
+  }});
+  assert.equal(savedMismatch.status, 422, JSON.stringify(savedMismatch.data));
+  assert.equal(savedMismatch.data.code, 'saved_passenger_gender_mismatch');
+  sqlite.prepare("UPDATE orders SET passenger_gender=NULL, preferred_captain_gender='any' WHERE id=?")
+    .run(sonOrder.data.order.id);
+  const openLegacy = await wreq('/api/orders/open', { token: female.data.token });
+  assert.ok(!openLegacy.data.orders.some((o) => o.id === sonOrder.data.order.id),
+    'worker: unknown actual passenger hidden, no account-holder guess');
+  const legacyAttempt = await wreq(`/api/orders/${sonOrder.data.order.id}/offers`, {
+    method: 'POST', token: female.data.token,
+    body: { kind: 'accept', idempotencyKey: 'worker-legacy-unknown' } });
+  assert.equal(legacyAttempt.status, 422, JSON.stringify(legacyAttempt.data));
+  assert.equal(legacyAttempt.data.code, 'passenger_gender_missing');
+  const unverified = await wreq('/api/auth/register', { method: 'POST', body: {
+    role: 'captain', gender: 'male', name: 'كابتن غير موثق', phone: '01000000004',
+    password: 'password123', vehicleType: 'motorcycle', vehiclePlate: 'م 11' } });
+  const unverifiedAttempt = await wreq(`/api/orders/${created.data.order.id}/offers`, {
+    method: 'POST', token: unverified.data.token,
+    body: { kind: 'accept', idempotencyKey: 'worker-unverified-safety' } });
+  assert.equal(unverifiedAttempt.status, 403, JSON.stringify(unverifiedAttempt.data));
+  assert.equal(unverifiedAttempt.data.code, 'waslny_motorcycle_prohibited');
   const deleted = await wreq(`/api/me/passengers/${saved.data.passenger.id}`, { method: 'DELETE', token: customer.data.token });
   assert.equal(deleted.status, 200);
   sqlite.close();
@@ -309,4 +333,109 @@ test('saved passengers CRUD/privacy/reuse and recipient for material orders', as
   const deleted = await req(`/api/me/passengers/${saved.data.passenger.id}`, { method: 'DELETE', token: customer.token });
   assert.equal(deleted.status, 200);
   assert.equal((await req('/api/me/passengers', { token: customer.token })).data.passengers.length, 0);
+});
+
+test('actual passenger declarations must be consistent; motorcycle preference normalized to safety', async () => {
+  const mother = await register('customer', 'female');
+  const sonAsFemale = await req('/api/orders', { method: 'POST', token: mother.token, body: {
+    type: 'ride', vehicleType: 'motorcycle', pickupAddress: 'أ', dropoffAddress: 'ب',
+    passengerCount: 1, proposedFare: 60, passengerGender: 'female', passengerRelationship: 'son',
+  } });
+  assert.equal(sonAsFemale.status, 422, JSON.stringify(sonAsFemale.data));
+  const selfMismatch = await req('/api/orders', { method: 'POST', token: mother.token, body: {
+    type: 'ride', vehicleType: 'motorcycle', pickupAddress: 'أ', dropoffAddress: 'ب',
+    passengerCount: 1, proposedFare: 60, passengerGender: 'male', passengerRelationship: 'self',
+  } });
+  assert.equal(selfMismatch.status, 422, JSON.stringify(selfMismatch.data));
+  assert.equal(selfMismatch.data.code, 'passenger_self_gender_mismatch');
+  const saved = await req('/api/me/passengers', { method: 'POST', token: mother.token,
+    body: { name: 'ابنها', relationship: 'son', gender: 'male' } });
+  assert.equal(saved.status, 201, JSON.stringify(saved.data));
+  const savedMismatch = await req('/api/orders', { method: 'POST', token: mother.token, body: {
+    type: 'ride', vehicleType: 'motorcycle', pickupAddress: 'أ', dropoffAddress: 'ب',
+    passengerCount: 1, proposedFare: 60, savedPassengerId: saved.data.passenger.id,
+    passengerGender: 'female', passengerRelationship: 'son',
+  } });
+  assert.equal(savedMismatch.status, 422, JSON.stringify(savedMismatch.data));
+  assert.equal(savedMismatch.data.code, 'saved_passenger_gender_mismatch');
+  const normalized = await ride(mother, 'motorcycle', { preferredCaptainGender: 'male' });
+  assert.equal(normalized.passengerGender, 'female');
+  assert.equal(normalized.preferredCaptainGender, 'female', 'safety overrides and is stored truthfully');
+});
+
+test('legacy motorcycle order without actual passenger gender fails closed, never account-holder guess', async () => {
+  const mother = await register('customer', 'female');
+  const maleCaptain = await register('captain', 'male', { vehicleType: 'motorcycle', vehiclePlate: 'م 40' });
+  const femaleCaptain = await register('captain', 'female', { vehicleType: 'motorcycle', vehiclePlate: 'م 41' });
+  await verify(maleCaptain); await verify(femaleCaptain);
+  const order = await ride(mother, 'motorcycle', {
+    passengerGender: 'male', passengerRelationship: 'son', passengerName: 'ابنها',
+  });
+  server.db.prepare("UPDATE orders SET passenger_gender=NULL, preferred_captain_gender='any' WHERE id=?").run(order.id);
+  for (const captain of [maleCaptain, femaleCaptain]) {
+    const open = await req('/api/orders/open', { token: captain.token });
+    assert.equal(open.status, 200, JSON.stringify(open.data));
+    assert.ok(!open.data.orders.some((o) => o.id === order.id), 'unknown actual passenger hidden from everyone');
+    const direct = await req(`/api/orders/${order.id}`, { token: captain.token });
+    assert.equal(direct.status, 403, JSON.stringify(direct.data));
+    const attempt = await req(`/api/orders/${order.id}/offers`, { method: 'POST', token: captain.token,
+      body: { kind: 'accept', idempotencyKey: `legacy-unknown-${captain.user.id}` } });
+    assert.equal(attempt.status, 422, JSON.stringify(attempt.data));
+    assert.equal(attempt.data.code, 'passenger_gender_missing');
+    const me = await req('/api/me', { token: captain.token });
+    assert.equal(me.data.user.orderSuspension, null, 'missing system data must not punish the captain');
+  }
+});
+
+test('prohibited attempt during a shorter trust suspension still records a full safety week', async () => {
+  const customer = await register('customer', 'female');
+  const captain = await register('captain', 'male', { vehicleType: 'motorcycle', vehiclePlate: 'م 42' });
+  await verify(captain);
+  const trustUntil = new Date(Date.now() + 86400000).toISOString();
+  server.db.prepare('UPDATE users SET trust_order_suspended_until=?, trust_order_suspension_reason=? WHERE id=?')
+    .run(trustUntil, 'trust pause', captain.user.id);
+  const order = await ride(customer, 'motorcycle');
+  const before = Date.now();
+  const attempt = await req(`/api/orders/${order.id}/offers`, { method: 'POST', token: captain.token,
+    body: { kind: 'accept', idempotencyKey: `trust-then-safety-${order.id}` } });
+  assert.equal(attempt.status, 403, JSON.stringify(attempt.data));
+  assert.equal(attempt.data.code, 'waslny_motorcycle_prohibited');
+  assert.ok(Date.parse(attempt.data.orderSuspension.until) >= before + 6.9 * 86400000,
+    'safety week is not swallowed by the shorter trust pause');
+  const violations = server.db.prepare('SELECT COUNT(*) c FROM safety_violations WHERE captain_id=? AND order_id=?')
+    .get(captain.user.id, order.id);
+  assert.equal(violations.c, 1);
+});
+
+test('unverified mismatched captain attempt is still a detected safety violation', async () => {
+  const customer = await register('customer', 'female');
+  const captain = await register('captain', 'male', { vehicleType: 'motorcycle', vehiclePlate: 'م 43' });
+  const order = await ride(customer, 'motorcycle');
+  const attempt = await req(`/api/orders/${order.id}/offers`, { method: 'POST', token: captain.token,
+    body: { kind: 'negotiate', fare: 70, idempotencyKey: `unverified-safety-${order.id}` } });
+  assert.equal(attempt.status, 403, JSON.stringify(attempt.data));
+  assert.equal(attempt.data.code, 'waslny_motorcycle_prohibited');
+  assert.ok(attempt.data.orderSuspension.until);
+});
+
+test('transition attempt on a completed order never cancels it or invents a violation', async () => {
+  const customer = await register('customer', 'male');
+  const captain = await register('captain', 'male', { vehicleType: 'motorcycle', vehiclePlate: 'م 44' });
+  await verify(captain);
+  const order = await ride(customer, 'motorcycle');
+  const offer = await req(`/api/orders/${order.id}/offers`, { method: 'POST', token: captain.token,
+    body: { kind: 'accept', idempotencyKey: `completed-safety-${order.id}` } });
+  assert.equal(offer.status, 201, JSON.stringify(offer.data));
+  const accepted = await req(`/api/orders/${order.id}/accept-offer`, {
+    method: 'POST', token: customer.token, body: { offerId: offer.data.offer.id } });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  server.db.prepare("UPDATE orders SET status='completed', passenger_gender='female', completed_at=? WHERE id=?")
+    .run(new Date().toISOString(), order.id);
+  const transition = await req(`/api/orders/${order.id}/transition`, {
+    method: 'POST', token: captain.token, body: { status: 'en_route_pickup' } });
+  assert.equal(transition.status, 409, JSON.stringify(transition.data));
+  const after = await req(`/api/orders/${order.id}`, { token: customer.token });
+  assert.equal(after.data.order.status, 'completed', 'terminal order is not destroyed');
+  const me = await req('/api/me', { token: captain.token });
+  assert.equal(me.data.user.orderSuspension, null);
 });

@@ -261,3 +261,131 @@ test('Android session save: synchronous commit, awaited once, failure surfaced',
   assert.match(app, /دخلت حسابك، لكن تعذر حفظ الجلسة بعد إعادة الفتح\./, 'sign-in warns on persist failure');
   assert.match(app, /اتبدل الوضع، لكن تعذر حفظ الجلسة بعد إعادة الفتح\./, 'role switch warns on persist failure');
 });
+
+
+test('Node logout after rotation deletes by prev_refresh_hash; stable session id survives rotation', async (t) => {
+  const { req, register } = await nodeSetup(t);
+  const deviceA = await register('01066660021', NATIVE);
+  const deviceB = await req('/api/auth/login', { method: 'POST', headers: NATIVE,
+    body: { identifier: '01066660021', password: 'password123' } });
+  assert.equal(deviceB.status, 200);
+  const before = await req('/api/me/sessions', { token: deviceA.data.token });
+  const currentBefore = before.data.sessions.find((s) => s.current);
+  assert.match(currentBefore.id, /^[a-f0-9]{32}$/, 'stable 32-char session id issued');
+
+  const rotatedA = await req('/api/auth/refresh', { method: 'POST', headers: NATIVE,
+    body: { refreshToken: deviceA.data.refreshToken } });
+  assert.equal(rotatedA.status, 200);
+  const after = await req('/api/me/sessions', { token: rotatedA.data.token });
+  assert.equal(after.data.sessions.find((s) => s.current).id, currentBefore.id,
+    'session id unchanged by rotation');
+
+  // Logout composed before the rotation presents the old access token and
+  // the now-previous refresh credential: it must still delete device A.
+  const logout = await req('/api/auth/logout', { method: 'POST', token: deviceA.data.token, headers: NATIVE,
+    body: { refreshToken: deviceA.data.refreshToken } });
+  assert.equal(logout.status, 200);
+  assert.equal((await req('/api/me', { token: rotatedA.data.token })).status, 401,
+    'rotated session deleted via prev_refresh_hash');
+  assert.equal((await req('/api/auth/refresh', { method: 'POST', headers: NATIVE,
+    body: { refreshToken: rotatedA.data.refreshToken } })).status, 401, 'rotated refresh cannot resurrect');
+  assert.equal((await req('/api/auth/refresh', { method: 'POST', headers: NATIVE,
+    body: { refreshToken: deviceB.data.refreshToken } })).status, 200, 'other device untouched');
+
+  // Delete-by-id using the id captured before a later rotation.
+  const user2 = await register('01066660022', NATIVE);
+  const listed = await req('/api/me/sessions', { token: user2.data.token });
+  const stableId = listed.data.sessions.find((s) => s.current).id;
+  const rotated2 = await req('/api/auth/refresh', { method: 'POST', headers: NATIVE,
+    body: { refreshToken: user2.data.refreshToken } });
+  assert.equal(rotated2.status, 200);
+  const removed = await req(`/api/me/sessions/${stableId}`, { method: 'DELETE', token: rotated2.data.token });
+  assert.equal(removed.status, 200, JSON.stringify(removed.data));
+  assert.equal((await req('/api/me', { token: rotated2.data.token })).status, 401,
+    'pre-rotation session id deletes the rotated row');
+
+  // Legacy 16-char token-prefix ids still delete.
+  const user3 = await register('01066660023', NATIVE);
+  const legacyId = sha256(user3.data.token).slice(0, 16);
+  assert.equal((await req(`/api/me/sessions/${legacyId}`, { method: 'DELETE', token: user3.data.token })).status, 200);
+  assert.equal((await req('/api/me', { token: user3.data.token })).status, 401);
+});
+
+test('Worker logout after rotation deletes by prev_refresh_hash; stable session id survives rotation', async () => {
+  const worker = await import('../worker/src/index.js');
+  const db = createFakeD1();
+  const env = { DB: db, ADMIN_EMAIL: 'admin@session.test', ADMIN_PASSWORD: 'admin-password-123' };
+  const req = async (pathname, { method = 'GET', token, body, headers = {} } = {}) => {
+    const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    }), env);
+    return { status: response.status, data: await response.json(), headers: response.headers };
+  };
+  const deviceA = await req('/api/auth/register', { method: 'POST', headers: NATIVE,
+    body: { role: 'customer', name: 'جهاز', phone: '01066660024', password: 'password123', gender: 'male' } });
+  assert.equal(deviceA.status, 201, JSON.stringify(deviceA.data));
+  const deviceB = await req('/api/auth/login', { method: 'POST', headers: NATIVE,
+    body: { identifier: '01066660024', password: 'password123' } });
+  assert.equal(deviceB.status, 200);
+  const before = await req('/api/me/sessions', { token: deviceA.data.token });
+  const stableId = before.data.sessions.find((s) => s.current).id;
+  assert.match(stableId, /^[a-f0-9]{32}$/);
+  const rotatedA = await req('/api/auth/refresh', { method: 'POST', headers: NATIVE,
+    body: { refreshToken: deviceA.data.refreshToken } });
+  assert.equal(rotatedA.status, 200);
+  const after = await req('/api/me/sessions', { token: rotatedA.data.token });
+  assert.equal(after.data.sessions.find((s) => s.current).id, stableId, 'Worker session id stable');
+
+  const logout = await req('/api/auth/logout', { method: 'POST', token: deviceA.data.token, headers: NATIVE,
+    body: { refreshToken: deviceA.data.refreshToken } });
+  assert.equal(logout.status, 200);
+  assert.equal((await req('/api/me', { token: rotatedA.data.token })).status, 401,
+    'Worker rotated session deleted via prev_refresh_hash');
+  assert.equal((await req('/api/auth/refresh', { method: 'POST', headers: NATIVE,
+    body: { refreshToken: deviceB.data.refreshToken } })).status, 200, 'Worker other device untouched');
+
+  const user2 = await req('/api/auth/register', { method: 'POST', headers: NATIVE,
+    body: { role: 'customer', name: 'جهاز٢', phone: '01066660025', password: 'password123', gender: 'female' } });
+  const listed = await req('/api/me/sessions', { token: user2.data.token });
+  const id2 = listed.data.sessions.find((s) => s.current).id;
+  const rotated2 = await req('/api/auth/refresh', { method: 'POST', headers: NATIVE,
+    body: { refreshToken: user2.data.refreshToken } });
+  assert.equal(rotated2.status, 200);
+  assert.equal((await req(`/api/me/sessions/${id2}`, { method: 'DELETE', token: rotated2.data.token })).status, 200);
+  assert.equal((await req('/api/me', { token: rotated2.data.token })).status, 401,
+    'Worker pre-rotation id deletes rotated row');
+  const migration = fs.readFileSync(path.join(root, 'worker/migrations/0025_stable_session_id.sql'), 'utf8');
+  assert.match(migration, /ADD COLUMN session_id/);
+  assert.match(migration, /idx_sessions_session_id/);
+});
+
+test('frontend logout: no silent success, Keystore deletion awaited everywhere, coarse location declared', () => {
+  const app = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+  // secureStoreRemove reports success/failure; missing plugin is failure.
+  assert.match(app, /async function secureStoreRemove\(key\) \{[\s\S]*?if \(!plugin\) return false;[\s\S]*?await plugin\.remove\(\{ key \}\); return true; \} catch \{ return false; \}/);
+  // clearSessionLocal is async, awaits Keystore deletion, returns outcome.
+  assert.match(app, /async function clearSessionLocal\(\) \{\s*cancelGeolocationRequests\(\);[\s\S]*?const secureRemoved = !isNativeClient\(\) \|\| await secureStoreRemove\(REFRESH_TOKEN_KEY\);[\s\S]*?return secureRemoved;\n\}/);
+  // Every call site awaits it; no fire-and-forget clear remains.
+  // refresh-rejected, logout, delete-account, definitive-401 and
+  // download-401 call sites: every call is awaited, none fire-and-forget.
+  assert.equal((app.match(/await clearSessionLocal\(\)/g) || []).length,
+    (app.match(/clearSessionLocal\(\)/g) || []).length - 1,
+    'every clearSessionLocal call site awaits clear');
+  assert.doesNotMatch(app, /^\s*clearSessionLocal\(\);/m, 'no un-awaited clearSessionLocal call');
+  // Logout: native refresh presented, failure stays signed in with an
+  // explicit message, never the old catch-and-clear silent success.
+  const logout = app.slice(app.indexOf("if (action === 'logout')"), app.indexOf("if (action === 'search-places')"));
+  assert.match(logout, /body: isNativeClient\(\) \? \{ refreshToken: state\.refreshToken \|\| '' \} : \{\}/);
+  assert.doesNotMatch(logout, /api\('\/api\/auth\/logout'[^)]*\)\.catch\(\(\) => \{\}\)/, 'logout API failure not swallowed');
+  assert.match(logout, /ما قدرناش نسجل خروجك دلوقتي؛ لسه مسجل دخولك\. تحقق من الإنترنت وجرّب تاني\./);
+  assert.ok(logout.indexOf('لسه مسجل دخولك') < logout.indexOf('await clearSessionLocal()'),
+    'failure returns before any local clear');
+  assert.match(logout, /خرجت من حسابك، لكن تعذر حذف جلسة الجهاز من التخزين الآمن/);
+  assert.match(app, /اتحذف حسابك، لكن تعذر حذف جلسة الجهاز من التخزين الآمن/, 'delete-account surfaces Keystore failure');
+  assert.match(app, /انتهت الجلسة، لكن تعذر حذفها من التخزين الآمن على الجهاز/, 'refresh-rejected surfaces Keystore failure');
+  const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+  assert.match(manifest, /android\.permission\.ACCESS_COARSE_LOCATION/);
+  assert.match(manifest, /android\.permission\.ACCESS_FINE_LOCATION/);
+});

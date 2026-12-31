@@ -7,8 +7,8 @@ test('profile is short grouped index, forms in subviews', () => {
   assert.ok(!profile.includes("menuRow('privacy'")); assert.ok(!profile.includes("menuRow('accountDeletion'"));
 });
 test('captain order and subviews registered, bell direct', () => {
-  const order = ['بياناتي والتحقق','كود الدعوة','أرباحي ونقاطي','الإشعارات','شكاواي','الثقة','المساعدة والسياسات','downloadRow'];
-  let at = profile.indexOf("role === 'captain'"); for (const t of order) { const i = profile.indexOf(t, at); assert.ok(i > at, t); at = i; }
+  const order = ['بياناتي والتحقق','كود الدعوة','أرباحي ونقاطي','الإشعارات','شكاواي','الثقة','المساعدة والسياسات','تنزيل بياناتي'];
+  let at = profile.indexOf("const rows = {"); for (const t of order) { const i = profile.indexOf(t, at); assert.ok(i > at, t); at = i; }
   for (const v of ['profileData','profileAddresses','profilePassengers','notifications','myComplaints','myTrust','referral','helpPolicies','privacyData']) assert.ok(app.includes(`${v}:`), v);
   assert.ok(app.includes('data-view="notifications" aria-label="الإشعارات'));
   assert.ok(app.includes('roleSwitcherCard()')); assert.ok(app.includes("menuRow('admin'"));

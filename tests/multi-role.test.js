@@ -69,6 +69,12 @@ test('Node multi-role: grant, switch, captain wallet/verification, support/devel
   assert.equal(captainMode.data.points.freeRemaining, 3);
   const blockedOpen = await req('/api/orders/open', { token: owner.data.token });
   assert.equal(blockedOpen.status, 403, 'owner captain is not falsely verified');
+  assert.equal(captainMode.data.user.consent.needsConsent, true, 'captain guide consent required after switch');
+  const guideConsent = await req('/api/me/consent', { method: 'POST', token: owner.data.token, body: {
+    versions: Object.fromEntries(Object.entries(captainMode.data.user.consent.currentVersions).map(([k, v]) => [k, v.version])),
+  } });
+  assert.equal(guideConsent.status, 200, JSON.stringify(guideConsent.data));
+  assert.equal(guideConsent.data.consent.needsConsent, false);
 
   const submit = await req('/api/me/verification', { method: 'POST', token: owner.data.token, body: {
     phone: '01099990001', gender: 'male', vehicleType: 'taxi', vehiclePlate: 'أ ب ج 123', documentReference: 'DOC-OWNER-1',
@@ -115,7 +121,7 @@ test('Node multi-role: grant, switch, captain wallet/verification, support/devel
   assert.doesNotMatch(JSON.stringify(developerDashboard.data.providers), /private_key|PRIVATE KEY|secret/i);
   const exported = await req('/api/admin/export/ledger.csv', { token: owner.data.token, raw: true });
   assert.equal(exported.status, 200, 'developer strong export');
-  assert.equal((await req('/api/admin/fee-tiers', { method: 'POST', token: owner.data.token, body: { minFare: 301, maxFare: 400, fee: 25 } })).status, 201, 'developer fee tiers');
+  assert.equal((await req('/api/admin/fee-tiers', { method: 'POST', token: owner.data.token, body: { minFare: 301, maxFare: 400, fee: 25, reason: 'شريحة مطور للاختبار' } })).status, 201, 'developer fee tiers');
 
   const persisted = await req('/api/me', { token: owner.data.token });
   assert.equal(persisted.data.user.role, 'developer');
@@ -227,7 +233,7 @@ test('Worker multi-role parity: denied switch, captain wallet, support/developer
   assert.ok(developerDashboard.data.providers);
   assert.equal((await wreq('/api/admin/export/users.csv', { token: owner.data.token, raw: true })).status, 200, 'developer strong export');
   assert.equal((await wreq('/api/admin/fee-tiers', {
-    method: 'POST', token: owner.data.token, body: { minFare: 201, maxFare: 300, fee: 20 },
+    method: 'POST', token: owner.data.token, body: { minFare: 201, maxFare: 300, fee: 20, reason: 'شريحة مطور للاختبار' },
   })).status, 201, 'developer fee tiers');
   const persisted = await wreq('/api/me', { token: owner.data.token });
   assert.equal(persisted.data.user.role, 'developer');

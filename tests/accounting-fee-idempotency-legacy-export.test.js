@@ -118,7 +118,7 @@ for (const kind of ['node', 'worker']) {
     r = await adjust('ord_fee_1', op1, admin2.token);
     assert.equal(r.status, 409); assert.equal(r.data.code, 'idempotency_conflict');
     assert.equal(s.sqlite.prepare('SELECT COUNT(*) c FROM ledger WHERE reference=?')
-      .get(`fee_adjustment:${kind}-fee-op1`).c, 1);
+      .get(`fee_adjustment:${require('node:crypto').createHash('sha256').update(`${kind}-fee-op1`).digest('hex')}`).c, 1);
 
     // Waive retry after the fee reached zero still duplicates, never 422.
     const waive = { mode: 'waive', reason: 'إعفاء كامل', idempotencyKey: `${kind}-fee-waive` };

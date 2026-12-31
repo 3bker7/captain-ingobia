@@ -82,8 +82,8 @@ test('all existing API-backed actions remain wired', () => {
     '/api/admin/complaints/', '/api/admin/dashboard',
   ];
   for (const endpoint of endpoints) assert.ok(app.includes(endpoint), `missing ${endpoint}`);
-  assert.match(app, /kind: 'accept', idempotencyKey: idempotencyKey\(\)/);
-  assert.match(app, /kind: 'negotiate', fare: data\.fare, idempotencyKey: idempotencyKey\(\)/);
+  assert.match(app, /kind: 'accept', idempotencyKey: state\.directAcceptAttempt\.idempotencyKey/);
+  assert.match(app, /kind: 'negotiate', fare,\s+idempotencyKey: state\.negotiateOfferAttempt\.idempotencyKey/);
 });
 
 test('design tokens, touch targets, safe area, and cache version are present', () => {
@@ -115,7 +115,7 @@ test('theme toggle: system default, persistence, pre-paint, meta and color-schem
   assert.match(app, /تفعيل الوضع الليلي/);
   assert.match(app, /تفعيل الوضع النهاري/);
   assert.match(app, /safeStorageSet\('ingobia_theme', next\)/);
-  assert.match(app, /document\.documentElement\.style\.colorScheme = next/);
+  assert.match(app, /document\.documentElement\.style\.colorScheme = resolved/);
   assert.match(app, /meta\[name="theme-color"\]/);
   assert.match(css, /html\[data-theme="dark"\]/);
   assert.match(css, /color-scheme:dark/);
@@ -136,7 +136,7 @@ test('mobile audit: clear hierarchy, custom fare, collapsed optional ride fields
   assert.match(app, /aria-current="step"/);
   assert.match(app, /aria-describedby="fare-hint"/);
   assert.match(app, /prefers-color-scheme: dark/);
-  assert.match(app, /addEventListener\?\.\('change'/);
+  assert.match(app, /systemThemeQuery\?\.addEventListener\) systemThemeQuery\.addEventListener\('change', onSystemThemeChange\)/);
   assert.equal((app.match(/data-register-gender=/g) || []).length, 0, 'gender is completed inside, never on auth');
 });
 
@@ -183,16 +183,16 @@ test('PWA install genuine, manifest/icons/SW, no raw errors, design system', () 
 });
 
 test('Instinct live review: install strip, estimate, gender labels, confirmation, other passenger, service order', () => {
-  assert.match(app, /state\.view === 'home' && state\.installPrompt/);
-  assert.doesNotMatch(app, /startCreate\(\{ type: 'pickup_delivery', purchaseEstimate: '0' \}\)/);
+  assert.match(app, /state\.view === 'home' && installPromptEligible\(\)/);
+  assert.match(app, /startCreate\(\{ type: 'pickup_delivery', purchaseEstimate: '0' \}\)/); // delivery is fare-only, no shipment value
   assert.match(app, /id="purchase-estimate"[^>]*placeholder="مثال: 200"/);
-  assert.match(app, /اكتب قيمة المشتريات المتوقعة، أو 0 لو مفيش قيمة/);
-  assert.match(app, /لسه ناقص قيمة الحاجة/);
+  assert.match(app, /اكتب حد مبلغ المشتريات، أو 0 بنفسك لو مفيش مبلغ شراء/);
+  assert.match(app, /لسه ناقص حد المشتريات/);
   assert.match(app, /نوع الراكب[\s\S]*راكب راجل[\s\S]*راكبة ست/);
   assert.match(app, /نوع الكابتن المفضل[\s\S]*كابتن راجل[\s\S]*كابتن ست/);
   assert.match(app, /\['نوع المركبة'/);
   assert.match(app, /\['مستوى المركبة'/);
-  assert.match(app, /passengerRelationship === 'other' \? 'open'/);
+  assert.match(app, /const rideAdvancedOpen = isMotorcycle \|\| state\.rideAdvancedOpen \|\| d\.passengerRelationship === 'other'/);
   assert.match(app, /اسم الشخص اللي هيركب/);
   assert.match(app, /if \(rel === 'other'\) document\.getElementById\('passenger-name'\)\?\.focus\(\)/);
   const homeOrder = [...app.matchAll(/data-action="start-(ride|purchase|delivery)"/g)].map((m) => m[1]);
@@ -212,7 +212,7 @@ test('Google auth is a single-attempt state machine with no automatic loop', () 
   assert.match(app, /attemptId:/);
   assert.match(app, /if \(\['starting', 'redirecting', 'returning', 'exchanging', 'done'\]\.includes\(state\.googleAuthState\)\) return;/);
   assert.match(app, /Do not clear the pending attempt before token exchange succeeds/);
-  assert.match(app, /googlePendingFromUrl/);
+  assert.match(app, /googlePendingCreate/);
   assert.match(app, /localStorage, sessionStorage/);
   assert.match(app, /failGoogleReturn/);
   assert.match(app, /Backend success is the commit point/);
@@ -229,12 +229,12 @@ test('Google auth is a single-attempt state machine with no automatic loop', () 
   }
 });
 
-test('production API base always targets Worker and auth proxy routes are explicit', () => {
+test('production web API is same-origin via Pages proxy; native targets Worker directly', () => {
   const vm = require('node:vm');
   const apiConfig = fs.readFileSync(path.join(root, 'public/api-config.js'), 'utf8');
-  const runConfig = (hostname, stored) => {
+  const runConfig = (hostname, stored, native = false) => {
     const store = new Map(stored ? [['ingobia_api_base', stored]] : []);
-    const window = { location: { hostname, protocol: 'https:' } };
+    const window = { location: { hostname, protocol: 'https:' }, ...(native ? { Capacitor: {} } : {}) };
     const context = {
       window,
       localStorage: {
@@ -245,17 +245,21 @@ test('production API base always targets Worker and auth proxy routes are explic
     vm.runInNewContext(apiConfig, context);
     return { base: window.CAPTAIN_INGOBIA_API_BASE, stored: store.get('ingobia_api_base') };
   };
-  assert.equal(runConfig('ingobia.pages.dev', '').base, 'https://captain-ingobia-api.a7med3bker.workers.dev');
-  const stale = runConfig('ingobia.pages.dev', 'https://ingobia.pages.dev');
-  assert.equal(stale.base, 'https://captain-ingobia-api.a7med3bker.workers.dev');
+  // P0 A1: direct workers.dev from the browser is cross-site and the Lax
+  // refresh cookie never arrives; web must stay same-origin ('' base) so
+  // functions/api/[[path]].js proxies /api/* and the cookie round-trips.
+  assert.equal(runConfig('ingobia.pages.dev', '').base, '');
+  const stale = runConfig('ingobia.pages.dev', 'https://captain-ingobia-api.a7med3bker.workers.dev');
+  assert.equal(stale.base, '');
   assert.equal(stale.stored, undefined, 'stale production override is cleared');
-  assert.equal(runConfig('abc123.ingobia.pages.dev', '').base, 'https://captain-ingobia-api.a7med3bker.workers.dev');
+  assert.equal(runConfig('abc123.ingobia.pages.dev', '').base, '', 'preview deployments proxy same-origin too');
   assert.equal(runConfig('localhost', 'http://localhost:8787').base, 'http://localhost:8787');
+  assert.equal(runConfig('localhost', '', true).base, 'https://captain-ingobia-api.a7med3bker.workers.dev', 'Android shell keeps direct Worker API');
   assert.doesNotMatch(app, /apiBase: localStorage\.getItem\('ingobia_api_base'\)/);
   assert.match(app, /SPA fallback HTML from Pages/);
   assert.match(app, /google_backend_unavailable/);
   const routes = JSON.parse(fs.readFileSync(path.join(root, 'public/_routes.json'), 'utf8'));
-  assert.deepEqual(routes.include, ['/__/auth/*']);
+  assert.deepEqual(routes.include, ['/__/auth/*', '/api', '/api/*']);
   assert.doesNotMatch(redirects, /^\/\* /m, 'catch-all must not swallow /__/auth proxy');
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/deploy-cloudflare-pages.yml'), 'utf8');
   assert.match(workflow, /'functions\/\*\*'/);
@@ -276,9 +280,14 @@ test('auth is Google-only: role choice then Google, completion inside by role', 
   assert.match(auth, /data-register-role="captain"/);
   assert.match(auth, /googleButton\(\)/);
   assert.ok(auth.indexOf('roleChoice()') < auth.indexOf('googleButton()'), 'role choice must come before Google');
+  const signIn = auth.slice(0, auth.indexOf('appeal'));
   for (const forbidden of ['login-form', 'register-form', 'type="password"', 'كلمة المرور', 'حساب جديد', 'genderChoice', 'google-referral', 'رقم الهاتف']) {
-    assert.ok(!auth.includes(forbidden), `auth must not show ${forbidden}`);
+    assert.ok(!signIn.includes(forbidden), `sign-in must not show ${forbidden}`);
   }
+  // The only password field is inside the folded ban-appeal proof-of-
+  // ownership form, never a sign-in path.
+  assert.equal((auth.match(/type="password"/g) || []).length, 1);
+  assert.match(auth, /appeal-password/);
   assert.doesNotMatch(app, /\/api\/auth\/(?:login|register)/);
   const server = fs.readFileSync(path.join(root, 'src/server.js'), 'utf8');
   const worker = fs.readFileSync(path.join(root, 'worker/src/index.js'), 'utf8');
@@ -366,16 +375,13 @@ test('blank-page regression: shell renders even if API hangs, Google module is a
 });
 
 
-test('startup performance: lazy Firebase, consistent swap font, idle rankings/SW, parallel boot', () => {
+test('startup performance: lazy Firebase, system font, idle rankings/SW, parallel boot', () => {
   // Firebase must not be a static import graph ahead of app.js paint.
   assert.doesNotMatch(googleAuth, /^import .*firebase/m);
   assert.match(googleAuth, /import\(FIREBASE_APP_URL\)/);
   assert.match(googleAuth, /import\(FIREBASE_AUTH_URL\)/);
-  // One family loaded the same way every visit; display=swap avoids invisible text.
-  assert.match(index, /rel="preload" href="https:\/\/fonts\.googleapis\.com[^>]*as="style"/);
-  assert.match(index, /id="font-css"[^>]*rel="stylesheet"/);
-  assert.doesNotMatch(index, /id="font-css"[^>]*media="print"/);
-  assert.match(index, /IBM\+Plex\+Sans\+Arabic:wght@400;700&display=swap/);
+  // System Arabic font stack: no Google Fonts request can block paint.
+  assert.doesNotMatch(index, /fonts\.googleapis\.com|fonts\.gstatic\.com|id="font-css"/);
   assert.doesNotMatch(index, /Almarai/);
   assert.match(index, /rel="preload" href="\/assets\/app\.[a-f0-9]{12}\.min\.js" as="script"/);
   assert.match(index, /rel="preconnect" href="https:\/\/captain-ingobia-api\.a7med3bker\.workers\.dev"/);
@@ -389,10 +395,10 @@ test('startup performance: lazy Firebase, consistent swap font, idle rankings/SW
   assert.ok(boot.indexOf('consumeGoogleRedirect()') < boot.indexOf("api('/api/config')"));
   assert.match(boot, /Promise\.allSettled/);
   assert.doesNotMatch(boot, /await loadRankings\(\)/);
-  assert.match(boot, /whenIdle\(\(\) => \{\s*navigator\.serviceWorker\.register/);
+  assert.match(boot, /whenIdle\(registerServiceWorker, 3000\)/);
   // Signed-in data loads in parallel, not sequentially.
-  const loadOrders = app.slice(app.indexOf('async function loadOrdersOnce()'), app.indexOf('async function loadRankings()'));
-  assert.match(loadOrders, /Promise\.all\(\[\s*api\('\/api\/orders\/mine\?limit=30'\)/);
+  const loadOrders = app.slice(app.indexOf('async function loadOrdersOnce('), app.indexOf('async function loadRankings()'));
+  assert.match(loadOrders, /Promise\.all\(\[\s*wantMine \? api\('\/api\/orders\/mine\?limit=30'\)/);
   // SW: stale-while-revalidate static, timed navigation fallback, no APK/API.
   const swText = fs.readFileSync(path.join(root, 'public/sw.js'), 'utf8');
   assert.match(swText, /Stale-while-revalidate/);
@@ -426,7 +432,7 @@ test('support for customer/captain is one message box first, details folded, no 
   assert.match(inbox, /const filters = staff \?/);
   assert.match(inbox, /محادثاتك السابقة/);
   assert.doesNotMatch(app, /support-status-filter/);
-  assert.match(inbox, /data-action="support-status-chip" data-status="all"[^>]*>الكل</);
+  assert.match(inbox, /data-action="support-status-chip" data-status="all"[^>]*>الكل <span>/);
   for (const label of ['مفتوحة', 'بانتظار الرد', 'مع موظف', 'بانتظار العميل', 'بانتظار الفريق', 'اتحلت', 'مقفولة']) {
     assert.ok(app.includes(label), `missing staff status chip label ${label}`);
   }
@@ -447,9 +453,11 @@ test('support composer derives subject, saves draft per account, and cannot doub
   assert.match(app, /function clearSupportNewDraft\(\)/);
   // Draft cleared on send success and on every session end.
   assert.match(app, /clearSupportNewDraft\(\);\s*\n\s*await loadSupportThreads/);
-  const clear = app.slice(app.indexOf('function clearSessionLocal()'), app.indexOf('const AUTH_RESPONSE_PATH'));
-  assert.match(clear, /safeStorageRemove\(SUPPORT_NEW_DRAFT_KEY\)/);
-  assert.match(clear, /state\.supportNewDraft = emptySupportNewDraft\(\)/);
+  const clear = app.slice(app.indexOf('async function clearSessionLocal()'), app.indexOf('const AUTH_RESPONSE_PATH'));
+  assert.match(clear, /purgeLocalDrafts\(\)/);
+  const purge = app.slice(app.indexOf('function purgeLocalDrafts()'), app.indexOf('async function adoptAuthResult'));
+  assert.match(purge, /safeStorageRemove\(SUPPORT_NEW_DRAFT_KEY\)/);
+  assert.match(purge, /state\.supportNewDraft = emptySupportNewDraft\(\)/);
   // Double-send guard + sending label, draft kept on failure.
   assert.match(app, /if \(state\.supportNewSending\) return;/);
   assert.match(app, /بنبعت…/);
@@ -463,7 +471,10 @@ test('permissions are a plain three-step mobile flow with pending save and rollb
     assert.ok(flow.includes(copy), `missing capability flow copy ${copy}`);
   }
   assert.doesNotMatch(flow, /<select id="power-subject/);
-  assert.match(flow, /admin-account-card/);
+  assert.match(flow, /capabilitySubjectResultsHtml\(model\)/);
+  const subjectResults = app.slice(app.indexOf('function capabilitySubjectResultsHtml('),
+    app.indexOf('function powerCapabilitiesHtml()'));
+  assert.match(subjectResults, /admin-account-card/);
   assert.match(flow, /data-action="capability-duration"/);
   const matrix = app.slice(app.indexOf('function capabilityMatrixHtml()'), app.indexOf('function capabilitySaveBarHtml()'));
   assert.match(matrix, /صلاحية شغالة/);

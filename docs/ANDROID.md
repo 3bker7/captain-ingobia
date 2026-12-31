@@ -79,15 +79,30 @@ npm install
 npm run android:apk
 ```
 
+Before any SDK work or Capacitor sync, `scripts/build-android-apk.sh` runs
+`scripts/check-android-google-services.mjs`. A release build fails if
+`android/app/google-services.json` is missing, is not valid JSON, or has no
+Android client for `com.captainingobia.app`; the checker never prints values
+from the file. Direct Gradle release tasks enforce the same gate in
+`android/app/build.gradle`, while a debug build may still proceed without
+Firebase config (with push unavailable).
+
 `scripts/build-android-apk.sh` accepts SDK licences, installs platform-tools,
 Android 36 platform and build-tools 36.0.0, runs `npm run build:web` so the
-APK shell loads the same hashed minified assets as Pages, syncs `public/`, runs
-`./gradlew assembleRelease`, copies the release-signed APK to
-`public/download/captain-ingobia.apk` (and `docs/download/`), writes its
-SHA-256, and verifies it with `apksigner` and `aapt`, refusing an
-`Android Debug` certificate. The script temporarily moves any previous public
-APK out before Capacitor sync so an old APK is never bundled inside the next
-one.
+APK shell loads the same hashed minified assets as Pages, syncs `public/`, and
+runs `./gradlew assembleRelease`. Before any of that it refuses to build
+unless the Gradle `versionCode` is strictly greater than
+`publishedVersionCode` in `android/release-baseline.json`, which also pins
+the approved release signer certificate SHA-256 (public fingerprint). The
+built APK is staged outside `public/` and verified first — `apksigner`
+signature, no `Android Debug` certificate, signer matching the pin, `aapt`
+package/version matching Gradle, and `versionCode` increasing over both the
+baseline and the APK it would replace. Only then is it installed atomically
+(temp file + rename) to `public/download/captain-ingobia.apk` and
+`docs/download/`, its SHA-256 written, and the baseline advanced. Any
+failure leaves the previously published APK untouched. The script
+temporarily moves any previous public APK out before Capacitor sync so an
+old APK is never bundled inside the next one, and restores it on failure.
 
 Release signing material stays outside Git in this workspace:
 `~/workspace/.android-cache/ingobia-release.keystore` (alias
@@ -100,8 +115,17 @@ that credentials file (override its path with
 `INGOBIA_RELEASE_CREDENTIALS_FILE`). Back up the keystore and credentials
 encrypted; losing them prevents signed updates. Never commit or print them.
 
-Users install it from the website download button, open the downloaded file,
-and allow installs from their browser/file manager when Android asks. Anyone
+The baseline also records the published APK's size, Cairo date and
+SHA-256; the build script advances all of them after a verified install,
+and `npm run check:version` proves both APK copies, the `.sha256` file
+and the install card's displayed version/size/date still match it. The
+publish-manifest guard rejects any `.apk` outside `public/download/` and
+`docs/download/`, so a stray debug build can never ship beside the
+release. Users install it from the website download button, open the
+downloaded file, and allow installs from their browser/file manager when
+Android asks; the card explains the sideload warning and tells them to
+stop if it calls the file harmful or the source differs — it never
+promises no warning. Anyone
 who installed an earlier debug-signed Captain Ingobia APK must uninstall that
 old app first, because Android will not upgrade across signing certificates;
 then install the release APK. Keep the PWA/web version available for iPhone
@@ -112,16 +136,35 @@ increasing for every release build.
 
 Installed plugins: `@capacitor/push-notifications`,
 `@capacitor/local-notifications`, and `@capacitor/app`.
-`public/native-notifications.js` is inert on web. In the APK it creates the
-`ingobia_orders` channel, asks permission only after the user taps
-«تفعيل الإشعارات», registers the FCM token with
+`public/native-notifications.js` is inert on web. In the APK it creates
+five separable channels, one per category — `ingobia_orders` (order
+updates, high priority), `ingobia_support`, `ingobia_account`,
+`ingobia_rewards` and `ingobia_marketing` (rewards/marketing at lower,
+non-sounding importance, no vibration) — so silencing support, rewards
+or marketing on the device never silences orders or account/security
+updates; the FCM sender (Node and Worker) picks the same channel from
+the notification category and only orders travel at high priority.
+A push received while the app is visibly open shows only the in-app
+toast/refresh, never a second sounding system notification. It asks the single Android notification permission only
+after the user taps «تفعيل الإشعارات» (denial shows the exact Settings
+path and a retry button), registers the FCM token with
 `POST /api/me/push-devices`, shows foreground pushes as local notifications,
 and opens «طلباتي» on tap. Push text is always generic with Android
 `visibility=PRIVATE` / channel `VISIBILITY_PRIVATE` (0); sensitive details
 stay in the authenticated in-app inbox. The bridge re-registers the same
 FCM token when the signed-in account changes (`ingobia:auth-changed`) and
-unregisters it before logout. Android manifest includes
-`POST_NOTIFICATIONS`, vibration, FCM default icon/color/channel metadata.
+unregisters it before logout. A failed device registration does not retry on
+a fixed interval: it backs off 1 → 5 → 15 → 30 minutes (capped at 30),
+honors a longer server `Retry-After`, and only a different account or FCM
+token may try immediately, so an outage cannot burn the registration quota.
+Foreground receipt dispatches `ingobia:push-received`; `public/app.js`
+listens, coalesces bursts, and refreshes the authenticated notification
+inbox/unread count immediately. Foreground alerts are immediate
+(`isExactNotification:false`) and nothing is scheduled for later, so the
+manifest removes the local-notifications plugin's `SCHEDULE_EXACT_ALARM`
+and `RECEIVE_BOOT_COMPLETED` from the merged manifest. Android manifest
+includes `POST_NOTIFICATIONS`, vibration, FCM default
+icon/color/channel metadata.
 
 FCM still needs the real Firebase Android app file and a server sender
 credential. The code side is ready: Capacitor Push/Local Notifications,
@@ -148,10 +191,12 @@ until the steps below finish and a real device receives a test notification.
    package is `com.captainingobia.app`. Never reuse the web config or a file
    from another Firebase project.
 5. Place it at **`android/app/google-services.json`**. The existing root
-   `android/build.gradle` already declares Google Services plugin `4.4.4`,
-   and `android/app/build.gradle` applies it only when this file exists.
-   The file is gitignored in this repository; keep a private backup with the
-   signing-key backup. It is client configuration, not the server private key.
+   `android/build.gradle` already declares Google Services plugin `4.4.4`.
+   `android/app/build.gradle` applies it only for a valid file containing
+   `com.captainingobia.app`, and every Gradle release task fails if the file
+   is missing, malformed, or package-mismatched. The file is gitignored in
+   this repository; keep a private backup with the signing-key backup. It is
+   client configuration, not the server private key.
 6. Increment `versionCode` (and `versionName` when appropriate) in
    `android/app/build.gradle`, then rebuild with `npm run android:apk`.
    Confirm the build log no longer says the Google Services plugin was not
@@ -189,6 +234,8 @@ until the steps below finish and a real device receives a test notification.
     the secrets are stored, keep an encrypted recovery copy only if required,
     and rotate/revoke the key immediately if it is ever exposed.
 
-Without the real `google-services.json`, the APK still installs and in-app
-notifications work, but remote FCM registration may fail; the app says
-notifications are still being prepared instead of pretending they are active.
+Without the real `google-services.json`, a debug APK can still install and
+in-app notifications work, but remote FCM registration may fail and the app
+says notifications are still being prepared instead of pretending they are
+active. A release APK is not produced at all until the correct Firebase
+Android config is present.

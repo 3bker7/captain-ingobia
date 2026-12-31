@@ -26,7 +26,7 @@ test('instinct UX: وصلني contrast >= 4.5 in light and dark', () => {
 test('instinct UX: secondary text contrast and size', () => {
   assert.ok(contrast('#4d5f59', '#f7f3ea') >= 4.5);
   assert.ok(contrast('#c2d0c9', '#121a18') >= 4.5);
-  assert.match(css, /body\{font-size:17px;line-height:1\.6\}/);
+  assert.match(css, /body\{font-size:1\.0625rem;line-height:1\.7\}/);
   assert.match(css, /\.one-line[^{]*\{font-size:\.94rem/);
 });
 
@@ -45,4 +45,32 @@ test('instinct UX: auth fills space, step3 grouped with sticky total, rich home 
   assert.match(app, /id="sticky-total"/);
   assert.match(app, /getElementById\('sticky-total'\)/);
   for (const kept of ['home-search', 'hero-ride', 'shortcut-row', 'home-links']) assert.match(app, new RegExp(kept));
+});
+
+test('instinct UX ideas: ride fast path, free accept, one support box, local admin search', () => {
+  // Ride: defaults stay ready and the next actions name their destination;
+  // safety confirmations are disclosed instead of a false always-5 promise.
+  assert.match(app, /وصلني في 5 لمسات/);
+  assert.match(app, /التاكسي و«أي كابتن» مختارين جاهزين/);
+  assert.match(app, /تأكيد الدبوس أو بيانات راكب الموتسيكل ممكن يزودوا لمسة للسلامة/);
+  assert.match(app, /step === 1 \? 'كمّل للأجرة' : 'راجع وابعت'/);
+  // Captain direct accept is explicitly free; negotiation names its cost.
+  assert.match(app, /اقبل مجانًا بـ\$\{egp\(order\.proposedFare\)\}/);
+  assert.match(app, /أو فاوض بمحاولة واحدة/);
+  assert.match(app, /بعت قبولك المجاني للعميل — ما اتخصمتش نقاط/);
+  // Support: textarea precedes optional quick chips and folded details.
+  const support = app.slice(app.indexOf('function supportNewThreadHtml()'), app.indexOf('function supportMessageHtml'));
+  assert.ok(support.indexOf('id="support-new-body"') < support.indexOf('support-quick-chips'));
+  assert.ok(support.indexOf('support-quick-chips') < support.indexOf('support-more'));
+  assert.match(support, /اختصار اختياري يملأ الصندوق، ومش بيبعت لوحده/);
+  // Admin search is local, memory-only, and cleared with identity/session.
+  assert.match(app, /البحث بيتم على جهازك من اختصارات موجودة، ومش بيتحفظ ولا بيتبعت لتحليلات/);
+  assert.match(app, /if \(identityChanged\) clearRoleScopedCache\(\);/); assert.match(app, /function clearRoleScopedCache\(\) \{[\s\S]*?state\.adminActionQuery = '';/);
+  assert.match(app, /state\.supportNewDraft = emptySupportNewDraft\(\); state\.adminActionQuery = '';/);
+  assert.doesNotMatch(app, /safeStorage(?:Set|Get)\([^)]*adminActionQuery|localStorage\.[a-z]+\([^)]*adminActionQuery/);
+  // No personal-data analytics SDKs in the shipped web shell.
+  const shell = app + read('public/index.html') + read('public/sw.js');
+  assert.doesNotMatch(shell, /google-analytics|googletagmanager|gtag\(|mixpanel|posthog|segment\.io/i);
+  assert.match(css, /\.ride-fast-path\{margin:0 0 14px\}/);
+  assert.match(css, /\.support-quick-label\{display:block/);
 });

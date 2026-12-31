@@ -7,5 +7,14 @@ pages_build_output_dir = "public"
 [vars]
 APP_NAME = "كابتن انجوبيا"
 APP_TIMEZONE = "Africa/Cairo"
-# ضع عنوان API العام هنا بعد نشر الخادم، أو اضبطه من صفحة الحساب داخل التطبيق.
-# API_BASE_URL = "https://api.example.com"
+
+# Same-origin API proxy (functions/api/[[path]].js): the Pages Function
+# forwards /api/* to the API Worker through this service binding when it is
+# applied, so cookies stay same-site and the real client IP reaches the
+# Worker's rate limiter. If a deploy path does not apply the binding, the
+# Function falls back to the public workers.dev URL and forwards the client
+# IP only under the API_PROXY_SECRET shared secret (set the same secret in
+# Pages env and Worker env; never commit its value).
+[[services]]
+binding = "API"
+service = "captain-ingobia-api"

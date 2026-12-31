@@ -148,7 +148,7 @@ for (const kind of ['node', 'worker']) {
     const concurrent = await Promise.all([settle(concurrentBody), settle(concurrentBody), settle(concurrentBody)]);
     assert.equal(concurrent.filter((x) => x.status === 201).length, 1, JSON.stringify(concurrent.map((x) => x.data)));
     assert.equal(s.sqlite.prepare('SELECT COUNT(*) c FROM ledger WHERE reference=?')
-      .get(`accounting_adjustment:${kind}-concurrent`).c, 1);
+      .get(`accounting_adjustment:${require('node:crypto').createHash('sha256').update(`${kind}-concurrent`).digest('hex')}`).c, 1);
     const concurrentOriginal = concurrent.find((x) => x.status === 201).data.entry;
     const reversalRace = await Promise.all([1, 2].map((n) => settle({ type: 'reversal',
       reversesReference: concurrentOriginal.reference, idempotencyKey: `${kind}-rev-race-${n}` })));

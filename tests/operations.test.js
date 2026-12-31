@@ -125,10 +125,10 @@ test('admin configures fee above 200, deactivates it and exports audited CSV', a
   const admin = await req('/api/auth/login', { method: 'POST', body: { identifier: 'admin@ingobia.local', password: 'ChangeMe123!' } });
   const customer = await register('customer', '=formula');
   let result = await req('/api/admin/fee-tiers', { method: 'POST', token: admin.data.token,
-    body: { minFare: 201, maxFare: null, fee: 25 } });
+    body: { minFare: 201, maxFare: null, fee: 25, reason: 'تغطية أجرة فوق 200' } });
   assert.equal(result.status, 201, JSON.stringify(result.data));
   const tier = result.data.feeTiers.find((t) => t.minFare === 201);
-  result = await req(`/api/admin/fee-tiers/${tier.id}/deactivate`, { method: 'POST', token: admin.data.token, body: {} });
+  result = await req(`/api/admin/fee-tiers/${tier.id}/deactivate`, { method: 'POST', token: admin.data.token, body: { reason: 'إنهاء شريحة اختبار' } });
   assert.equal(result.status, 200);
   assert.equal(result.data.feeTiers.some((t) => t.id === tier.id), false);
 
@@ -188,10 +188,10 @@ test('worker parity for verification review, notifications, fee tier and CSV exp
   assert.equal(result.data.user.verificationStatus, 'changes_requested');
   result = await wreq('/api/me/notifications?unread=1', { token: captain.data.token });
   assert.equal(result.data.unreadNotifications, 1);
-  result = await wreq('/api/admin/fee-tiers', { method: 'POST', token: admin.data.token, body: { minFare: 201, maxFare: null, fee: 30 } });
+  result = await wreq('/api/admin/fee-tiers', { method: 'POST', token: admin.data.token, body: { minFare: 201, maxFare: null, fee: 30, reason: 'تغطية أجرة فوق 200' } });
   assert.equal(result.status, 201, JSON.stringify(result.data));
   const tier = result.data.feeTiers.find((t) => t.minFare === 201);
-  result = await wreq(`/api/admin/fee-tiers/${tier.id}/deactivate`, { method: 'POST', token: admin.data.token, body: {} });
+  result = await wreq(`/api/admin/fee-tiers/${tier.id}/deactivate`, { method: 'POST', token: admin.data.token, body: { reason: 'إنهاء شريحة اختبار' } });
   assert.equal(result.data.feeTiers.some((t) => t.id === tier.id), false);
   result = await wreq('/api/admin/export/orders.csv', { token: admin.data.token });
   assert.equal(result.status, 200);

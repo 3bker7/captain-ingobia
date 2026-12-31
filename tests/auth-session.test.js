@@ -117,7 +117,7 @@ test('Node: origin guard, per-session role, rotation, idle/absolute expiry, revo
 
   // Suspension revokes sessions; reactivation does not resurrect them.
   const victim = await register('01088880002');
-  await req(`/api/admin/users/${victim.data.user.id}/suspend`, { method: 'POST', token: admin.token, body: {} });
+  await req(`/api/admin/users/${victim.data.user.id}/suspend`, { method: 'POST', token: admin.token, body: { reason: 'إيقاف للاختبار' } });
   assert.equal((await req('/api/me', { token: victim.data.token })).status, 401);
   await req(`/api/admin/users/${victim.data.user.id}/activate`, { method: 'POST', token: admin.token, body: {} });
   assert.equal((await req('/api/me', { token: victim.data.token })).status, 401, 'must sign in again');

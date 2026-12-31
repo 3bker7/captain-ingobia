@@ -13,6 +13,13 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <item name="android:windowBackground">#F7F3EA</item>
+        <!-- Matches the web light background; values-night carries the dark
+             pair, and SystemBars repaints both bars when the
+             in-app choice overrides the system setting. -->
+        <item name="android:statusBarColor">#F7F3EA</item>
+        <item name="android:navigationBarColor">#F7F3EA</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 
 
