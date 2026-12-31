@@ -362,3 +362,11 @@ CREATE TABLE IF NOT EXISTS delivery_confirmation_codes (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_codes_one_active ON delivery_confirmation_codes(order_id) WHERE status='active';
 CREATE INDEX IF NOT EXISTS idx_delivery_codes_order_created ON delivery_confirmation_codes(order_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS rate_limit_counters (
+  bucket TEXT NOT NULL, key_hash TEXT NOT NULL,
+  window_start BIGINT NOT NULL, count INTEGER NOT NULL DEFAULT 0 CHECK(count >= 0),
+  reset_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
+  PRIMARY KEY(bucket, key_hash, window_start)
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_reset ON rate_limit_counters(reset_at);
