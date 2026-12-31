@@ -82,4 +82,4 @@ jobs:
           npx cap sync android
       - name: Android unit tests, lint and debug build
         working-directory: android
-        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+        run: chmod +x ./gradlew && ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug

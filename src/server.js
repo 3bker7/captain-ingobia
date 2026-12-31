@@ -1233,6 +1233,16 @@ function initDb(dbPath, options = {}) {
     ['checkout_url','TEXT'], ['expires_at','TEXT'], ['confirmed_at','TEXT'],
     ['transfer_reference','TEXT'], ['status_reason','TEXT'], ['refunded_at','TEXT'], ['disputed_at','TEXT'], ['fulfillment_token','TEXT'],
   ]) if (!purchaseColumns.includes(name)) db.exec(`ALTER TABLE point_purchases ADD COLUMN ${name} ${definition}`);
+  // Repair stale same-named indexes (Node parity with Worker): CREATE IF
+  // NOT EXISTS cannot fix an older shorter definition; drop differing
+  // contract indexes so the block below recreates them correctly.
+  try {
+    const existing = new Map(db.prepare("SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL").all()
+      .map((row) => [row.name, normalizeIndexSql(row.sql)]));
+    for (const [name, signature] of Object.entries(READINESS_INDEX_DEFS)) {
+      if (existing.has(name) && existing.get(name) !== signature) db.exec(`DROP INDEX IF EXISTS ${name}`);
+    }
+  } catch { /* readiness surfaces any unrepaired index */ }
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_point_purchases_idempotency ON point_purchases(idempotency_key) WHERE idempotency_key IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_point_purchases_transfer_reference ON point_purchases(transfer_reference) WHERE transfer_reference IS NOT NULL;

@@ -3554,6 +3554,19 @@ async function ensureSeedDataOnce(db, env) {
     ['CREATE INDEX IF NOT EXISTS idx_users_multi_role ON users(multi_role_enabled, active_role)', []], ['CREATE UNIQUE INDEX IF NOT EXISTS idx_coupon_redemptions_idempotency ON coupon_redemptions(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL', []], ['CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_user ON coupon_redemptions(user_id, created_at DESC)', []], ['CREATE INDEX IF NOT EXISTS idx_coupon_redemptions_coupon_user ON coupon_redemptions(coupon_id, user_id)', []], ['CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_codes_one_active ON delivery_confirmation_codes(order_id) WHERE status=\'active\'', []], ['CREATE INDEX IF NOT EXISTS idx_delivery_codes_order_created ON delivery_confirmation_codes(order_id, created_at DESC)', []],
   ];
 
+  // Repair indexes created with older shorter definitions: CREATE IF NOT
+  // EXISTS is a no-op on a same-named stale index, which failed readiness
+  // in production (idx_sessions_user, idx_fee_tiers_active_min,
+  // idx_fraud_flags_status_created). Drop any contract index whose stored
+  // definition differs; the batch below recreates it correctly.
+  try {
+    const existingIndexes = new Map(schemaRowsFromMaster(await db.all(SCHEMA_MASTER_SQL)).indexRows
+      .map((row) => [row.name, normalizeIndexSql(row.sql)]));
+    const stale = Object.entries(READINESS_INDEX_DEFS)
+      .filter(([name, signature]) => existingIndexes.has(name) && existingIndexes.get(name) !== signature)
+      .map(([name]) => name);
+    for (const name of stale) await db.run(`DROP INDEX IF EXISTS ${name}`);
+  } catch { /* readiness surfaces any unrepaired index */ }
   try { await db.batch(indexStatements); }
   catch (batchError) {
     for (const [sql, params] of indexStatements) {
