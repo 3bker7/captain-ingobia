@@ -91,7 +91,7 @@ test('design tokens, touch targets, safe area, and cache version are present', (
   assert.match(css, /min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.match(sw, /ingobia-v14/);
+  assert.match(sw, /ingobia-v16/);
 });
 
 test('passenger ride is a primary service with 3-step creation and safety copy', () => {
@@ -114,7 +114,7 @@ test('theme toggle: system default, persistence, pre-paint, meta and color-schem
   assert.match(app, /data-action="toggle-theme"/);
   assert.match(app, /تفعيل الوضع الليلي/);
   assert.match(app, /تفعيل الوضع النهاري/);
-  assert.match(app, /localStorage\.setItem\('ingobia_theme', next\)/);
+  assert.match(app, /safeStorageSet\('ingobia_theme', next\)/);
   assert.match(app, /document\.documentElement\.style\.colorScheme = next/);
   assert.match(app, /meta\[name="theme-color"\]/);
   assert.match(css, /html\[data-theme="dark"\]/);
@@ -293,4 +293,73 @@ test('auth is Google-only: role choice then Google, completion inside by role', 
   assert.match(css, /\.auth-main\{[^}]*100dvh/);
   assert.match(css, /\.auth-role-choice\{[^}]*grid-template-columns:1fr 1fr/);
   assert.match(css, /@media\(max-width:340px\)/);
+});
+
+test('blank-page regression: shell renders even if API hangs, Google module is absent, or storage is blocked', async () => {
+  const vm = require('node:vm');
+  const runApp = ({ fetchImpl, storageThrows = false }) => {
+    const appEl = { innerHTML: '', classList: { add() {}, remove() {} }, style: {}, dataset: {}, focus() {} };
+    const toastEl = { textContent: '', classList: { add() {}, remove() {} } };
+    const storage = {
+      getItem() { if (storageThrows) throw new Error('storage blocked'); return null; },
+      setItem() { if (storageThrows) throw new Error('storage blocked'); },
+      removeItem() { if (storageThrows) throw new Error('storage blocked'); },
+    };
+    const document = {
+      getElementById: (id) => (id === 'app' ? appEl : id === 'toast' ? toastEl : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      documentElement: { dataset: { theme: 'light' }, style: {} },
+      activeElement: null,
+      body: {},
+      hidden: false,
+    };
+    const window = {
+      location: { pathname: '/', search: '?v=blank-regression', hostname: 'ingobia.pages.dev', protocol: 'https:', reload() {} },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      addEventListener() {},
+      scrollTo() {},
+      CAPTAIN_INGOBIA_API_BASE: 'https://api.example',
+      // Deliberately no ingobiaGoogleSignIn/RedirectToken: Google module failed or CSP blocked it.
+    };
+    const context = {
+      console, document, window, location: window.location,
+      navigator: { onLine: true, userAgent: 'Android Mobile', maxTouchPoints: 5 },
+      localStorage: storage, sessionStorage: storage,
+      history: { pushState() {} }, fetch: fetchImpl,
+      URLSearchParams, FormData: class {}, CSS: { escape: (s) => String(s) },
+      crypto: require('node:crypto').webcrypto, AbortController,
+      setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, confirm: () => false,
+    };
+    context.globalThis = context;
+    vm.runInNewContext(app, context, { filename: 'app.js' });
+    return appEl;
+  };
+
+  // API never answers: first paint must already have happened synchronously in boot().
+  const hanging = runApp({ fetchImpl: () => new Promise(() => {}) });
+  assert.match(hanging.innerHTML, /app-shell/);
+  assert.match(hanging.innerHTML, /وصلني|اشتريلي/);
+  assert.match(app, /download\/captain-ingobia\.apk/, 'Android APK download remains wired');
+
+  const failed = runApp({ fetchImpl: async () => { throw new TypeError('Failed to fetch'); } });
+  assert.match(failed.innerHTML, /app-shell/);
+
+  const blockedStorage = runApp({ fetchImpl: () => new Promise(() => {}), storageThrows: true });
+  assert.match(blockedStorage.innerHTML, /app-shell/);
+
+  // Static fallback is visible before/without app.js, with a real retry link.
+  assert.match(index, /جاري فتح انجوبيا/);
+  assert.match(index, /href="\/"[^>]*>إعادة المحاولة/);
+  // Boot paints before any API await; render failures show retry, never blank.
+  const boot = app.slice(app.indexOf('async function boot()'), app.indexOf('async function loadMe()'));
+  assert.ok(boot.indexOf('render(false);') < boot.indexOf("api('/api/config')"), 'shell must render before API load');
+  assert.match(app, /function bootFallback\(\)/);
+  assert.match(app, /data-action="reload-app"/);
+  assert.match(app, /AbortController/);
+  const headers = fs.readFileSync(path.join(root, 'public/_headers'), 'utf8');
+  assert.match(headers, /\/\*\.js\n  Cache-Control: no-cache/);
+  assert.match(headers, /\/\*\.css\n  Cache-Control: no-cache/);
+  await new Promise((resolve) => setTimeout(resolve, 10));
 });

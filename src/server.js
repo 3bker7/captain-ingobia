@@ -1035,6 +1035,7 @@ function createApp(options = {}) {
         ratings: all('SELECT * FROM ratings WHERE rater_id=? OR ratee_id=? ORDER BY created_at DESC LIMIT 1000',user.id,user.id), trustIncidents: all('SELECT * FROM trust_incidents WHERE user_id=? OR reporter_id=? ORDER BY created_at DESC LIMIT 1000',user.id,user.id).map(trustIncidentView),
         notifications: all('SELECT id,title,body,order_id,is_read,read_at,created_at FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 1000',user.id),
         savedPassengers: all('SELECT id,name,relationship,gender,phone,created_at,updated_at FROM saved_passengers WHERE owner_id=?',user.id),
+        savedAddresses: all('SELECT id,label,kind,address,lat,lng,pin_confirmed,notes,is_default,created_at,updated_at FROM saved_addresses WHERE owner_id=? ORDER BY is_default DESC,updated_at DESC',user.id),
         ledger: all('SELECT id,order_id,type,amount,reference,created_at FROM ledger WHERE user_id=? ORDER BY created_at DESC LIMIT 1000',user.id),
         captainDocuments: all('SELECT id,document_type,file_name,mime_type,size_bytes,sha256,status,review_note,reviewed_at,created_at,updated_at FROM captain_documents WHERE captain_id=?',user.id) };
       audit(user.id,'user',user.id,'data_exported',{orders:orders.length});
@@ -1050,6 +1051,7 @@ function createApp(options = {}) {
         run('DELETE FROM sessions WHERE user_id=?',user.id);
         run('DELETE FROM auth_identities WHERE user_id=?',user.id);
         run('DELETE FROM saved_passengers WHERE owner_id=?',user.id);
+        run('DELETE FROM saved_addresses WHERE owner_id=?',user.id);
         run('DELETE FROM captain_documents WHERE captain_id=?',user.id);
         run('DELETE FROM push_devices WHERE user_id=?',user.id);
         run('DELETE FROM phone_verification_challenges WHERE user_id=?',user.id);
@@ -1880,7 +1882,7 @@ function createApp(options = {}) {
         const doc = one('SELECT * FROM captain_documents WHERE id=?',adminDocument[1]);
         if (!doc) throw httpError(404,'المستند غير موجود');
         audit(user.id,'captain_document',doc.id,'viewed_by_admin',{captainId:doc.captain_id,documentType:doc.document_type});
-        return { document: { ...captainDocumentView(doc), dataUrl: doc.data_url } };
+        return sendJson(res, 200, { document: { ...captainDocumentView(doc), dataUrl: doc.data_url } });
       }
       const adminDocumentReview = pathname.match(/^\/api\/admin\/documents\/([^/]+)\/review$/);
       if (adminDocumentReview && method === 'POST') {
@@ -1893,7 +1895,7 @@ function createApp(options = {}) {
         tx(()=>{ run('UPDATE captain_documents SET status=?,review_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=?',status,note,user.id,nowIso(),nowIso(),doc.id);
           audit(user.id,'captain_document',doc.id,`review:${status}`,{captainId:doc.captain_id,note});
           notify(doc.captain_id,'مراجعة مستند التحقق',status==='approved'?'تم قبول مستند التحقق.':`تم رفض مستند التحقق: ${note}`); });
-        return { document: captainDocumentView(one('SELECT * FROM captain_documents WHERE id=?',doc.id)) };
+        return sendJson(res, 200, { document: captainDocumentView(one('SELECT * FROM captain_documents WHERE id=?',doc.id)) });
       }
       if (method === 'POST' && pathname === '/api/admin/incidents') {
         const target = one('SELECT * FROM users WHERE id=?', body.userId);

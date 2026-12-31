@@ -1,10 +1,14 @@
 'use strict';
 
+const safeStorageGet = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+const safeStorageSet = (key, value) => { try { localStorage.setItem(key, value); } catch { /* in-memory state still works */ } };
+const safeStorageRemove = (key) => { try { localStorage.removeItem(key); } catch { /* storage unavailable */ } };
+
 const savedLocation = (() => {
-  try { return JSON.parse(localStorage.getItem('ingobia_location') || 'null'); } catch { return null; }
+  try { return JSON.parse(safeStorageGet('ingobia_location') || 'null'); } catch { return null; }
 })();
 const savedDraft = (() => {
-  try { return JSON.parse(localStorage.getItem('ingobia_order_draft') || 'null'); } catch { return null; }
+  try { return JSON.parse(safeStorageGet('ingobia_order_draft') || 'null'); } catch { return null; }
 })();
 const emptyDraft = () => ({
   type: 'purchase', placeName: '', pickupAddress: '', pickupLat: '', pickupLng: '',
@@ -14,16 +18,16 @@ const emptyDraft = () => ({
   passengerCount: '1', vehiclePreference: 'standard', vehicleType: 'taxi', preferredCaptainGender: 'any', stops: '', passengerGender:'', passengerRelationship:'', passengerName:'', passengerPhone:'', savedPassengerId:'', savePassenger:'', recipientName:'', recipientPhone:'',
 });
 const state = {
-  token: localStorage.getItem('ingobia_token') || '',
+  token: safeStorageGet('ingobia_token') || '',
   apiBase: window.CAPTAIN_INGOBIA_API_BASE || '', // api-config.js is authoritative; stale overrides are cleared there
   user: null, points: null, notifications: [], unreadNotifications: 0, config: null,
   view: ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || (new URLSearchParams(location.search).has('service') ? 'create' : 'home'),
-  registerRole: 'customer', captainDocuments: [], captainDocumentUploadsEnabled: false,
+  registerRole: 'customer', captainDocuments: [], captainDocumentUploadsEnabled: false, myComplaints: [], adminDocumentPreview: null,
   myOrders: [], openOrders: [], savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: [], admin: null, places: [], placesAttribution: '', geoStatus: {}, addressPin: null,
   createStep: 1, draft: { ...emptyDraft(), ...(savedDraft || {}), ...({ purchase: { type: 'purchase' }, ride: { type: 'ride', purchaseEstimate: '0' } }[new URLSearchParams(location.search).get('service')] || {}) },
   pendingCreate: false, locationEdit: false, location: savedLocation,
   ordersFilter: 'active', online: navigator.onLine !== false,
-  installPrompt: null, installHelpOpen: false, installDismissed: localStorage.getItem('ingobia_install_dismissed') === '1',
+  installPrompt: null, installHelpOpen: false, installDismissed: safeStorageGet('ingobia_install_dismissed') === '1',
   googleAuthState: 'idle', googleAttemptId: null, // idle|starting|redirecting|returning|exchanging|done|failed
 };
 const app = document.getElementById('app');
@@ -77,7 +81,7 @@ function applyTheme(theme, persist = false) {
   if (meta) meta.content = next === 'dark' ? '#121a18' : '#f7f3ea';
   const scheme = document.querySelector('meta[name="color-scheme"]');
   if (scheme) scheme.content = next;
-  if (persist) localStorage.setItem('ingobia_theme', next);
+  if (persist) safeStorageSet('ingobia_theme', next);
   return next;
 }
 function themeToggle() {
@@ -87,7 +91,7 @@ function themeToggle() {
 }
 const systemThemeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
 systemThemeQuery?.addEventListener?.('change', (event) => {
-  if (!localStorage.getItem('ingobia_theme')) { applyTheme(event.matches ? 'dark' : 'light'); render(false); }
+  if (!safeStorageGet('ingobia_theme')) { applyTheme(event.matches ? 'dark' : 'light'); render(false); }
 });
 const TECHNICAL_ERROR_PATTERN = /(auth\/|firebase|internal-error|typeerror|referenceerror|syntaxerror|failed to fetch|networkerror|load failed|undefined|null|stack|sql|sqlite|d1_|http\s*\d{3}|\b[45]\d\d\b|requestid|token|exception|not-object|unexpected token)/i;
 function safeUserMessage(message, fallback = 'حصلت مشكلة. جرّب تاني.') {
@@ -152,23 +156,37 @@ async function api(path, options = {}) {
     error.code = 'offline';
     throw error;
   }
-  const response = await fetch(`${state.apiBase}${path}`, {
-    method: options.method || 'GET',
-    headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) },
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
-  const contentType = response.headers.get('content-type') || '';
-  const data = contentType.includes('application/json')
-    ? await response.json().catch(() => ({}))
-    : {};
-  if (!contentType.includes('application/json')) {
-    // SPA fallback HTML from Pages means the request never reached the API
-    // Worker. Surface a clear retryable error instead of treating {} as auth.
-    const error = new Error('تعذر الاتصال بالخدمة دلوقتي. جرّب تاني بعد لحظات.');
-    error.code = path === '/api/auth/google' ? 'google_backend_unavailable' : 'service_unavailable';
-    error.status = response.status;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeout = controller ? setTimeout(() => controller.abort(), options.timeoutMs || 12000) : null;
+  if (timeout && typeof timeout.unref === 'function') timeout.unref();
+  let response; let data;
+  try {
+    response = await fetch(`${state.apiBase}${path}`, {
+      method: options.method || 'GET',
+      headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) },
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: controller?.signal,
+    });
+    const contentType = response.headers.get('content-type') || '';
+    data = contentType.includes('application/json')
+      ? await response.json().catch(() => ({}))
+      : {};
+    if (!contentType.includes('application/json')) {
+      // SPA fallback HTML from Pages means the request never reached the API
+      // Worker. Surface a clear retryable error instead of treating {} as auth.
+      const error = new Error('تعذر الاتصال بالخدمة دلوقتي. جرّب تاني بعد لحظات.');
+      error.code = path === '/api/auth/google' ? 'google_backend_unavailable' : 'service_unavailable';
+      error.status = response.status;
+      throw error;
+    }
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      const timeoutError = new Error('تعذر الاتصال بالخدمة دلوقتي. جرّب تاني بعد لحظات.');
+      timeoutError.code = path === '/api/auth/google' ? 'google_backend_unavailable' : 'service_unavailable';
+      throw timeoutError;
+    }
     throw error;
-  }
+  } finally { if (timeout) clearTimeout(timeout); }
   if (!response.ok) {
     const error = new Error(safeUserMessage(data.error, response.status >= 500 ? 'الخدمة مش متاحة دلوقتي. جرّب تاني بعد لحظات.' : 'حصلت مشكلة. جرّب تاني.'));
     error.code = data.code; error.status = response.status; error.requestId = data.requestId; error.retryAfter = response.headers.get('Retry-After');
@@ -192,7 +210,7 @@ window.addEventListener('popstate', () => {
   state.view = ({ '/privacy': 'privacy', '/customer-terms': 'customerTerms', '/captain-guide': 'captainGuide' })[location.pathname] || 'home';
   render();
 });
-function saveDraft() { localStorage.setItem('ingobia_order_draft', JSON.stringify(state.draft)); }
+function saveDraft() { safeStorageSet('ingobia_order_draft', JSON.stringify(state.draft)); }
 function startCreate(patch = {}, step = 1) {
   state.draft = { ...state.draft, ...patch };
   if (step === 1 && state.draft.type !== 'ride' && String(state.draft.purchaseEstimate) === '0') state.draft.purchaseEstimate = '';
@@ -259,7 +277,7 @@ async function finishGoogleSignIn(idToken, options = {}) {
   // failure must never turn a completed sign-in into another Google loop.
   state.googleAuthState = 'done';
   state.token = result.token; state.user = result.user; state.points = result.points;
-  try { localStorage.setItem('ingobia_token', state.token); } catch { /* session remains in memory */ }
+  safeStorageSet('ingobia_token', state.token);
   clearGooglePending();
   try { await loadOrders(); } catch { /* refresh interval will retry data, not auth */ }
   if (result.user.role === 'customer' && profileIncomplete(result.user)) {
@@ -319,6 +337,7 @@ window.addEventListener('beforeinstallprompt', (event) => {
 });
 window.addEventListener('appinstalled', () => { state.installPrompt = null; state.installHelpOpen = false; render(false); toast('اتثبتت انجوبيا على جهازك'); });
 async function boot() {
+  render(false);
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('/sw.js').then((registration) => {
       registration.addEventListener('updatefound', () => {
@@ -372,6 +391,10 @@ async function loadOrders() {
     state.captainDocuments = docs.documents || [];
     state.captainDocumentUploadsEnabled = Boolean(docs.uploadsEnabled || state.user.captainDocumentUploadsEnabled);
   } else { state.captainDocuments = []; state.captainDocumentUploadsEnabled = false; }
+  if (state.user && state.user.role !== 'admin') {
+    const complaints = await api('/api/me/complaints').catch(() => ({ complaints: [] }));
+    state.myComplaints = complaints.complaints || [];
+  } else state.myComplaints = [];
   if (state.user?.role === 'admin') state.admin = await api('/api/admin/dashboard');
 }
 async function loadRankings() {
@@ -1180,7 +1203,7 @@ function customerProfileCard() {
 }
 function captainDocumentFields() {
   const types = [['national_id', 'البطاقة الشخصية'], ['driving_license', 'رخصة القيادة'], ['vehicle_license', 'رخصة الوسيلة'], ['vehicle_photo', 'صورة الوسيلة']];
-  const byType = Object.fromEntries(state.captainDocuments.map((doc) => [doc.documentType, doc]));
+  const byType = {}; for (const doc of state.captainDocuments) if (!byType[doc.documentType]) byType[doc.documentType] = doc;
   if (!state.captainDocumentUploadsEnabled) {
     return `<label for="document-reference">رقم مستند التحقق</label>
       <input id="document-reference" name="documentReference" required maxlength="120" value="${esc(state.user.verificationDocumentReference || '')}" placeholder="رقم البطاقة أو الرخصة">
@@ -1189,8 +1212,9 @@ function captainDocumentFields() {
   return `<span class="field-label">مستندات التحقق</span>
     <div class="document-grid">${types.map(([value, label]) => {
       const doc = byType[value];
-      return `<label class="document-upload"><span><b>${label}</b><small>${doc ? `مرفوع · ${verificationLabel(doc.status)}` : 'صورة JPG أو PNG أو WebP'}</small></span>
-        <input type="file" name="document_${value}" accept="image/jpeg,image/png,image/webp" ${doc ? '' : 'required'}></label>`;
+      return `<div class="document-upload"><label><span><b>${label}</b><small>${doc ? `مرفوع · ${documentStatusLabel(doc.status)}${doc.reviewNote ? ` · ${esc(doc.reviewNote)}` : ''}` : 'صورة JPG أو PNG أو WebP'}</small></span>
+        <input type="file" name="document_${value}" accept="image/jpeg,image/png,image/webp" ${doc ? '' : 'required'}></label>
+        ${doc ? `<button type="button" class="btn danger small-btn" data-action="delete-captain-document" data-id="${esc(doc.id)}">حذف الصورة</button>` : ''}</div>`;
     }).join('')}</div>
     <input type="hidden" name="documentReference" value="${esc(state.user.verificationDocumentReference || '')}">`;
 }
@@ -1213,6 +1237,61 @@ function captainProfileCard() {
     <div class="copy-line"><span>كود دعوتك <b>${esc(state.user.referralCode || '')}</b></span><button class="ghost" data-action="copy-referral">انسخ</button></div>
   </section>`;
 }
+
+const legalDocumentMeta = {
+  privacy: ['سياسة الخصوصية', 'privacy'],
+  customerTerms: ['بنود العملاء', 'customerTerms'],
+  captainGuide: ['دليل الكباتن', 'captainGuide'],
+};
+function documentStatusLabel(status) {
+  return ({ pending: 'قيد المراجعة', approved: 'مقبول', rejected: 'مرفوض' }[status] || 'قيد المراجعة');
+}
+function captainDocumentTypeLabel(type) {
+  return ({ national_id: 'البطاقة الشخصية', driving_license: 'رخصة القيادة', vehicle_license: 'رخصة الوسيلة', vehicle_photo: 'صورة الوسيلة' }[type] || 'مستند تحقق');
+}
+function complaintStatusLabel(status) {
+  return ({ open: 'مفتوحة', reviewing: 'قيد المراجعة', proven: 'مثبتة', rejected: 'مرفوضة', resolved: 'اتحلت' }[status] || status || 'مفتوحة');
+}
+function complaintSlaLabel(complaint) {
+  if (!complaint?.slaDueAt) return '';
+  const due = new Date(complaint.slaDueAt).toLocaleString('ar-EG');
+  const stateLabel = ({ on_time: 'داخل مهلة الرد', due_soon: 'قربت مهلة الرد', overdue: 'عدّت مهلة الرد', closed: 'مقفولة' }[complaint.slaState] || 'مهلة الرد');
+  return `${stateLabel} · آخر موعد مستهدف ${due}`;
+}
+function consentCard() {
+  const consent = state.user?.consent;
+  if (!consent?.needsConsent) return '';
+  const docs = (consent.missing || []).map((key) => {
+    const [label, view] = legalDocumentMeta[key] || [key, 'privacy'];
+    return `<button type="button" class="btn light small-btn" data-view="${view}">${label}</button>`;
+  }).join('');
+  return `<section class="notice-card" aria-label="موافقة على النسخة الحالية"><b>في تحديث للبنود محتاج موافقتك</b>
+    <p>راجع النسخة الحالية، وبعدين أكّد الموافقة عشان نكمل استخدام حسابك بصورة صحيحة.</p>
+    <div class="actions wrap-actions">${docs}<button type="button" class="btn" data-action="accept-consent">راجعت وموافق</button></div></section>`;
+}
+function myComplaintsCard() {
+  if (state.user?.role === 'admin') return '';
+  return `<section class="form-card"><h2>شكاواي</h2>
+    <p class="one-line">هدفنا نرد أو نحسم الشكوى خلال ${state.config?.complaintSlaHours || 72} ساعة من فتحها. الشكوى وحدها لا تخفض الثقة قبل مراجعة الإدارة وإثباتها.</p>
+    ${state.myComplaints.length ? state.myComplaints.map((c) => `<div class="admin-line"><span><b>${esc(c.category || 'شكوى')} · ${esc(complaintStatusLabel(c.status))}</b><small>${esc(c.details || '')}</small><small>${esc(complaintSlaLabel(c))}${c.firstResponseAt ? ` · أول رد ${esc(new Date(c.firstResponseAt).toLocaleString('ar-EG'))}` : ''}</small>${c.resolution_note ? `<small>قرار الإدارة: ${esc(c.resolution_note)}</small>` : ''}</span></div>`).join('') : '<p class="one-line">مفيش شكاوى مفتوحة أو سابقة من حسابك.</p>'}
+  </section>`;
+}
+function privacyControlsCard() {
+  if (state.user?.role === 'admin') return '';
+  return `<section class="form-card"><h2>بياناتي والخصوصية</h2>
+    <p class="one-line">نزّل نسخة JSON من بيانات حسابك وطلباتك وشكاواك وعناوينك المحفوظة. صور مستندات الكابتن نفسها لا تدخل في ملف التنزيل، وتظهر بياناتها الوصفية فقط.</p>
+    <button type="button" class="btn light wide" data-action="export-my-data">تنزيل بياناتي</button>
+    <details class="more-details danger-zone"><summary>حذف الحساب</summary>
+      <p class="one-line">الحذف لا يتم أثناء طلب نشط أو نزاع مفتوح. هنحذف جلسات الدخول والعناوين والركاب المحفوظين وصور المستندات والإشعارات، ونخفي بيانات هويتك من الحساب. قد تبقى سجلات الطلبات والمال والتدقيق اللازمة قانونًا ولحماية حقوق أطراف الطلب ومنع الاحتيال.</p>
+      <form id="delete-account-form">
+        <label for="delete-account-confirmation">اكتب «حذف حسابي» للتأكيد</label>
+        <input id="delete-account-confirmation" name="confirmation" required autocomplete="off" placeholder="حذف حسابي">
+        <button class="btn danger wide">حذف حسابي نهائيًا</button>
+      </form>
+    </details>
+  </section>`;
+}
+
 function profileView() {
   if (!state.user) return authView();
   const roleLabel = { customer: 'عميل', captain: 'كابتن', admin: 'إدارة' }[state.user.role];
@@ -1220,6 +1299,7 @@ function profileView() {
       <div><h1>${esc(state.user.name)}</h1><p>${roleLabel}${state.user.phone ? ` · ${esc(state.user.phone)}` : state.user.email ? ` · ${esc(state.user.email)}` : ''}</p>
       <small>${state.user.stats?.ratingsCount ? `${state.user.stats.averageRating} ★ · ${state.user.stats.ratingsCount} تقييم` : 'لسه مفيش تقييمات'}</small></div></section>
     ${state.user.role === 'customer' ? customerProfileCard() : state.user.role === 'captain' ? captainProfileCard() : ''}
+    ${consentCard()}
     ${state.user.orderSuspension ? `<section class="notice-card"><b>موقوف عن استقبال الطلبات</b><p>${esc(state.user.orderSuspension.reason || '')} حتى ${esc(new Date(state.user.orderSuspension.until).toLocaleString('ar-EG'))}.</p></section>` : ''}
     ${state.user.role !== 'admin' ? `<section class="form-card"><h2>ثقتي</h2>${trustSummary(state.user, 'نقاط الثقة')}<p class="one-line">بتزيد بطلبات حقيقية مكتملة وتقييم كويس والتزام بالوقت وقلة الإلغاء. شراء نقاط التفاوض لا يرفعها.</p></section>` : ''}
     ${state.user.authProvider !== 'google' ? `<section class="form-card"><h2>تسجيل أسرع</h2>${googleButton('ربط حساب Google')}</section>` : ''}
@@ -1253,6 +1333,8 @@ function profileView() {
         <div><label>النوع<select name="gender" required><option value="">اختر</option><option value="male">راجل</option><option value="female">ست</option></select></label></div></div>
         <label>رقم الهاتف <small>(اختياري)</small><input name="phone" inputmode="tel" maxlength="20"></label>
         <button class="btn light wide">احفظ الراكب</button></form></details></section>` : ''}
+    ${myComplaintsCard()}
+    ${privacyControlsCard()}
     ${installCard()}
     <section class="form-card"><div class="section-head"><h2>الإشعارات ${state.unreadNotifications ? `(${state.unreadNotifications} جديدة)` : ''}</h2>
       ${state.unreadNotifications ? '<button class="btn light small-btn" data-action="read-all-notifications">علّم الكل كمقروء</button>' : ''}</div>
@@ -1265,7 +1347,7 @@ function adminView() {
   const d = state.admin;
   return `<section class="page-title"><h1>الإدارة</h1></section>
     <section class="stat-grid admin-stats">
-      ${[['عملاء', d.stats.customers], ['كباتن', d.stats.captains], ['تحقق مستني', d.stats.pendingCaptains], ['طلبات', d.stats.orders], ['خلصت', d.stats.completedOrders], ['شكاوى مفتوحة', d.stats.openComplaints], ['رسوم محصلة', egp(d.stats.platformFees)], ['شراء نقاط مستني', d.stats.pendingPointPurchases], ['نزاعات مفتوحة', d.stats.disputedOrders ?? 0], ['تعديل تحقق مطلوب', d.stats.verificationChangesRequested ?? 0], ['تحقق مرفوض', d.stats.verificationRejected ?? 0], ['تنبيهات احتيال', d.stats.openFraudFlags ?? 0], ['وقائع ثقة مفتوحة', d.stats.openTrustIncidents ?? 0], ['تحت المتابعة', d.stats.probationUsers ?? 0]]
+      ${[['عملاء', d.stats.customers], ['كباتن', d.stats.captains], ['تحقق مستني', d.stats.pendingCaptains], ['طلبات', d.stats.orders], ['خلصت', d.stats.completedOrders], ['شكاوى مفتوحة', d.stats.openComplaints], ['شكاوى عدّت المهلة', d.stats.overdueComplaints ?? 0], ['رسوم محصلة', egp(d.stats.platformFees)], ['شراء نقاط مستني', d.stats.pendingPointPurchases], ['نزاعات مفتوحة', d.stats.disputedOrders ?? 0], ['تعديل تحقق مطلوب', d.stats.verificationChangesRequested ?? 0], ['تحقق مرفوض', d.stats.verificationRejected ?? 0], ['تنبيهات احتيال', d.stats.openFraudFlags ?? 0], ['وقائع ثقة مفتوحة', d.stats.openTrustIncidents ?? 0], ['تحت المتابعة', d.stats.probationUsers ?? 0]]
         .map(([label, value]) => `<div class="stat-card"><b>${value}</b><small>${label}</small></div>`).join('')}
     </section>
     <section class="form-card"><h2>تقارير وتصدير</h2><div class="actions wrap-actions">
@@ -1291,7 +1373,7 @@ function adminView() {
         ${p.status === 'pending' ? `<span class="actions"><button class="btn small-btn" data-action="admin-confirm-purchase" data-id="${p.id}">أكّد</button>
         <button class="btn danger small-btn" data-action="admin-reject-purchase" data-id="${p.id}">ارفض</button></span>` : ''}</div>`).join('') : '<p class="one-line">مفيش طلبات شراء.</p>'}</section>
     <section class="form-card"><h2>الشكاوى والاحتيال</h2>
-      ${d.complaints.map((c) => `<div class="admin-line"><span><b>${esc(c.category)}</b> — ${esc(c.details)}<small>${esc(c.status)}</small></span>
+      ${d.complaints.map((c) => `<div class="admin-line"><span><b>${esc(c.category)}</b> — ${esc(c.details)}<small>${esc(complaintStatusLabel(c.status))} · ${esc(complaintSlaLabel(c))}${c.firstResponseAt ? ` · أول رد ${esc(new Date(c.firstResponseAt).toLocaleString('ar-EG'))}` : ''}</small></span>
         ${c.resolution_note ? `<small>قرار الإدارة: ${esc(c.resolution_note)}${c.resolution_outcome ? ` · ${c.resolution_outcome === 'cancel' ? 'إلغاء الطلب' : 'استكمال الطلب'}` : ''}</small>` : ''}
         <form class="complaint-status-form inline-form" data-id="${c.id}"><select name="status" aria-label="حالة الشكوى">
         <option value="reviewing">مراجعة</option><option value="proven">مثبتة</option><option value="rejected">مرفوضة</option><option value="resolved">اتحلت</option></select>
@@ -1299,6 +1381,18 @@ function adminView() {
         <input name="note" placeholder="ملخص القرار" aria-label="ملخص القرار">
         <button class="btn light small-btn">حفظ</button></form></div>`).join('') || '<p class="one-line">مفيش شكاوى.</p>'}
       ${d.fraudFlags.map((f) => `<div class="notice-card compact"><b>تنبيه احتيال</b><p>${esc(f.reason)} · ${esc(f.severity)}</p></div>`).join('')}
+    </section>
+
+    <section class="form-card"><h2>مستندات تحقق الكباتن</h2>
+      <p class="one-line">الصورة لا تظهر إلا عند طلب عرضها، وكل عرض أو قرار بيتسجل في التدقيق. الرفض لازم له سبب يصل للكابتن.</p>
+      ${(d.captainDocuments || []).map((doc) => `<div class="admin-line"><span><b>${esc(captainDocumentTypeLabel(doc.documentType))} · ${esc(documentStatusLabel(doc.status))}</b><small>الكابتن ${esc(doc.captainId)} · ${esc(doc.fileName || 'صورة')} · ${Math.ceil((doc.sizeBytes || 0) / 1024)} كيلوبايت</small>${doc.reviewNote ? `<small>ملاحظة المراجعة: ${esc(doc.reviewNote)}</small>` : ''}</span>
+        <span class="actions"><button type="button" class="btn light small-btn" data-action="admin-view-document" data-id="${esc(doc.id)}">عرض الصورة</button></span>
+        <form class="admin-document-review-form inline-form" data-id="${esc(doc.id)}">
+          <select name="status" aria-label="قرار مراجعة المستند"><option value="approved">قبول</option><option value="rejected">رفض</option></select>
+          <input name="note" placeholder="ملاحظة، وإلزامية عند الرفض" aria-label="ملاحظة مراجعة المستند">
+          <button class="btn light small-btn">حفظ القرار</button>
+        </form></div>`).join('') || '<p class="one-line">مفيش صور مستندات مرفوعة.</p>'}
+      ${state.adminDocumentPreview ? `<figure class="admin-document-preview"><img src="${esc(state.adminDocumentPreview.dataUrl)}" alt="صورة ${esc(captainDocumentTypeLabel(state.adminDocumentPreview.documentType))}"><figcaption>${esc(captainDocumentTypeLabel(state.adminDocumentPreview.documentType))} · ${esc(documentStatusLabel(state.adminDocumentPreview.status))}</figcaption></figure>` : ''}
     </section>
     <section class="form-card"><h2>وقائع الثقة</h2>
       <p class="one-line">الشكوى وحدها لا تخفض الثقة. الإثبات بعد مراجعة الإدارة فقط، والخطير يوقف الطلبات مؤقتًا ويضع الحساب تحت المتابعة.</p>
@@ -1373,7 +1467,9 @@ function privacyView() {
     <h2>الأمان</h2>
     <p>نستخدم ضوابط وصول وجلسات مسجلة وسجلات تدقيق لحماية الحسابات والطلبات والسجلات المالية. لا توجد وسيلة نقل أو حفظ إلكتروني خالية تمامًا من المخاطر، ويجب على كل مستخدم حماية وسيلة تسجيل دخوله وعدم مشاركتها.</p>
     <h2>حقوقك</h2>
-    <p>يمكنك طلب الاطلاع على بيانات حسابك أو تصحيحها أو حذف ما يجوز حذفه، مع مراعاة السجلات التي يجب الاحتفاظ بها قانونًا أو لحماية حقوق أطراف الطلب ومنع الاحتيال. يمكنك تقديم الطلب من داخل حسابك أو عبر قنوات الدعم المعلنة في انجوبيا.</p>
+    <p>يمكنك من داخل حسابك تنزيل نسخة من بياناتك، وتصحيح بيانات ملفك، وطلب حذف الحساب. لا يتم الحذف أثناء طلب نشط أو نزاع مفتوح؛ وعند الحذف تُزال جلسات الدخول والعناوين والركاب المحفوظون وصور مستندات التحقق والإشعارات وتُخفى بيانات الهوية من الحساب. قد تبقى سجلات الطلبات والمال والتدقيق والموافقات للمدة اللازمة قانونًا أو لحماية حقوق أطراف الطلب ومنع الاحتيال. صور مستندات الكابتن لا تدخل في ملف تنزيل البيانات، وتظهر بياناتها الوصفية فقط.</p>
+    <h2>الشكاوى ومهلة الرد</h2>
+    <p>تظهر الشكوى وحالتها ومهلة الرد المستهدفة في حساب صاحبها. الهدف التشغيلي هو الرد أو الحسم خلال 72 ساعة من فتح الشكوى، وقد تتطلب الوقائع المعقدة مراجعة إضافية. الشكوى وحدها لا تخفض الثقة قبل إثباتها بعد مراجعة الإدارة.</p>
     <h2>الأطفال</h2>
     <p>الخدمة موجهة لمن يجوز لهم قانونًا إبرام المعاملات واستخدام وسائل الدفع والتواصل المرتبطة بها.</p>
     <h2>تعديل السياسة</h2>
@@ -1483,25 +1579,37 @@ function captainGuideView() {
 function focusSelector(el) {
   if (!el || el === document.body) return '';
   const keys = ['action','view','registerRole','captainPreference','passengerPreset','passengerGender','vehicleType','ordersFilter','orderType','fareValue','fareOther'];
-  for (const key of keys) if (el.dataset?.[key] !== undefined) return `[data-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(el.dataset[key])}"]`;
-  return el.id ? `#${CSS.escape(el.id)}` : '';
+  for (const key of keys) if (el.dataset?.[key] !== undefined) return `[data-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${(window.CSS?.escape ? CSS.escape(el.dataset[key]) : String(el.dataset[key]).replace(/[^a-zA-Z0-9_-]/g, ''))}"]`;
+  return el.id ? `#${window.CSS?.escape ? CSS.escape(el.id) : String(el.id).replace(/[^a-zA-Z0-9_-]/g, '')}` : '';
+}
+function bootFallback() {
+  return `<main class="wrap" id="main-content" tabindex="-1"><section class="form-card" role="alert">
+    <h1>انجوبيا</h1><p>حصلت مشكلة أثناء فتح الصفحة. بياناتك وطلبك المحفوظ مش هيضيعوا.</p>
+    <button type="button" class="btn wide" data-action="reload-app">حاول تاني</button>
+  </section></main>`;
 }
 function render(preserveFocus = true) {
-  const selector = preserveFocus ? focusSelector(document.activeElement) : '';
+  let selector = '';
+  try { selector = preserveFocus ? focusSelector(document.activeElement) : ''; } catch { selector = ''; }
   const views = {
     home: homeView, auth: authView, create: createOrderView, orders: ordersView,
     points: pointsView, rankings: rankingsView, profile: profileView, admin: adminView,
     privacy: privacyView, customerTerms: customerTermsView, captainGuide: captainGuideView,
   };
-  app.innerHTML = shell((views[state.view] || homeView)());
-  if (selector) document.querySelector(selector)?.focus({ preventScroll: true });
+  try {
+    app.innerHTML = shell((views[state.view] || homeView)());
+  } catch {
+    try { app.innerHTML = bootFallback(); } catch { /* static index fallback remains visible */ }
+    return;
+  }
+  if (selector) { try { document.querySelector(selector)?.focus({ preventScroll: true }); } catch { /* focus is optional */ } }
 }
 function idempotencyKey() {
   return globalThis.crypto?.randomUUID ? crypto.randomUUID() : `key-${Date.now()}-${Math.random()}`;
 }
 function setSavedLocation(label, lat = '', lng = '', pinConfirmed = false) {
   state.location = { label, lat, lng, pinConfirmed };
-  localStorage.setItem('ingobia_location', JSON.stringify(state.location));
+  safeStorageSet('ingobia_location', JSON.stringify(state.location));
   state.draft.dropoffAddress = label; state.draft.dropoffLat = lat; state.draft.dropoffLng = lng;
   state.draft.dropoffPinConfirmed = pinConfirmed ? 'true' : '';
   state.draft.dropoffAccuracy = '';
@@ -1692,6 +1800,7 @@ document.addEventListener('click', async (event) => {
   if (!button) return;
   const action = button.dataset.action;
   try {
+    if (action === 'reload-app') { location.reload(); return; }
     if (action === 'toggle-install-help') { state.installHelpOpen = !state.installHelpOpen; render(false); return; }
     if (action === 'install-app') {
       const prompt = state.installPrompt;
@@ -1701,7 +1810,7 @@ document.addEventListener('click', async (event) => {
         await prompt.prompt();
         const choice = await prompt.userChoice.catch(() => null);
         if (choice?.outcome === 'accepted') toast('بدأ تثبيت انجوبيا');
-        else { state.installDismissed = true; localStorage.setItem('ingobia_install_dismissed', '1'); state.installHelpOpen = true; }
+        else { state.installDismissed = true; safeStorageSet('ingobia_install_dismissed', '1'); state.installHelpOpen = true; }
       } catch {
         state.installHelpOpen = true;
         toast('المتصفح ما فتحش نافذة التثبيت. شوف الطريقة اليدوية لجهازك.');
@@ -1709,7 +1818,7 @@ document.addEventListener('click', async (event) => {
       render(false); return;
     }
     if (action === 'dismiss-install') {
-      state.installDismissed = true; localStorage.setItem('ingobia_install_dismissed', '1'); render(false); return;
+      state.installDismissed = true; safeStorageSet('ingobia_install_dismissed', '1'); render(false); return;
     }
     if (action === 'toggle-location') { state.locationEdit = !state.locationEdit; render(); return; }
     if (action === 'geo-home') { geolocate('home'); return; }
@@ -1805,8 +1914,8 @@ document.addEventListener('click', async (event) => {
     if (action === 'logout') {
       await api('/api/auth/logout', { method: 'POST', body: {} }).catch(() => {});
       await window.ingobiaGoogleSignOut?.().catch(() => {});
-      state.token=''; state.user=null; state.myOrders=[]; state.openOrders=[]; state.admin=null; state.savedAddresses=[]; state.recentPlaces=[]; state.geoStatus={}; state.addressPin=null; state.savedPassengers=[]; state.captainDocuments=[]; state.captainDocumentUploadsEnabled=false;
-      localStorage.removeItem('ingobia_token'); clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null; setView('home');
+      state.token=''; state.user=null; state.myOrders=[]; state.openOrders=[]; state.admin=null; state.savedAddresses=[]; state.recentPlaces=[]; state.geoStatus={}; state.addressPin=null; state.savedPassengers=[]; state.captainDocuments=[]; state.captainDocumentUploadsEnabled=false; state.myComplaints=[]; state.adminDocumentPreview=null;
+      safeStorageRemove('ingobia_token'); clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null; setView('home');
     }
     if (action === 'search-places') {
       syncDraftFromForm();
@@ -1858,6 +1967,30 @@ document.addEventListener('click', async (event) => {
     }
     if (action === 'read-notification') { const r = await api(`/api/me/notifications/${button.dataset.id}/read`, { method: 'POST', body: {} }); state.unreadNotifications = r.unreadNotifications; await refresh(); }
     if (action === 'read-all-notifications') { await api('/api/me/notifications/read-all', { method: 'POST', body: {} }); state.unreadNotifications = 0; await refresh('اتعلمت الإشعارات كمقروءة'); }
+
+    if (action === 'accept-consent') {
+      const versions = Object.fromEntries(Object.entries(state.user.consent?.currentVersions || {}).map(([key, value]) => [key, value.version]));
+      const result = await api('/api/me/consent', { method: 'POST', body: { versions } });
+      state.user.consent = result.consent;
+      await refresh('اتسجلت موافقتك على النسخة الحالية');
+    }
+    if (action === 'export-my-data') {
+      const response = await fetch(`${state.apiBase}/api/me/export`, { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} });
+      if (!response.ok || !(response.headers.get('content-type') || '').includes('application/json')) throw new Error('تعذر تنزيل بياناتك دلوقتي. جرّب تاني.');
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a'); link.href = url; link.download = 'ingobia-my-data.json'; link.click(); URL.revokeObjectURL(url);
+      toast('نزلت نسخة بياناتك');
+    }
+    if (action === 'delete-captain-document') {
+      if (!confirm('تحذف صورة المستند دي؟ هتحتاج ترفعها تاني قبل الاعتماد.')) return;
+      await api(`/api/me/documents/${button.dataset.id}`, { method: 'DELETE' });
+      await refresh('اتحذفت صورة المستند');
+    }
+    if (action === 'admin-view-document') {
+      const result = await api(`/api/admin/documents/${button.dataset.id}`);
+      state.adminDocumentPreview = result.document;
+      render(false);
+    }
     if (action === 'delete-passenger') { await api(`/api/me/passengers/${button.dataset.id}`, { method: 'DELETE' }); await refresh('اتحذف الراكب المحفوظ'); }
     if (action === 'admin-export') {
       const response = await fetch(`${state.apiBase}/api/admin/export/${button.dataset.dataset}.csv`, { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} });
@@ -2010,6 +2143,21 @@ document.addEventListener('submit', async (event) => {
     if (form.id === 'fee-tier-form') {
       await api('/api/admin/fee-tiers', { method: 'POST', body: { minFare: data.minFare, maxFare: data.maxFare || null, fee: data.fee } });
       state.config = await api('/api/config'); await refresh('اتزودت شريحة الرسوم');
+    }
+
+    if (form.id === 'delete-account-form') {
+      if (!confirm('متأكد؟ حذف الحساب نهائي ولا يمكن التراجع عنه.')) return;
+      await api('/api/me/delete-account', { method: 'POST', body: { confirmation: data.confirmation } });
+      await window.ingobiaGoogleSignOut?.().catch(() => {});
+      state.token=''; state.user=null; state.myOrders=[]; state.openOrders=[]; state.admin=null; state.savedAddresses=[]; state.recentPlaces=[]; state.savedPassengers=[]; state.captainDocuments=[]; state.myComplaints=[]; state.adminDocumentPreview=null;
+      safeStorageRemove('ingobia_token'); clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null;
+      setView('home'); toast('اتحذف حسابك واتقفلت جلسات الدخول');
+      return;
+    }
+    if (form.classList.contains('admin-document-review-form')) {
+      await api(`/api/admin/documents/${form.dataset.id}/review`, { method: 'POST', body: { status: data.status, note: data.note } });
+      state.adminDocumentPreview = null;
+      await refresh('اتسجل قرار مراجعة المستند وبعتناه للكابتن');
     }
     if (form.classList.contains('complaint-status-form')) {
       await api(`/api/admin/complaints/${form.dataset.id}/status`, { method: 'POST', body: { status: data.status, note: data.note, outcome: data.outcome } });

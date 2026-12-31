@@ -21,7 +21,12 @@
 - `POST /api/auth/login` — `{ identifier, password }`
 - `POST /api/auth/logout`
 - `POST /api/auth/google` — `{ idToken, role: customer|captain, referralCode? }`. يتحقق الخادم من توقيع Firebase ID token ومصدره وجمهوره وانتهائه عبر Google JWKS، ولا يثق ببريد أو معرّف يرسله العميل وحده. مستخدم جديد يُنشأ عميلًا أو كابتنًا بانتظار التحقق؛ لا يمكن إنشاء إدارة عبر Google. إذا كان البريد مرتبطًا بحساب كلمة مرور غير مرتبط بـ Google يرجع `409` مع `code: account_exists` دون ربط تلقائي؛ يسجل المستخدم دخوله أولًا ثم يربط Google من حسابه. عند الربط أثناء تسجيل الدخول يبقى دور الحساب الحالي كما هو.
-- `GET /api/me` — يشمل `unreadNotifications`.
+- `GET /api/me` — يشمل `unreadNotifications` و`user.consent` (`required/accepted/missing/needsConsent/currentVersions`) و`captainDocumentUploadsEnabled`.
+- `POST /api/me/consent` — `{ versions: { privacy, customerTerms|captainGuide } }`؛ يقبل النسخ الحالية فقط ويسجل الموافقة والتدقيق.
+- `GET /api/me/complaints` — شكاوى صاحب الحساب مع `slaDueAt/firstResponseAt/slaState` (`on_time|due_soon|overdue|closed`)؛ الهدف التشغيلي 72 ساعة.
+- `GET /api/me/export` — تنزيل JSON لبيانات صاحب الحساب والموافقات والطلبات والشكاوى والعناوين/الركاب المحفوظين والسجل المالي وبيانات مستندات الكابتن الوصفية فقط؛ لا يتضمن صور المستندات.
+- `POST /api/me/delete-account` — `{ confirmation: "حذف حسابي" }` للعميل/الكابتن فقط؛ يرفض أثناء طلب نشط/نزاع، ويحذف الجلسات والهويات المرتبطة والعناوين والركاب وصور المستندات والإشعارات ويخفي هوية الحساب، مع بقاء سجلات الطلبات والمال والتدقيق اللازمة.
+- `GET|POST /api/me/documents` و`DELETE /api/me/documents/:id` — مستندات الكابتن الأربعة. الرفع لا يعمل إلا عند `CAPTAIN_DOCUMENT_UPLOADS_ENABLED=1` في بيئة الخادم؛ الصور JPG/PNG/WebP حتى 2MB مع فحص المحتوى وSHA-256، ولا تظهر الصورة للعميل.
 - `GET /api/me/notifications?unread=1` و`POST /api/me/notifications/:id/read` و`POST /api/me/notifications/read-all` — مركز إشعارات صاحب الحساب فقط.
 - `POST|PATCH /api/me/phone` — `{ phone }` لإكمال رقم الهاتف بعد تسجيل Google قبل نشر طلب أو إرسال تحقق كابتن. تغيير الرقم يلغي توثيقه السابق.
 - `POST /api/me/phone/verification/start` — ينشئ challenge مصري E.164 بحالة `pending_provider`؛ لا يدّعي إرسال OTP قبل adapter فعلي.
@@ -59,7 +64,9 @@
 
 ## الإدارة
 
-- `GET /api/admin/dashboard` — يشمل مؤشرات النزاعات ومراجعة التحقق والاحتيال، و`stats.openTrustIncidents` و`stats.probationUsers` وقائمة `trustIncidents`.
+- `GET /api/admin/dashboard` — يشمل مؤشرات النزاعات ومراجعة التحقق والاحتيال، و`stats.overdueComplaints` وشكاوى مرتبة بمهلة SLA، وقائمة `captainDocuments` الوصفية دون صور، و`stats.openTrustIncidents` و`stats.probationUsers` وقائمة `trustIncidents`.
+- `GET /api/admin/documents/:id` — عرض صورة مستند للإدارة فقط مع تدقيق كل عرض.
+- `POST /api/admin/documents/:id/review` — `{ status: approved|rejected, note? }`؛ الرفض يتطلب سببًا ويُبلَّغ الكابتن.
 - `POST /api/admin/users/:id/verify|reject-verification|request-verification-changes|suspend|activate|lift-order-suspension` — قرارات التحقق من `pending` فقط؛ الرفض/طلب التعديل يتطلبان `note` ويُبلَّغ الكابتن.
 - `POST /api/admin/point-purchases/:id/confirm|reject` — بديل يدوي مدقق؛ التأكيد لا يضيف النقاط مرتين.
 - `POST /api/admin/users/:id/phone-verification/confirm|reject` — بديل يدوي لتوثيق الهاتف، يتطلب `note`.

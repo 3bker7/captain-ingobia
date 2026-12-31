@@ -23,7 +23,14 @@
 </head>
 <body>
   <a class="skip-link" href="#main-content">تخطي إلى المحتوى</a>
-  <div id="app"></div>
+  <div id="app">
+    <main id="main-content" tabindex="-1" style="max-width:560px;margin:12vh auto;padding:24px;font-family:system-ui,sans-serif;text-align:center">
+      <h1>انجوبيا</h1>
+      <p role="status">جاري فتح انجوبيا…</p>
+      <p>لو الصفحة ما فتحتش، اضغط إعادة المحاولة.</p>
+      <p><a href="/">إعادة المحاولة</a></p>
+    </main>
+  </div>
   <noscript><p class="noscript">فعّل JavaScript لاستخدام انجوبيا.</p></noscript>
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="/api-config.js" defer></script>

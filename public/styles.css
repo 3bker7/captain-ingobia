@@ -557,3 +557,13 @@ input,select,textarea{background:var(--surface-2);color:var(--text);border:1px s
   .auth-role-choice button{min-height:104px}
   .auth-intro p{font-size:.94rem}
 }
+
+/* Launch readiness: privacy controls, complaint SLA, captain document review */
+.danger-zone{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+.danger-zone summary{color:var(--danger);font-weight:800;cursor:pointer;min-height:44px;display:flex;align-items:center}
+.admin-document-preview{margin:16px 0 0}
+.admin-document-preview img{display:block;width:100%;max-height:520px;object-fit:contain;border:1px solid var(--line);border-radius:16px;background:var(--surface-2)}
+.admin-document-preview figcaption{color:var(--muted);margin-top:8px;text-align:center}
+.document-upload>label{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:1;margin:0;cursor:pointer}
+.document-upload>label span{display:flex;flex-direction:column}
+@media(max-width:520px){.document-upload{align-items:stretch}.document-upload>label{align-items:flex-start;flex-direction:column}.document-upload .small-btn{align-self:flex-start}}
