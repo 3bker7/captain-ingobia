@@ -29,5 +29,15 @@ test('Android direct APK project and notification architecture are real', () => 
   assert.match(buildScript, /apksigner.*verify/);
   assert.match(docs, /not.*Play\s+release/i);
   assert.match(docs, /google-services\.json/);
-  assert.equal(fs.existsSync(path.join(root, 'android/app/google-services.json')), false);
+  assert.match(read('android/.gitignore'), /google-services\.json/);
+  const googleServicesPath = path.join(root, 'android/app/google-services.json');
+  if (fs.existsSync(googleServicesPath)) {
+    const googleServices = JSON.parse(fs.readFileSync(googleServicesPath, 'utf8'));
+    assert.equal(googleServices.project_info?.project_id, 'captain-ingobia');
+    assert.equal(googleServices.project_info?.project_number, '790278270089');
+    assert.deepEqual(
+      googleServices.client?.map((client) => client.client_info?.android_client_info?.package_name),
+      ['com.captainingobia.app'],
+    );
+  }
 });
