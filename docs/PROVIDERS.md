@@ -1,10 +1,10 @@
 # مزودو الدفع والهاتف والإشعارات — Captain Ingobia
 
-هذه الطبقة **جاهزة للربط** وليست ادعاءً بأن مزودًا يعمل. لا توجد أسرار في المستودع، ولا يُعتبر checkout أو رمز OTP أو إشعار FCM قد أُرسل لمجرد وجود متغيرات بيئة. حتى يكتمل حساب المزود والعقد والبيانات السرية ومحول vendor adapter واختباره في sandbox ثم production، تبقى الحالات `pending_provider` أو `pending_manual_review` ويعمل تأكيد الإدارة اليدوي المدقق.
+هذه الطبقة **جاهزة للربط** وليست ادعاءً بأن مزودًا يعمل. لا توجد أسرار في المستودع، ولا يُعتبر checkout أو رمز OTP أو إشعار FCM قد أُرسل لمجرد وجود متغيرات بيئة. حتى يكتمل حساب المزود والعقد والبيانات السرية ومحول vendor adapter واختباره في sandbox ثم production، تبقى حالات الدفع/OTP في `pending_provider` أو `pending_manual_review`. أما FCM فمحوله منفذ، لكنه لا يعمل إنتاجيًا حتى تسجيل تطبيق Android الحقيقي ووضع أسرار حساب الخدمة في Worker واختبار جهاز حقيقي.
 
 ## الحالة الحالية
 
-- `GET /api/config` يعيد `providers.payment` و`providers.phoneVerification` و`providers.push` دون أي سر، مع `configured` و`adapterImplemented: false` و`mode`.
+- `GET /api/config` يعيد `providers.payment` و`providers.phoneVerification` و`providers.push` دون أي سر، مع `configured` و`adapterImplemented` و`mode`. محول FCM HTTP v1 منفذ فعليًا، بينما الدفع وOTP ما زالا بلا adapter مزود.
 - شراء نقاط التفاوض ينشئ `point_purchases.status = pending` دائمًا، مع `provider_status` إما `pending_provider` أو `pending_manual_review`، و`currency = EGP`، ودعم `Idempotency-Key` حتى لا يتكرر الشراء عند إعادة المحاولة.
 - لا تُضاف النقاط إلا بعد webhook دفع موقّع ومطابق للمبلغ والعملة، أو تأكيد إدارة يدوي. التأكيد مشروط بأن الحالة ما زالت `pending`، وسجل ledger يستخدم مرجعًا فريدًا `point_purchase:<id>` لمنع الإضافة المزدوجة.
 - طلب التحقق من الهاتف ينشئ challenge بحالة `pending_provider` ولا يولّد أو يدّعي إرسال رمز قبل وجود adapter فعلي. التحقق برمز يعمل فقط عندما يحفظ adapter تجزئة الرمز `code_hash`؛ الرمز نفسه لا يُحفظ.
@@ -79,7 +79,10 @@ PushAdapter.send({ token, platform, title, body, data, idempotencyKey })
 - الإلغاء: `DELETE /api/me/push-devices/:id`.
 - الإرسال المستهدف هو FCM HTTP v1، ويحتاج project id وservice account email/private key في أسرار الخادم فقط للحصول على OAuth token قصير العمر. وجود Firebase project id أو web config وحده لا يعني أن push مفعّل.
 - لا تضع service account private key في تطبيق Android/Web أو Git. في Cloudflare يكون Worker secret، وفي Node يكون secret manager/بيئة تشغيل محمية.
-- payload المرجعي يبنيه `buildFcmHttpV1Message` في `src/providers.js`.
+- payload المرجعي يبنيه `buildFcmHttpV1Message` في `src/providers.js` ومرآته في Worker، مع قناة Android `ingobia_orders`.
+- المرسل يوقّع JWT RS256 بمفتاح حساب الخدمة، يبدله من `https://oauth2.googleapis.com/token` بـOAuth access token قصير العمر لنطاق `https://www.googleapis.com/auth/firebase.messaging` فقط، ثم يرسل إلى `POST https://fcm.googleapis.com/v1/projects/captain-ingobia/messages:send`. لا يُسجل المفتاح أو access token أو device token في logs.
+- Worker Cron كل دقيقة يعالج `notification_deliveries`: claim بمهلة خمس دقائق لمنع الإرسال المكرر، حتى 5 محاولات افتراضيًا، backoff مع احترام `Retry-After`، و`UNREGISTERED` يعلّم التسليم `invalid_token` ويعطل الجهاز. لا يتحول الصف إلى `sent` إلا بعد رد FCM باسم الرسالة.
+- إعداد الإنتاج: `FCM_PROJECT_ID=captain-ingobia` متغير غير سري في `worker/wrangler.toml`؛ `FCM_SERVICE_ACCOUNT_EMAIL` و`FCM_SERVICE_ACCOUNT_PRIVATE_KEY` أسرار Worker فقط. خطوات Firebase/Android الكاملة في `docs/ANDROID.md`.
 
 ## متغيرات البيئة
 

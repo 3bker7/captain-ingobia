@@ -336,26 +336,60 @@ window.addEventListener('beforeinstallprompt', (event) => {
   if (!state.installDismissed) render(false);
 });
 window.addEventListener('appinstalled', () => { state.installPrompt = null; state.installHelpOpen = false; render(false); toast('اتثبتت انجوبيا على جهازك'); });
+function whenIdle(callback, timeout = 2000) {
+  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(callback, { timeout });
+  else setTimeout(callback, Math.min(timeout, 800));
+}
+function loadDeferredAssets() {
+  // Font CSS was media=print so it never blocked first paint.
+  const font = document.getElementById('font-css');
+  if (font) font.media = 'all';
+  // Native bridge is dead weight on web/PWA; only Capacitor needs it.
+  const isNative = Boolean(window.Capacitor?.isNativePlatform?.())
+    || location.protocol === 'capacitor:' || location.protocol === 'file:';
+  if (isNative && !window.ingobiaNativeNotifications) {
+    const script = document.createElement('script');
+    script.src = '/native-notifications.js';
+    script.defer = true;
+    document.head.appendChild(script);
+  }
+}
 async function boot() {
   render(false);
+  whenIdle(loadDeferredAssets, 1200);
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('/sw.js').then((registration) => {
-      registration.addEventListener('updatefound', () => {
-        const worker = registration.installing;
-        worker?.addEventListener('statechange', () => {
-          if (worker.state === 'installed' && navigator.serviceWorker.controller) toast('في تحديث جديد لانجوبيا، هيشتغل مع فتح التطبيق الجاي.');
+    // Registration/precache must not compete with first paint or boot APIs.
+    whenIdle(() => {
+      navigator.serviceWorker.register('/sw.js').then((registration) => {
+        registration.addEventListener('updatefound', () => {
+          const worker = registration.installing;
+          worker?.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) toast('في تحديث جديد لانجوبيا، هيشتغل مع فتح التطبيق الجاي.');
+          });
         });
-      });
-    }).catch(() => {});
+      }).catch(() => {});
+    }, 3000);
   }
   try {
-    state.config = await api('/api/config');
-    if (state.token) await loadMe();
-    await loadRankings();
-    if (state.user) await loadOrders();
+    // A pending Google redirect return outranks every other boot request.
+    if (readGooglePending()) await consumeGoogleRedirect();
+    // Config and session are independent: one round-trip of latency, not two.
+    const [configResult, meResult] = await Promise.allSettled([
+      api('/api/config'),
+      state.token && state.googleAuthState !== 'done' ? loadMe() : Promise.resolve(),
+    ]);
+    if (configResult.status === 'fulfilled') state.config = configResult.value;
+    const bootError = [configResult, meResult].find((result) => result.status === 'rejected');
+    if (bootError) throw bootError.reason;
+    if (state.user && state.googleAuthState !== 'done') await loadOrders();
   } catch (error) { toast(friendlyErrorMessage(error)); }
   render();
-  consumeGoogleRedirect();
+  // Rankings are below-the-fold social proof, never a boot blocker.
+  whenIdle(() => {
+    loadRankings().then(() => {
+      if (state.view === 'home' || state.view === 'rankings') render(false);
+    }).catch(() => {});
+  }, 2500);
   setInterval(async () => {
     if (!state.user || document.hidden) return;
     try {
@@ -370,32 +404,51 @@ async function loadMe() {
   state.user = data.user; state.points = data.points; state.notifications = data.notifications || []; state.unreadNotifications = data.unreadNotifications ?? state.notifications.filter((n) => !n.is_read).length;
 }
 async function loadOrders() {
-  const mine = await api('/api/orders/mine');
-  state.myOrders = mine.orders || [];
-  if (state.user?.role === 'captain' && state.user.verificationStatus === 'verified') {
-    const open = await api('/api/orders/open');
-    state.openOrders = open.orders || []; state.points = open.points;
-  } else state.openOrders = [];
-  if (state.user?.role === 'customer') {
-    const [passengers, addresses, recent] = await Promise.all([
+  // All role data is independent of the orders list; fetch in parallel so a
+  // signed-in boot costs one latency round instead of up to six sequential.
+  const customerExtras = state.user?.role === 'customer'
+    ? Promise.all([
       api('/api/me/passengers').catch(() => ({ passengers: [] })),
       api('/api/me/addresses').catch(() => ({ addresses: [] })),
       api('/api/me/recent-places?limit=8').catch(() => ({ places: [] })),
-    ]);
+    ])
+    : Promise.resolve(null);
+  const captainExtras = state.user?.role === 'captain'
+    ? Promise.all([
+      state.user.verificationStatus === 'verified'
+        ? api('/api/orders/open')
+        : Promise.resolve({ orders: [], points: state.points }),
+      api('/api/me/documents').catch(() => ({ documents: [], uploadsEnabled: false })),
+    ])
+    : Promise.resolve(null);
+  const complaintsPromise = state.user && state.user.role !== 'admin'
+    ? api('/api/me/complaints').catch(() => ({ complaints: [] }))
+    : Promise.resolve(null);
+  const adminPromise = state.user?.role === 'admin'
+    ? api('/api/admin/dashboard')
+    : Promise.resolve(null);
+  const [mine, customer, captain, complaints, admin] = await Promise.all([
+    api('/api/orders/mine'), customerExtras, captainExtras, complaintsPromise, adminPromise,
+  ]);
+  state.myOrders = mine.orders || [];
+  if (captain) {
+    const [open, docs] = captain;
+    state.openOrders = open.orders || [];
+    if (open.points !== undefined) state.points = open.points;
+    state.captainDocuments = docs.documents || [];
+    state.captainDocumentUploadsEnabled = Boolean(docs.uploadsEnabled || state.user.captainDocumentUploadsEnabled);
+  } else {
+    state.openOrders = [];
+    state.captainDocuments = []; state.captainDocumentUploadsEnabled = false;
+  }
+  if (customer) {
+    const [passengers, addresses, recent] = customer;
     state.savedPassengers = passengers.passengers || [];
     state.savedAddresses = addresses.addresses || [];
     state.recentPlaces = recent.places || [];
-  } else { state.savedAddresses = []; state.recentPlaces = []; }
-  if (state.user?.role === 'captain') {
-    const docs = await api('/api/me/documents').catch(() => ({ documents: [], uploadsEnabled: false }));
-    state.captainDocuments = docs.documents || [];
-    state.captainDocumentUploadsEnabled = Boolean(docs.uploadsEnabled || state.user.captainDocumentUploadsEnabled);
-  } else { state.captainDocuments = []; state.captainDocumentUploadsEnabled = false; }
-  if (state.user && state.user.role !== 'admin') {
-    const complaints = await api('/api/me/complaints').catch(() => ({ complaints: [] }));
-    state.myComplaints = complaints.complaints || [];
-  } else state.myComplaints = [];
-  if (state.user?.role === 'admin') state.admin = await api('/api/admin/dashboard');
+  } else { state.savedPassengers = []; state.savedAddresses = []; state.recentPlaces = []; }
+  state.myComplaints = complaints?.complaints || [];
+  if (admin) state.admin = admin;
 }
 async function loadRankings() {
   const data = await api('/api/rankings/captains').catch(() => ({ captains: [] }));
@@ -405,8 +458,10 @@ async function refresh(message) {
   if (message) toast(message);
   await loadMe().catch(() => {});
   await loadOrders().catch(() => {});
-  await loadRankings().catch(() => {});
   render(false);
+  whenIdle(() => loadRankings().then(() => {
+    if (state.view === 'home' || state.view === 'rankings') render(false);
+  }).catch(() => {}), 2500);
 }
 
 function navItems() {

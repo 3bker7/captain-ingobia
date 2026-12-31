@@ -335,7 +335,7 @@ function createApp(options = {}) {
     if (!userId) return null;
     const notificationId = id('ntf');
     run('INSERT INTO notifications(id,user_id,title,body,order_id,is_read,created_at) VALUES(?,?,?,?,?,0,?)', notificationId, userId, title, body, orderId, nowIso());
-    // FCM outbox: queue honestly; a future worker/adapter sends. Never mark sent here.
+    // FCM outbox: queue first; only the sender marks a row sent after FCM replies.
     const deliveryStatus = providerAdapters.status.push.configured ? 'pending_provider' : 'skipped_provider_not_configured';
     for (const device of all("SELECT id FROM push_devices WHERE user_id=? AND status='active'", userId)) {
       run(`INSERT OR IGNORE INTO notification_deliveries
@@ -343,6 +343,69 @@ function createApp(options = {}) {
         VALUES(?,?,?,?, 'fcm', ?,0,?,?)`, id('dlv'), notificationId, userId, device.id, deliveryStatus, nowIso(), nowIso());
     }
     return notificationId;
+  };
+
+  let pushWorkerRunning = false;
+  const processNotificationDeliveries = async ({ limit = 50 } = {}) => {
+    if (!providerAdapters.status.push.configured || pushWorkerRunning) {
+      return { configured: providerAdapters.status.push.configured, claimed: 0, sent: 0, failed: 0, invalidToken: 0 };
+    }
+    pushWorkerRunning = true;
+    const result = { configured: true, claimed: 0, sent: 0, failed: 0, invalidToken: 0 };
+    try {
+      const maxAttempts = Math.min(10, Math.max(1, Number(env.FCM_MAX_ATTEMPTS || 5) || 5));
+      const rows = all(`SELECT d.*, n.title, n.body, n.order_id, p.token, p.platform
+        FROM notification_deliveries d
+        JOIN notifications n ON n.id=d.notification_id
+        JOIN push_devices p ON p.id=d.device_id AND p.status='active'
+        WHERE d.channel='fcm' AND d.status IN ('pending','pending_provider')
+          AND (d.next_attempt_at IS NULL OR d.next_attempt_at<=?)
+        ORDER BY d.created_at ASC LIMIT ?`, nowIso(), Math.min(200, Math.max(1, Number(limit) || 50)));
+      for (const row of rows) {
+        const leaseUntil = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+        const claimed = run(`UPDATE notification_deliveries
+          SET attempts=attempts+1, next_attempt_at=?, updated_at=?
+          WHERE id=? AND status IN ('pending','pending_provider')
+            AND (next_attempt_at IS NULL OR next_attempt_at<=?)`,
+          leaseUntil, nowIso(), row.id, nowIso());
+        if (!claimed.changes) continue;
+        result.claimed += 1;
+        const attempt = Number(row.attempts || 0) + 1;
+        try {
+          const sent = await providerAdapters.push.send({
+            token: row.token, platform: row.platform, title: row.title, body: row.body,
+            notificationId: row.notification_id, orderId: row.order_id,
+            data: { notificationId: row.notification_id, orderId: row.order_id || '', type: 'order_update' },
+            idempotencyKey: row.id,
+          });
+          run(`UPDATE notification_deliveries SET status='sent', provider_message_id=?,
+            next_attempt_at=NULL, last_error=NULL, updated_at=? WHERE id=?`,
+            sent.providerMessageId || null, nowIso(), row.id);
+          run("UPDATE push_devices SET last_seen_at=?, updated_at=? WHERE id=?", nowIso(), nowIso(), row.device_id);
+          result.sent += 1;
+        } catch (error) {
+          const code = String(error?.code || 'fcm_send_failed').slice(0, 120);
+          if (error?.invalidToken || code === 'UNREGISTERED') {
+            run(`UPDATE notification_deliveries SET status='invalid_token', next_attempt_at=NULL,
+              last_error=?, updated_at=? WHERE id=?`, code, nowIso(), row.id);
+            run("UPDATE push_devices SET status='disabled', updated_at=? WHERE id=?", nowIso(), row.device_id);
+            result.invalidToken += 1;
+          } else if (error?.retryable && attempt < maxAttempts) {
+            const backoffSeconds = Math.min(3600, Math.max(Number(error.retryAfterSeconds || 0), 30 * (2 ** (attempt - 1))));
+            run(`UPDATE notification_deliveries SET status='pending_provider', next_attempt_at=?,
+              last_error=?, updated_at=? WHERE id=?`,
+              new Date(Date.now() + backoffSeconds * 1000).toISOString(), code, nowIso(), row.id);
+          } else {
+            run(`UPDATE notification_deliveries SET status='failed', next_attempt_at=NULL,
+              last_error=?, updated_at=? WHERE id=?`, code, nowIso(), row.id);
+            result.failed += 1;
+          }
+        }
+      }
+      return result;
+    } finally {
+      pushWorkerRunning = false;
+    }
   };
   const purchaseView = (purchase) => purchase ? {
     ...purchase,
@@ -806,7 +869,7 @@ function createApp(options = {}) {
         pushConfigured: providerAdapters.status.push.configured,
         providers: providerAdapters.status,
         googleSignInConfigured: true, legalDocuments: legalVersions(), complaintSlaHours: domain.COMPLAINT_SLA_HOURS, trust: { newCompletedOrders: domain.TRUST_NEW_COMPLETED, newUserCompletedOrders: domain.TRUST_NEW_COMPLETED, rankingMinCompletedOrders: domain.RANKING_MIN_COMPLETED, limitedPurchaseEgp: domain.TRUST_LIMITED_PURCHASE_EGP, purchasedPointsExcluded: true, explanation: 'الثقة من طلبات مكتملة وتقييم وإلغاء ووقت وتحقق ووقائع مثبتة فقط.' }, captainDocumentUploadsEnabled: captainDocumentUploadsEnabled(),
-      });
+      }, { 'Cache-Control': 'private, max-age=60, stale-while-revalidate=300' });
     }
 
 
@@ -1698,7 +1761,7 @@ function createApp(options = {}) {
     if (method === 'GET' && pathname === '/api/rankings/captains') {
       const captains = all("SELECT * FROM users WHERE role='captain' AND status='active'").map(publicUser)
         .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, ...c }) => c).filter((c) => c.rankingEligible).sort((a, b) => b.rankingScore - a.rankingScore).slice(0, 100);
-      return sendJson(res, 200, { captains, minimumCompletedOrders: domain.RANKING_MIN_COMPLETED });
+      return sendJson(res, 200, { captains, minimumCompletedOrders: domain.RANKING_MIN_COMPLETED }, { 'Cache-Control': 'private, max-age=30, stale-while-revalidate=120' });
     }
     if (method === 'GET' && pathname === '/api/rankings/customers') {
       const customers = all("SELECT * FROM users WHERE role='customer' AND status='active'").map(publicUser).map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, consent, captainDocumentUploadsEnabled, email, phone, referralCode, feeExemptOrders, ...c }) => c)
@@ -2046,6 +2109,17 @@ function createApp(options = {}) {
     }
   });
   server.db = db;
+  server.processNotificationDeliveries = processNotificationDeliveries;
+  const pushWorkerIntervalMs = Number(options.pushWorkerIntervalMs ?? env.FCM_WORKER_INTERVAL_MS ?? 60000);
+  if (providerAdapters.status.push.configured && pushWorkerIntervalMs > 0) {
+    const timer = setInterval(() => {
+      processNotificationDeliveries().catch((error) => console.error(JSON.stringify({
+        level: 'error', code: error?.code || 'fcm_worker_failed', error: 'FCM outbox processing failed',
+      })));
+    }, Math.max(5000, pushWorkerIntervalMs));
+    timer.unref?.();
+    server.once('close', () => clearInterval(timer));
+  }
   return server;
 }
 
@@ -2102,9 +2176,9 @@ async function readRawBody(req) {
 function parseJsonBody(rawBody) {
   try { return JSON.parse(rawBody); } catch { throw httpError(400, 'البيانات المرسلة غير صحيحة'); }
 }
-function sendJson(res, status, payload) {
+function sendJson(res, status, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store' });
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store', ...extraHeaders });
   res.end(body);
 }
 function setSecurityHeaders(req, res) {

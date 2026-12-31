@@ -88,8 +88,8 @@ function providerStatus(env = {}) {
       provider: 'fcm',
       projectId: fcmProjectId,
       configured: pushConfigured,
-      adapterImplemented: false,
-      mode: pushConfigured ? 'provider_pending_adapter' : 'in_app_notifications_only',
+      adapterImplemented: true,
+      mode: pushConfigured ? 'fcm_http_v1' : 'in_app_notifications_only',
       api: 'fcm-http-v1',
     },
   };
@@ -122,9 +122,9 @@ function createProviderAdapters(env = {}, implementations = {}) {
         'phone_verification', status.phoneVerification.configured, status.phoneVerification.provider,
       ),
     },
-    push: implementations.push || {
-      send: unavailable('push', status.push.configured, 'fcm'),
-    },
+    push: implementations.push || (status.push.configured
+      ? createFcmPushAdapter(env)
+      : { send: unavailable('push', false, 'fcm') }),
   };
 }
 
@@ -218,8 +218,130 @@ function buildFcmHttpV1Message({ token, title, body, data = {}, notificationId, 
       token,
       notification: { title: String(title || ''), body: String(body || '') },
       data: stringData,
-      android: { priority: 'high' },
+      android: {
+        priority: 'high',
+        notification: { channel_id: 'ingobia_orders', icon: 'ic_stat_ingobia', color: '#0F766E' },
+      },
       apns: { headers: { 'apns-priority': '10' } },
+    },
+  };
+}
+
+class FcmDeliveryError extends Error {
+  constructor(message, { status = null, code = 'fcm_send_failed', retryAfterSeconds = null } = {}) {
+    super(message);
+    this.name = 'FcmDeliveryError';
+    this.status = status;
+    this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
+    this.invalidToken = code === 'UNREGISTERED';
+    this.retryable = status === 429 || status >= 500 || code === 'QUOTA_EXCEEDED' || code === 'UNAVAILABLE';
+  }
+}
+
+function normalizePrivateKey(value) {
+  return clean(value).replace(/\\n/g, '\n');
+}
+
+function base64Url(value) {
+  return Buffer.from(value).toString('base64url');
+}
+
+function parseRetryAfter(value, nowMs = Date.now()) {
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+  const when = Date.parse(value);
+  return Number.isFinite(when) ? Math.max(0, Math.ceil((when - nowMs) / 1000)) : null;
+}
+
+function fcmErrorCode(payload, status) {
+  const details = payload?.error?.details;
+  if (Array.isArray(details)) {
+    const fcmError = details.find((item) => item?.errorCode);
+    if (fcmError?.errorCode) return String(fcmError.errorCode);
+  }
+  return String(payload?.error?.status || `HTTP_${status || 'NETWORK'}`);
+}
+
+/**
+ * Real FCM HTTP v1 sender. The service-account private key is read only from
+ * server env/secret storage, used to sign a short-lived OAuth JWT assertion,
+ * and never returned or logged. fetchImpl/now are injectable for tests.
+ */
+function createFcmPushAdapter(env = {}, { fetchImpl = globalThis.fetch, now = () => Date.now() } = {}) {
+  const projectId = clean(env.FCM_PROJECT_ID || env.FIREBASE_PROJECT_ID);
+  const clientEmail = clean(env.FCM_SERVICE_ACCOUNT_EMAIL);
+  const privateKey = normalizePrivateKey(env.FCM_SERVICE_ACCOUNT_PRIVATE_KEY);
+  if (!projectId || !clientEmail || !privateKey) throw new ProviderNotConfiguredError('push');
+  if (typeof fetchImpl !== 'function') throw new Error('fetch is required for FCM HTTP v1');
+  let cachedToken = null;
+  let cachedTokenExpiresAt = 0;
+  let tokenRequest = null;
+
+  async function accessToken() {
+    if (cachedToken && cachedTokenExpiresAt - now() > 60_000) return cachedToken;
+    if (tokenRequest) return tokenRequest;
+    tokenRequest = (async () => {
+      const iat = Math.floor(now() / 1000);
+      const header = base64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+      const claims = base64Url(JSON.stringify({
+        iss: clientEmail,
+        scope: 'https://www.googleapis.com/auth/firebase.messaging',
+        aud: 'https://oauth2.googleapis.com/token',
+        iat,
+        exp: iat + 3600,
+      }));
+      const unsigned = `${header}.${claims}`;
+      let signature;
+      try {
+        signature = crypto.sign('RSA-SHA256', Buffer.from(unsigned), privateKey).toString('base64url');
+      } catch {
+        throw new FcmDeliveryError('FCM service-account private key is invalid', { code: 'FCM_INVALID_PRIVATE_KEY' });
+      }
+      const response = await fetchImpl('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion: `${unsigned}.${signature}`,
+        }).toString(),
+      }).catch(() => { throw new FcmDeliveryError('FCM OAuth request failed', { code: 'UNAVAILABLE' }); });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.access_token) {
+        throw new FcmDeliveryError('FCM OAuth token exchange failed', {
+          status: response.status,
+          code: fcmErrorCode(payload, response.status),
+          retryAfterSeconds: parseRetryAfter(response.headers?.get?.('retry-after'), now()),
+        });
+      }
+      cachedToken = payload.access_token;
+      cachedTokenExpiresAt = now() + Math.max(60, Number(payload.expires_in || 3600)) * 1000;
+      return cachedToken;
+    })();
+    try { return await tokenRequest; } finally { tokenRequest = null; }
+  }
+
+  return {
+    async send(input = {}) {
+      const token = await accessToken();
+      const response = await fetchImpl(
+        `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildFcmHttpV1Message(input)),
+        },
+      ).catch(() => { throw new FcmDeliveryError('FCM send request failed', { code: 'UNAVAILABLE' }); });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.name) {
+        throw new FcmDeliveryError('FCM rejected the notification', {
+          status: response.status,
+          code: fcmErrorCode(payload, response.status),
+          retryAfterSeconds: parseRetryAfter(response.headers?.get?.('retry-after'), now()),
+        });
+      }
+      return { providerMessageId: payload.name, status: 'sent' };
     },
   };
 }
@@ -241,4 +363,6 @@ module.exports = {
   verifyPhoneCodeHash,
   validatePushDevice,
   buildFcmHttpV1Message,
+  createFcmPushAdapter,
+  FcmDeliveryError,
 };

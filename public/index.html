@@ -13,11 +13,16 @@
   <meta name="description" content="انجوبيا — اشتريلي، وصّل حاجة، أو وصلني، واختار عرض الكابتن المناسب.">
   <title>انجوبيا | اشتريلي، وصّل حاجة، وصلني</title>
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192">
   <link rel="icon" href="/icon-mark.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://captain-ingobia-api.a7med3bker.workers.dev" crossorigin>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;700&family=Almarai:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="preload" href="/styles.css" as="style">
+  <link rel="preload" href="/app.js" as="script" fetchpriority="high">
+  <!-- Non-render-blocking font: app.js flips media to all after first paint.
+       One family/weights actually used; display=swap keeps text visible. -->
+  <link id="font-css" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;700&display=swap" rel="stylesheet" media="print">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;700&display=swap" rel="stylesheet"></noscript>
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -36,7 +41,7 @@
   <script src="/api-config.js" defer></script>
   <script src="/firebase-config.js" defer></script>
   <script type="module" src="/google-auth.js"></script>
-  <script src="/native-notifications.js" defer></script>
+  <!-- native-notifications.js is loaded by app.js only inside Capacitor -->
   <script src="/app.js" defer></script>
 </body>
 </html>

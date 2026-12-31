@@ -1,11 +1,16 @@
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
-import {
-  getAuth,
-  GoogleAuthProvider,
-  signInWithPopup,
-  signInWithRedirect,
-  getRedirectResult,
-} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
+// Firebase is intentionally NOT statically imported: a static module graph
+// made the browser download Firebase before app.js could paint the shell.
+// Load it only on an explicit Google click, a pending redirect return, or
+// sign-out. The public window API below is unchanged.
+const FIREBASE_APP_URL = 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
+const FIREBASE_AUTH_URL = 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
+let firebaseModulesPromise = null;
+function loadFirebase() {
+  firebaseModulesPromise ||= Promise.all([import(FIREBASE_APP_URL), import(FIREBASE_AUTH_URL)])
+    .then(([appModule, authModule]) => ({ ...appModule, ...authModule }))
+    .catch((error) => { firebaseModulesPromise = null; throw error; });
+  return firebaseModulesPromise;
+}
 
 let auth = null;
 const POPUP_TIMEOUT_MS = 120000;
@@ -13,7 +18,8 @@ const REDIRECT_RESULT_TIMEOUT_MS = 30000;
 let signInInFlight = null;
 let redirectResultInFlight = null;
 
-function firebaseAuth() {
+async function firebaseAuth() {
+  const { initializeApp, getAuth } = await loadFirebase();
   // Read config lazily: module/defer script ordering or a stale service
   // worker must not freeze an undefined config for the page lifetime.
   const config = window.CAPTAIN_INGOBIA_FIREBASE_CONFIG;
@@ -51,7 +57,8 @@ async function idTokenFrom(result) {
   return result.user.getIdToken(true);
 }
 
-function provider() {
+async function provider() {
+  const { GoogleAuthProvider } = await loadFirebase();
   const value = new GoogleAuthProvider();
   value.setCustomParameters({ prompt: 'select_account' });
   return value;
@@ -75,11 +82,14 @@ function preferRedirect() {
 window.ingobiaGoogleSignIn = () => {
   if (signInInFlight) return signInInFlight;
   signInInFlight = (async () => {
+    const [{ signInWithPopup, signInWithRedirect }, auth, googleProvider] = await Promise.all([
+      loadFirebase(), firebaseAuth(), provider(),
+    ]);
     if (preferRedirect()) {
-      await signInWithRedirect(firebaseAuth(), provider());
+      await signInWithRedirect(auth, googleProvider);
       return null;
     }
-    return idTokenFrom(await withTimeout(signInWithPopup(firebaseAuth(), provider()), POPUP_TIMEOUT_MS, 'google_timeout'));
+    return idTokenFrom(await withTimeout(signInWithPopup(auth, googleProvider), POPUP_TIMEOUT_MS, 'google_timeout'));
   })().finally(() => { signInInFlight = null; });
   return signInInFlight;
 };
@@ -92,7 +102,7 @@ window.ingobiaGoogleSignIn = () => {
 window.ingobiaGoogleRedirectToken = () => {
   if (redirectResultInFlight) return redirectResultInFlight;
   redirectResultInFlight = (async () => {
-    const currentAuth = firebaseAuth();
+    const [{ getRedirectResult }, currentAuth] = await Promise.all([loadFirebase(), firebaseAuth()]);
     const result = await withTimeout(getRedirectResult(currentAuth), REDIRECT_RESULT_TIMEOUT_MS, 'google_timeout');
     const token = await idTokenFrom(result);
     if (token) return token;
@@ -104,7 +114,7 @@ window.ingobiaGoogleRedirectToken = () => {
 
 window.ingobiaGoogleSignOut = async () => {
   try {
-    const { signOut } = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js');
-    await signOut(firebaseAuth());
+    const [{ signOut }, auth] = await Promise.all([loadFirebase(), firebaseAuth()]);
+    await signOut(auth);
   } catch { /* local session is cleared by the app */ }
 };

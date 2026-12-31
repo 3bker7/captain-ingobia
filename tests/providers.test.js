@@ -79,7 +79,7 @@ test('Node pending purchase/phone/push states and admin fallback are honest', as
     const config = await req('/api/config');
     assert.equal(config.data.paymentProviderConfigured, false);
     assert.equal(config.data.providers.payment.mode, 'manual_admin_fallback');
-    assert.equal(config.data.providers.push.adapterImplemented, false);
+    assert.equal(config.data.providers.push.adapterImplemented, true);
 
     const captain = await register(req, '1001');
     const purchase = await req('/api/captain/points/purchase', {
@@ -314,4 +314,89 @@ test('Worker provider parity: pending states, push registry, signed webhook idem
   assert.equal(db.sqlite.prepare('SELECT balance FROM point_wallets WHERE captain_id=?').get(captain.data.user.id).balance, 1);
   const delivery = db.sqlite.prepare('SELECT status FROM notification_deliveries WHERE user_id=? LIMIT 1').get(captain.data.user.id);
   assert.equal(delivery.status, 'skipped_provider_not_configured');
+});
+
+
+test('FCM HTTP v1 sender signs OAuth JWT and Worker outbox marks sent/invalid honestly', async () => {
+  const crypto = require('node:crypto');
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const env = {
+    FCM_PROJECT_ID: 'captain-ingobia',
+    FCM_SERVICE_ACCOUNT_EMAIL: 'fcm-sender@captain-ingobia.iam.gserviceaccount.com',
+    FCM_SERVICE_ACCOUNT_PRIVATE_KEY: privatePem.replace(/\n/g, '\\n'),
+  };
+  assert.deepEqual(
+    (({ configured, adapterImplemented, mode }) => ({ configured, adapterImplemented, mode }))(providers.providerStatus(env).push),
+    { configured: true, adapterImplemented: true, mode: 'fcm_http_v1' },
+  );
+
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url, options });
+    if (String(url).includes('oauth2.googleapis.com')) {
+      const assertion = new URLSearchParams(options.body).get('assertion');
+      const [header, claims, signature] = assertion.split('.');
+      assert.equal(JSON.parse(Buffer.from(header, 'base64url')).alg, 'RS256');
+      const parsedClaims = JSON.parse(Buffer.from(claims, 'base64url'));
+      assert.equal(parsedClaims.iss, env.FCM_SERVICE_ACCOUNT_EMAIL);
+      assert.equal(parsedClaims.scope, 'https://www.googleapis.com/auth/firebase.messaging');
+      assert.equal(parsedClaims.aud, 'https://oauth2.googleapis.com/token');
+      assert.equal(crypto.verify('RSA-SHA256', Buffer.from(`${header}.${claims}`), publicKey,
+        Buffer.from(signature, 'base64url')), true);
+      return new Response(JSON.stringify({ access_token: 'test-access-token', expires_in: 3600 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    const message = JSON.parse(options.body).message;
+    assert.equal(options.headers.Authorization, 'Bearer test-access-token');
+    assert.equal(message.android.notification.channel_id, 'ingobia_orders');
+    if (message.token.startsWith('invalid-')) {
+      return new Response(JSON.stringify({ error: { status: 'NOT_FOUND', details: [{ errorCode: 'UNREGISTERED' }] } }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ name: 'projects/captain-ingobia/messages/test-1' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  const nodeAdapter = providers.createFcmPushAdapter(env, { fetchImpl });
+  const sent = await nodeAdapter.send({ token: 'valid-token-abcdefghijklmnopqrstuvwxyz', title: 'طلب جديد', body: 'في عرض جديد' });
+  assert.equal(sent.providerMessageId, 'projects/captain-ingobia/messages/test-1');
+  await assert.rejects(
+    () => nodeAdapter.send({ token: 'invalid-token-abcdefghijklmnopqrstuvwxyz', title: 'x', body: 'y' }),
+    (error) => error.code === 'UNREGISTERED' && error.invalidToken === true,
+  );
+  assert.equal(calls.filter((call) => String(call.url).includes('oauth2.googleapis.com')).length, 1,
+    'OAuth access token is cached');
+
+  const worker = await import('../worker/src/index.js');
+  const db = createFakeD1();
+  const workerEnv = { DB: db, ...env, ADMIN_EMAIL: 'owner@example.com', ADMIN_PASSWORD: 'a-strong-admin-password' };
+  const registerResponse = await worker.default.fetch(new Request('https://api.example.test/api/auth/register', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'customer', name: 'عميل إشعارات', phone: '01000001009',
+      email: 'push@example.com', password: 'password123', gender: 'male' }),
+  }), workerEnv);
+  const registered = await registerResponse.json();
+  assert.equal(registerResponse.status, 201, JSON.stringify(registered));
+  const now = new Date().toISOString();
+  db.sqlite.prepare(`INSERT INTO push_devices
+    (id,user_id,provider,platform,token,token_hash,status,last_seen_at,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).run('dev_valid', registered.user.id, 'fcm', 'android',
+    'valid-token-abcdefghijklmnopqrstuvwxyz', 'hash-valid', 'active', now, now, now);
+  db.sqlite.prepare(`INSERT INTO push_devices
+    (id,user_id,provider,platform,token,token_hash,status,last_seen_at,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).run('dev_invalid', registered.user.id, 'fcm', 'android',
+    'invalid-token-abcdefghijklmnopqrstuvwxyz', 'hash-invalid', 'active', now, now, now);
+  db.sqlite.prepare('INSERT INTO notifications(id,user_id,title,body,order_id,is_read,created_at) VALUES(?,?,?,?,NULL,0,?)')
+    .run('ntf_push', registered.user.id, 'تحديث طلب', 'وصل عرض جديد', now);
+  for (const [id, deviceId] of [['dlv_valid', 'dev_valid'], ['dlv_invalid', 'dev_invalid']]) {
+    db.sqlite.prepare(`INSERT INTO notification_deliveries
+      (id,notification_id,user_id,device_id,channel,status,attempts,created_at,updated_at)
+      VALUES(?,?,?,?, 'fcm','pending_provider',0,?,?)`).run(id, 'ntf_push', registered.user.id, deviceId, now, now);
+  }
+  const processed = await worker.processNotificationDeliveries(workerEnv, { fetchImpl });
+  assert.deepEqual(processed, { configured: true, claimed: 2, sent: 1, failed: 0, invalidToken: 1 });
+  assert.equal(db.sqlite.prepare('SELECT status FROM notification_deliveries WHERE id=?').get('dlv_valid').status, 'sent');
+  assert.equal(db.sqlite.prepare('SELECT status FROM notification_deliveries WHERE id=?').get('dlv_invalid').status, 'invalid_token');
+  assert.equal(db.sqlite.prepare('SELECT status FROM push_devices WHERE id=?').get('dev_invalid').status, 'disabled');
 });

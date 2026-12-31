@@ -8,6 +8,8 @@ APP_NAME = "انجوبيا"
 ADMIN_EMAIL = "a7med3bker@gmail.com"
 APP_VERSION = "0.1.0"
 ENVIRONMENT = "production"
+FCM_PROJECT_ID = "captain-ingobia"
+# FCM_SERVICE_ACCOUNT_EMAIL and FCM_SERVICE_ACCOUNT_PRIVATE_KEY must be Worker secrets, never committed here.
 # ADMIN_PASSWORD must be set as a Worker secret, never committed here.
 
 [[d1_databases]]
@@ -17,3 +19,6 @@ database_id = "8af61ed0-0232-4622-8490-4e00991a8e12"
 
 [observability]
 enabled = true
+
+[triggers]
+crons = ["* * * * *"]

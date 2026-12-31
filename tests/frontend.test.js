@@ -91,7 +91,7 @@ test('design tokens, touch targets, safe area, and cache version are present', (
   assert.match(css, /min-height:44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-  assert.match(sw, /ingobia-v16/);
+  assert.match(sw, /ingobia-v17/);
 });
 
 test('passenger ride is a primary service with 3-step creation and safety copy', () => {
@@ -359,7 +359,40 @@ test('blank-page regression: shell renders even if API hangs, Google module is a
   assert.match(app, /data-action="reload-app"/);
   assert.match(app, /AbortController/);
   const headers = fs.readFileSync(path.join(root, 'public/_headers'), 'utf8');
-  assert.match(headers, /\/\*\.js\n  Cache-Control: no-cache/);
-  assert.match(headers, /\/\*\.css\n  Cache-Control: no-cache/);
+  assert.match(headers, /\/\*\.js\n  Cache-Control: public, max-age=0, stale-while-revalidate=86400/);
+  assert.match(headers, /\/\*\.css\n  Cache-Control: public, max-age=0, stale-while-revalidate=86400/);
   await new Promise((resolve) => setTimeout(resolve, 10));
+});
+
+
+test('startup performance: lazy Firebase, non-blocking font, idle rankings/SW, parallel boot', () => {
+  // Firebase must not be a static import graph ahead of app.js paint.
+  assert.doesNotMatch(googleAuth, /^import .*firebase/m);
+  assert.match(googleAuth, /import\(FIREBASE_APP_URL\)/);
+  assert.match(googleAuth, /import\(FIREBASE_AUTH_URL\)/);
+  // Font never render-blocks; one family, swap display.
+  assert.match(index, /id="font-css"[^>]*media="print"/);
+  assert.match(index, /IBM\+Plex\+Sans\+Arabic:wght@400;700&display=swap/);
+  assert.doesNotMatch(index, /Almarai/);
+  assert.match(index, /rel="preload" href="\/app\.js" as="script"/);
+  assert.match(index, /rel="preconnect" href="https:\/\/captain-ingobia-api\.a7med3bker\.workers\.dev"/);
+  // Native bridge is not downloaded on web.
+  assert.doesNotMatch(index, /<script src="\/native-notifications\.js"/);
+  assert.match(app, /isNative.*native-notifications\.js/s);
+  // Boot: paint first, config+session parallel, rankings/SW idle-deferred,
+  // Google redirect return prioritized over other boot requests.
+  const boot = app.slice(app.indexOf('async function boot()'), app.indexOf('async function loadMe()'));
+  assert.ok(boot.indexOf('render(false);') < boot.indexOf('readGooglePending()'));
+  assert.ok(boot.indexOf('consumeGoogleRedirect()') < boot.indexOf("api('/api/config')"));
+  assert.match(boot, /Promise\.allSettled/);
+  assert.doesNotMatch(boot, /await loadRankings\(\)/);
+  assert.match(boot, /whenIdle\(\(\) => \{\s*navigator\.serviceWorker\.register/);
+  // Signed-in data loads in parallel, not sequentially.
+  const loadOrders = app.slice(app.indexOf('async function loadOrders()'), app.indexOf('async function loadRankings()'));
+  assert.match(loadOrders, /Promise\.all\(\[\s*api\('\/api\/orders\/mine'\)/);
+  // SW: stale-while-revalidate static, timed navigation fallback, no APK/API.
+  const swText = fs.readFileSync(path.join(root, 'public/sw.js'), 'utf8');
+  assert.match(swText, /Stale-while-revalidate/);
+  assert.match(swText, /NAVIGATION_TIMEOUT_MS = 2500/);
+  assert.match(swText, /startsWith\('\/download\/'\)/);
 });

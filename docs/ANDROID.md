@@ -111,19 +111,70 @@ Installed plugins: `@capacitor/push-notifications`,
 and opens «طلباتي» on tap. Android manifest includes
 `POST_NOTIFICATIONS`, vibration, FCM default icon/color/channel metadata.
 
-FCM still needs the real Firebase Android app file:
+FCM still needs the real Firebase Android app file and a server sender
+credential. The code side is ready: Capacitor Push/Local Notifications,
+`POST /api/me/push-devices`, the D1/SQLite `notification_deliveries` outbox,
+an FCM HTTP v1 sender in Node and the production Worker, and a one-minute
+Worker Cron trigger in `worker/wrangler.toml`. Do not claim push is live
+until the steps below finish and a real device receives a test notification.
 
-1. Firebase Console → project `captain-ingobia` → Add app → Android.
-2. Package name: `com.captainingobia.app`.
-3. Download `google-services.json`.
-4. Put it at `android/app/google-services.json` (gitignored here; it is
-   client configuration, not a server secret, but do not invent or reuse a
-   file from another project).
-5. Rebuild with `npm run android:apk`.
-6. Configure the backend FCM HTTP v1 sender with the Firebase project ID and
-   a service-account credential in the server secret store only. Never put
-   the service-account private key in the APK, website, or Git.
+### Exact activation checklist
 
-Without step 4, the APK still installs and in-app notifications work, but
-remote FCM registration may fail; the app says notifications are still being
-prepared instead of pretending they are active.
+1. Firebase Console → project **`captain-ingobia`** → Project settings →
+   **Your apps** → **Add app** → Android.
+2. Android package name: **`com.captainingobia.app`**. App nickname can be
+   `Captain Ingobia Android`.
+3. Debug signing certificate SHA-1 (required for the current direct APK and
+   future native Google sign-in):
+   `AC:F0:7E:A1:77:DD:6E:91:2C:B1:B1:E0:BC:02:01:23:B6:F7:2F:B9`.
+   Add the release-key SHA-1/SHA-256 later as additional fingerprints; do not
+   replace the debug fingerprint while direct debug APKs are distributed.
+4. Download the generated **`google-services.json`** from that Android app.
+   Verify locally, without printing secrets, that its project number is
+   `790278270089`, project ID is `captain-ingobia`, and its Android client
+   package is `com.captainingobia.app`. Never reuse the web config or a file
+   from another Firebase project.
+5. Place it at **`android/app/google-services.json`**. The existing root
+   `android/build.gradle` already declares Google Services plugin `4.4.4`,
+   and `android/app/build.gradle` applies it only when this file exists.
+   The file is gitignored in this repository; keep a private backup with the
+   signing-key backup. It is client configuration, not the server private key.
+6. Increment `versionCode` (and `versionName` when appropriate) in
+   `android/app/build.gradle`, then rebuild with `npm run android:apk`.
+   Confirm the build log no longer says the Google Services plugin was not
+   applied, verify the APK with the script's `apksigner`/`aapt` output, and
+   install it over the previous APK on a real Android phone.
+7. In Firebase Project settings → **Cloud Messaging**, confirm
+   **Firebase Cloud Messaging API (V1)** is enabled for `captain-ingobia`.
+8. Create a dedicated sender service account in Google Cloud project
+   `captain-ingobia`, grant only **Firebase Cloud Messaging API Admin**
+   (`roles/firebasecloudmessaging.admin`), and create one JSON key for it.
+   Prefer this least-privilege account over the broad Firebase Admin SDK
+   service account. Treat the downloaded JSON as a server secret.
+9. From that JSON, put only these values in Cloudflare Worker secrets for
+   `captain-ingobia-api` (dashboard **Settings → Variables and Secrets**, or
+   interactive `wrangler secret put` from `worker/`):
+   - `FCM_SERVICE_ACCOUNT_EMAIL` = JSON `client_email`
+   - `FCM_SERVICE_ACCOUNT_PRIVATE_KEY` = JSON `private_key` (preserve its
+     newlines; escaped `\n` is also accepted by the sender)
+   `FCM_PROJECT_ID=captain-ingobia` is already a non-secret Worker var in
+   `worker/wrangler.toml`. Never put the service-account JSON/private key in
+   Git, the APK, `google-services.json`, the website, chat, or screenshots.
+10. Deploy the Worker once so the FCM sender and Cron trigger are active,
+    then check `GET /api/config`: `providers.push.configured=true`,
+    `adapterImplemented=true`, and `mode=fcm_http_v1`. This proves only
+    configuration, not delivery.
+11. On the real phone: sign in, tap **«تفعيل الإشعارات»**, allow Android
+    notification permission, confirm a `push_devices` row becomes active,
+    trigger a real order/offer notification, and verify foreground,
+    background, killed-app, tap-to-orders, token refresh, and logout/account
+    switch behavior. Check `notification_deliveries` moves
+    `pending_provider → sent` with a provider message ID. An `UNREGISTERED`
+    response must move it to `invalid_token` and disable that device.
+12. Delete the downloaded service-account JSON from the workstation after
+    the secrets are stored, keep an encrypted recovery copy only if required,
+    and rotate/revoke the key immediately if it is ever exposed.
+
+Without the real `google-services.json`, the APK still installs and in-app
+notifications work, but remote FCM registration may fail; the app says
+notifications are still being prepared instead of pretending they are active.

@@ -410,8 +410,8 @@ export async function verifyFirebaseGoogleIdToken(idToken, options = {}) {
   };
 }
 
-// Provider-ready boundaries. Mirrors src/providers.js; no vendor calls or
-// fake success until a real adapter + account credentials exist.
+// Provider boundaries mirror src/providers.js. FCM HTTP v1 is implemented;
+// it still never reports sent until Google accepts a message.
 const cleanProviderValue = (value) => String(value || '').trim();
 export function providerStatus(env = {}) {
   const paymentProvider = cleanProviderValue(env.PAYMENT_PROVIDER).toLowerCase() || null;
@@ -435,7 +435,7 @@ export function providerStatus(env = {}) {
       codeTtlSeconds: Math.min(900, Math.max(120, Number(env.PHONE_VERIFICATION_TTL_SECONDS || 600) || 600)),
       maxAttempts: Math.min(10, Math.max(3, Number(env.PHONE_VERIFICATION_MAX_ATTEMPTS || 5) || 5)) },
     push: { provider: 'fcm', projectId: fcmProjectId, configured: pushConfigured,
-      adapterImplemented: false, mode: pushConfigured ? 'provider_pending_adapter' : 'in_app_notifications_only',
+      adapterImplemented: true, mode: pushConfigured ? 'fcm_http_v1' : 'in_app_notifications_only',
       api: 'fcm-http-v1' },
   };
 }
@@ -478,6 +478,190 @@ export async function validatePushDevice(input = {}) {
   if (!['android','ios','web'].includes(platform)) return { ok: false, error: 'منصة جهاز الإشعارات غير صحيحة' };
   return { ok: true, token, platform, tokenHash: await sha256Hex(`:${token}`) };
 }
+
+export function buildFcmHttpV1Message({ token, title, body, data = {}, notificationId, orderId }) {
+  const stringData = {};
+  for (const [key, value] of Object.entries({ ...data, notificationId, orderId })) {
+    if (value !== undefined && value !== null && value !== '') stringData[key] = String(value);
+  }
+  return { message: {
+    token,
+    notification: { title: String(title || ''), body: String(body || '') },
+    data: stringData,
+    android: { priority: 'high', notification: {
+      channel_id: 'ingobia_orders', icon: 'ic_stat_ingobia', color: '#0F766E',
+    } },
+    apns: { headers: { 'apns-priority': '10' } },
+  } };
+}
+
+function fcmDeliveryError(message, { status = null, code = 'fcm_send_failed', retryAfterSeconds = null } = {}) {
+  const error = new Error(message);
+  error.name = 'FcmDeliveryError'; error.status = status; error.code = code;
+  error.retryAfterSeconds = retryAfterSeconds;
+  error.invalidToken = code === 'UNREGISTERED';
+  error.retryable = status === 429 || status >= 500 || code === 'QUOTA_EXCEEDED' || code === 'UNAVAILABLE';
+  return error;
+}
+function parseRetryAfter(value, nowMs = Date.now()) {
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+  const when = Date.parse(value);
+  return Number.isFinite(when) ? Math.max(0, Math.ceil((when - nowMs) / 1000)) : null;
+}
+function fcmErrorCode(payload, status) {
+  const details = payload?.error?.details;
+  if (Array.isArray(details)) {
+    const found = details.find((item) => item?.errorCode);
+    if (found?.errorCode) return String(found.errorCode);
+  }
+  return String(payload?.error?.status || `HTTP_${status || 'NETWORK'}`);
+}
+function privateKeyBytes(value) {
+  const pem = cleanProviderValue(value).replace(/\\n/g, '\n');
+  const body = pem.replace(/-----BEGIN PRIVATE KEY-----/g, '')
+    .replace(/-----END PRIVATE KEY-----/g, '').replace(/\s/g, '');
+  if (!body) throw fcmDeliveryError('FCM service-account private key is invalid', { code: 'FCM_INVALID_PRIVATE_KEY' });
+  try { return Uint8Array.from(atob(body), (c) => c.charCodeAt(0)); }
+  catch { throw fcmDeliveryError('FCM service-account private key is invalid', { code: 'FCM_INVALID_PRIVATE_KEY' }); }
+}
+
+/**
+ * Real FCM HTTP v1 sender for Workers. Secrets come only from env bindings;
+ * the private key is used in-memory to sign the OAuth JWT assertion and is
+ * never returned or logged. fetchImpl/now are injectable for tests.
+ */
+export function createFcmPushAdapter(env = {}, { fetchImpl = fetch, now = () => Date.now() } = {}) {
+  const projectId = cleanProviderValue(env.FCM_PROJECT_ID || env.FIREBASE_PROJECT_ID);
+  const clientEmail = cleanProviderValue(env.FCM_SERVICE_ACCOUNT_EMAIL);
+  const privateKey = env.FCM_SERVICE_ACCOUNT_PRIVATE_KEY;
+  if (!projectId || !clientEmail || !cleanProviderValue(privateKey)) {
+    const error = new Error('push provider is not configured');
+    error.code = 'provider_not_configured'; throw error;
+  }
+  let cachedToken = null; let cachedTokenExpiresAt = 0; let tokenRequest = null;
+  async function accessToken() {
+    if (cachedToken && cachedTokenExpiresAt - now() > 60_000) return cachedToken;
+    if (tokenRequest) return tokenRequest;
+    tokenRequest = (async () => {
+      const iat = Math.floor(now() / 1000);
+      const header = base64Url(encoder.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+      const claims = base64Url(encoder.encode(JSON.stringify({
+        iss: clientEmail,
+        scope: 'https://www.googleapis.com/auth/firebase.messaging',
+        aud: 'https://oauth2.googleapis.com/token', iat, exp: iat + 3600,
+      })));
+      const unsigned = `${header}.${claims}`;
+      let signature;
+      try {
+        const key = await crypto.subtle.importKey('pkcs8', privateKeyBytes(privateKey),
+          { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+        signature = base64Url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, encoder.encode(unsigned)));
+      } catch (error) {
+        if (error?.code === 'FCM_INVALID_PRIVATE_KEY') throw error;
+        throw fcmDeliveryError('FCM service-account private key is invalid', { code: 'FCM_INVALID_PRIVATE_KEY' });
+      }
+      const response = await fetchImpl('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion: `${unsigned}.${signature}`,
+        }).toString(),
+      }).catch(() => { throw fcmDeliveryError('FCM OAuth request failed', { code: 'UNAVAILABLE' }); });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.access_token) {
+        throw fcmDeliveryError('FCM OAuth token exchange failed', {
+          status: response.status, code: fcmErrorCode(payload, response.status),
+          retryAfterSeconds: parseRetryAfter(response.headers?.get?.('retry-after'), now()),
+        });
+      }
+      cachedToken = payload.access_token;
+      cachedTokenExpiresAt = now() + Math.max(60, Number(payload.expires_in || 3600)) * 1000;
+      return cachedToken;
+    })();
+    try { return await tokenRequest; } finally { tokenRequest = null; }
+  }
+  return {
+    async send(input = {}) {
+      const access = await accessToken();
+      const response = await fetchImpl(
+        `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,
+        { method: 'POST',
+          headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildFcmHttpV1Message(input)) },
+      ).catch(() => { throw fcmDeliveryError('FCM send request failed', { code: 'UNAVAILABLE' }); });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.name) {
+        throw fcmDeliveryError('FCM rejected the notification', {
+          status: response.status, code: fcmErrorCode(payload, response.status),
+          retryAfterSeconds: parseRetryAfter(response.headers?.get?.('retry-after'), now()),
+        });
+      }
+      return { providerMessageId: payload.name, status: 'sent' };
+    },
+  };
+}
+
+export async function processNotificationDeliveries(env = {}, { fetchImpl = fetch, limit = 50 } = {}) {
+  const status = providerStatus(env).push;
+  const result = { configured: status.configured, claimed: 0, sent: 0, failed: 0, invalidToken: 0 };
+  if (!status.configured) return result;
+  const db = new Db(env.DB);
+  await ensureSeedData(db, env);
+  const adapter = createFcmPushAdapter(env, { fetchImpl });
+  const maxAttempts = Math.min(10, Math.max(1, Number(env.FCM_MAX_ATTEMPTS || 5) || 5));
+  const rows = await db.all(`SELECT d.*, n.title, n.body, n.order_id, p.token, p.platform
+    FROM notification_deliveries d
+    JOIN notifications n ON n.id=d.notification_id
+    JOIN push_devices p ON p.id=d.device_id AND p.status='active'
+    WHERE d.channel='fcm' AND d.status IN ('pending','pending_provider')
+      AND (d.next_attempt_at IS NULL OR d.next_attempt_at<=?)
+    ORDER BY d.created_at ASC LIMIT ?`, nowIso(), Math.min(200, Math.max(1, Number(limit) || 50)));
+  for (const row of rows) {
+    const leaseUntil = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+    const claimed = await db.run(`UPDATE notification_deliveries
+      SET attempts=attempts+1, next_attempt_at=?, updated_at=?
+      WHERE id=? AND status IN ('pending','pending_provider')
+        AND (next_attempt_at IS NULL OR next_attempt_at<=?)`, leaseUntil, nowIso(), row.id, nowIso());
+    if (!changesOf(claimed)) continue;
+    result.claimed += 1;
+    const attempt = Number(row.attempts || 0) + 1;
+    try {
+      const sent = await adapter.send({
+        token: row.token, platform: row.platform, title: row.title, body: row.body,
+        notificationId: row.notification_id, orderId: row.order_id,
+        data: { notificationId: row.notification_id, orderId: row.order_id || '', type: 'order_update' },
+        idempotencyKey: row.id,
+      });
+      await db.run(`UPDATE notification_deliveries SET status='sent', provider_message_id=?,
+        next_attempt_at=NULL, last_error=NULL, updated_at=? WHERE id=?`,
+        sent.providerMessageId || null, nowIso(), row.id);
+      await db.run('UPDATE push_devices SET last_seen_at=?, updated_at=? WHERE id=?', nowIso(), nowIso(), row.device_id);
+      result.sent += 1;
+    } catch (error) {
+      const code = String(error?.code || 'fcm_send_failed').slice(0, 120);
+      if (error?.invalidToken || code === 'UNREGISTERED') {
+        await db.run(`UPDATE notification_deliveries SET status='invalid_token', next_attempt_at=NULL,
+          last_error=?, updated_at=? WHERE id=?`, code, nowIso(), row.id);
+        await db.run("UPDATE push_devices SET status='disabled', updated_at=? WHERE id=?", nowIso(), row.device_id);
+        result.invalidToken += 1;
+      } else if (error?.retryable && attempt < maxAttempts) {
+        const backoffSeconds = Math.min(3600, Math.max(Number(error.retryAfterSeconds || 0), 30 * (2 ** (attempt - 1))));
+        await db.run(`UPDATE notification_deliveries SET status='pending_provider', next_attempt_at=?,
+          last_error=?, updated_at=? WHERE id=?`,
+          new Date(Date.now() + backoffSeconds * 1000).toISOString(), code, nowIso(), row.id);
+      } else {
+        await db.run(`UPDATE notification_deliveries SET status='failed', next_attempt_at=NULL,
+          last_error=?, updated_at=? WHERE id=?`, code, nowIso(), row.id);
+        result.failed += 1;
+      }
+    }
+  }
+  return result;
+}
+
 
 const newId = (prefix) => `${prefix}_${crypto.randomUUID()}`;
 const referralCode = () => `ING-${bytesToHex(crypto.getRandomValues(new Uint8Array(4))).toUpperCase()}`;
@@ -1291,7 +1475,7 @@ export async function handleRequest(request, env = {}) {
       providers: ctx.providers,
       googleSignInConfigured: true, legalDocuments: LEGAL_DOCUMENTS, complaintSlaHours: COMPLAINT_SLA_HOURS, captainDocumentUploadsEnabled: ctx.captainDocumentUploadsEnabled(),
       trust: { newUserCompletedOrders: TRUST_NEW_COMPLETED, newCompletedOrders: TRUST_NEW_COMPLETED, rankingMinCompletedOrders: RANKING_MIN_COMPLETED, limitedPurchaseEgp: TRUST_LIMITED_PURCHASE_EGP, purchasedPointsExcluded: true, explanation: 'الثقة من طلبات مكتملة وتقييم وإلغاء ووقت وتحقق ووقائع مثبتة فقط؛ شراء نقاط التفاوض لا يرفعها.' },
-    });
+    }, { 'Cache-Control': 'private, max-age=60, stale-while-revalidate=300' });
   }
 
 
@@ -2406,7 +2590,7 @@ export async function handleRequest(request, env = {}) {
       .map(({ gender, needsGender, orderSuspension, verificationNote, verificationDocumentReference, verificationReviewedAt, phoneVerified, phoneVerificationStatus, phoneVerifiedAt, email, phone, referralCode, feeExemptOrders, ...captain }) => captain).filter((captain) => captain.rankingEligible)
       .sort((a, b) => b.rankingScore - a.rankingScore)
       .slice(0, 100);
-    return json(request, 200, { captains, minimumCompletedOrders: RANKING_MIN_COMPLETED });
+    return json(request, 200, { captains, minimumCompletedOrders: RANKING_MIN_COMPLETED }, { 'Cache-Control': 'private, max-age=30, stale-while-revalidate=120' });
   }
   if (method === 'GET' && pathname === '/api/rankings/customers') {
     const rows = await ctx.db.all("SELECT * FROM users WHERE role='customer' AND status='active'");
@@ -2770,6 +2954,12 @@ export async function handleRequest(request, env = {}) {
 }
 
 export default {
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(processNotificationDeliveries(env).catch((error) => {
+      console.error(JSON.stringify({ level: 'error', code: error?.code || 'fcm_worker_failed',
+        error: 'FCM outbox processing failed' }));
+    }));
+  },
   async fetch(request, env) {
     try {
       return await handleRequest(request, env);
