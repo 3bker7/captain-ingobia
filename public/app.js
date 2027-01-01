@@ -1266,9 +1266,24 @@ async function clearOnDefinitive401(error) {
   }
 }
 async function api(path, options = {}) {
+  const tokenAtStart = state.token;
   try {
     return await apiOnce(path, options);
   } catch (error) {
+    // A request sent before a role switch / token rotation carries the
+    // revoked token and 401s through no fault of the new session:
+    // retry once with the current token instead of refreshing (which
+    // can trip refresh-reuse revocation) or clearing the new session.
+    if (error?.status === 401 && state.token && state.token !== tokenAtStart
+      && !/^\/api\/auth\/(login|google|refresh|logout)/.test(path)) {
+      const retryToken = state.token;
+      try {
+        return await apiOnce(path, options);
+      } catch (retryError) {
+        if (state.token === retryToken) await clearOnDefinitive401(retryError);
+        throw retryError;
+      }
+    }
     const hasSession = Boolean(state.token || state.refreshToken || state.user);
     const shouldRefresh = error?.code !== 'search_cancelled' && !options.skipAuthRefresh && hasSession
       && !/^\/api\/auth\/(login|google|refresh|logout)/.test(path)
@@ -2213,6 +2228,14 @@ function mergeFirstPage(existing, fresh, pageSize, existingCursor, existingHasMo
 }
 let loadOrdersInFlight = null;
 let loadOrdersInFlightExtras = false;
+let loadOrdersInFlightScope = '';
+let loadOrdersQueued = null;
+// The page scope a load is fetching for: loads are page-scoped, so a
+// load started on one screen does not fetch another screen's lists
+// (owner defect 2026-12-31: switching to developer landed in admin,
+// tapping «كل الطلبات» joined that admin-scoped load, my-orders was
+// never fetched, and the list sat empty until the 20s poll).
+const loadOrdersScope = () => `${roleContextGeneration}:${state.view}:${state.view === 'admin' ? effectivePowerSection() : ''}`;
 // Polls pass { extras: false }: they refresh only the core lists the page
 // is watching (my orders, captain open orders, admin section). Page
 // extras — saved passengers/addresses/recent places, captain documents,
@@ -2220,14 +2243,23 @@ let loadOrdersInFlightExtras = false;
 // on boot/manual refresh, and after actions, never on every poll cycle.
 function loadOrders({ extras = true } = {}) {
   if (loadOrdersInFlight) {
-    if (!extras || loadOrdersInFlightExtras) return loadOrdersInFlight;
-    // An extras-free poll is already running; queue one extras load after
-    // it instead of silently joining a fetch that skips the extras.
-    return loadOrdersInFlight.catch(() => {}).then(() => loadOrders({ extras: true }));
+    const extrasCovered = !extras || loadOrdersInFlightExtras;
+    if (extrasCovered && loadOrdersScope() === loadOrdersInFlightScope) return loadOrdersInFlight;
+    // The running load is scoped to another screen/section or skips the
+    // extras: queue ONE follow-up scoped to the current screen instead
+    // of silently joining a fetch that never loads this page's lists.
+    if (!loadOrdersQueued) {
+      loadOrdersQueued = loadOrdersInFlight.catch(() => {}).then(() => {
+        loadOrdersQueued = null;
+        return loadOrders({ extras });
+      });
+    }
+    return loadOrdersQueued;
   }
   loadOrdersInFlightExtras = extras;
+  loadOrdersInFlightScope = loadOrdersScope();
   loadOrdersInFlight = loadOrdersOnce({ extras }).finally(() => {
-    loadOrdersInFlight = null; loadOrdersInFlightExtras = false;
+    loadOrdersInFlight = null; loadOrdersInFlightExtras = false; loadOrdersInFlightScope = '';
   });
   return loadOrdersInFlight;
 }
@@ -5136,13 +5168,16 @@ function ensureViewData(view) {
     'profileAddresses', 'profilePassengers', 'myComplaints', 'coupons', 'myTrust'];
   if (EXTRAS_VIEWS.includes(view) && ['customer', 'captain'].includes(state.user.role)) {
     loadOrders({ extras: true }).then(() => render(false)).catch(() => {});
-  } else if (['home', 'orders', 'points', 'profile'].includes(view) && !state.ordersLoaded && !state.ordersLoading) {
+  } else if (['home', 'orders', 'points', 'profile'].includes(view) && !state.ordersLoaded) {
+    // No ordersLoading guard: a load still running for the previous
+    // screen must not swallow this screen's fetch — loadOrders queues
+    // one follow-up scoped to this view when the scope differs.
     loadOrders({ extras: false }).then(() => render(false)).catch(() => {});
   }
   if (view === 'admin' && PRIVILEGED_ROLES.includes(state.user.role)) {
     const dashSection = { overview: 'overview', users: 'users', orders: 'orders',
       accounting: 'orders', exemptions: 'orders' }[effectivePowerSection()];
-    if (dashSection && !state.adminLoadedSections.includes(dashSection) && !state.ordersLoading) {
+    if (dashSection && !state.adminLoadedSections.includes(dashSection)) {
       loadOrders().then(() => render(false)).catch(() => {});
     }
   }

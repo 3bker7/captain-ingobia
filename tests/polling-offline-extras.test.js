@@ -61,10 +61,14 @@ test('extras load on screen entry, never on every poll cycle', () => {
   assert.match(ensure, /EXTRAS_VIEWS\.includes\(view\) && \['customer', 'captain'\]\.includes\(state\.user\.role\)/);
   assert.match(ensure, /loadOrders\(\{ extras: true \}\)/);
   // An extras request arriving while an extras-free poll runs queues a
-  // follow-up instead of joining a fetch that would skip the extras.
+  // follow-up instead of joining a fetch that would skip the extras;
+  // same for a request scoped to another screen/section/role generation
+  // (owner defect: «كل الطلبات» joined the admin-scoped load and the
+  // list stayed empty until the poll).
   assert.match(app, /let loadOrdersInFlightExtras = false;/);
-  assert.match(app, /if \(!extras \|\| loadOrdersInFlightExtras\) return loadOrdersInFlight;/);
-  assert.match(app, /return loadOrdersInFlight\.catch\(\(\) => \{\}\)\.then\(\(\) => loadOrders\(\{ extras: true \}\)\);/);
+  assert.match(app, /const extrasCovered = !extras \|\| loadOrdersInFlightExtras;/);
+  assert.match(app, /if \(extrasCovered && loadOrdersScope\(\) === loadOrdersInFlightScope\) return loadOrdersInFlight;/);
+  assert.match(app, /loadOrdersQueued = loadOrdersInFlight\.catch\(\(\) => \{\}\)\.then\(\(\) => \{/);
   // Account/role switch mid-flight discards the previous context's
   // payload (generation + account + role, stronger than account alone).
   assert.match(app, /const roleContext = currentRoleContext\(\);/);
