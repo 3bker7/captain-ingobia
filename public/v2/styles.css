@@ -181,3 +181,49 @@ button:active,a:active{transform:scale(.98)}
 .review-row strong{text-align:end;overflow-wrap:anywhere;min-width:0}
 .error-card{border-color:var(--gold)}
 .success-card{margin-top:18px}
+.auth-choices{margin-top:16px}
+.auth-choice{min-height:76px}
+.google-btn{background:var(--surface);color:var(--text);border:2px solid var(--primary)}
+.google-btn:disabled{opacity:.45}
+.auth-links{display:flex;gap:18px;margin-top:18px}
+.auth-links a{color:var(--primary);font-weight:700;display:inline-flex;align-items:center;min-height:44px}
+.link-btn{display:grid;place-items:center;text-decoration:none}
+.account-card h2,.support-card h2,.offers h2,.status-detail h2{font-size:20px;line-height:1.4;margin:0 0 6px}
+.orders-list{display:grid;gap:10px;margin-top:14px}
+.order-card{
+  display:grid;gap:4px;width:100%;min-height:76px;padding:12px;text-align:start;
+  background:var(--surface);border:1px solid var(--border);border-radius:18px;
+  color:var(--text);font:inherit;cursor:pointer;box-shadow:var(--shadow);min-width:0;
+}
+.order-card-top{display:flex;justify-content:space-between;align-items:center;gap:10px;min-width:0}
+.order-card-sub{color:var(--muted);overflow-wrap:anywhere;min-width:0}
+.status-chip{
+  flex:0 0 auto;background:var(--surface-2);border:1px solid var(--border);
+  border-radius:999px;padding:4px 10px;font-size:13px;font-weight:700;
+}
+.status-detail{margin-top:20px;scroll-margin-top:12px}
+.stage-list{
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;
+  list-style:none;margin:16px 0;padding:0;
+}
+.stage-list li{display:grid;justify-items:center;gap:6px;text-align:center;min-width:0;color:var(--muted);font-size:12px;line-height:1.35}
+.stage-dot{
+  width:36px;height:36px;border-radius:50%;display:grid;place-items:center;
+  background:var(--surface-2);border:2px solid var(--border);font-weight:800;color:var(--muted);
+}
+.stage-dot svg{width:18px;height:18px}
+.stage-list li.done{color:var(--text)}
+.stage-list li.done .stage-dot{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.stage-list li.current{color:var(--text);font-weight:800}
+.stage-list li.current .stage-dot{border-color:var(--primary);color:var(--primary);background:var(--surface)}
+.offers{margin-top:18px}
+.offer-card{margin:10px 0}
+.fare-big{color:var(--gold);font-size:20px;font-weight:800;white-space:nowrap}
+.offer-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-top:12px}
+.offer-actions .big-btn,.offer-actions .ghost-btn{margin-top:0;min-height:52px}
+.support-card{margin-top:18px}
+@media (max-width:360px){
+  .stage-list li{font-size:11px}
+  .stage-dot{width:32px;height:32px}
+  .offer-actions{grid-template-columns:minmax(0,1fr)}
+}

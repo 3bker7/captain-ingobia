@@ -44,16 +44,21 @@
     <a class="current-link" href="/" data-copy="action.currentSite"></a>
    </div>
    <section id="orderRegion" hidden aria-live="polite"></section>
+   <section id="authRegion" hidden aria-live="polite"></section>
+   <section id="ordersRegion" hidden aria-live="polite"></section>
+   <section id="accountRegion" hidden aria-live="polite"></section>
   </main>
 
   <nav class="bottom-nav" aria-label="التنقل">
-    <a class="nav-item active" href="/v2/"><span data-icon="home"></span><span data-copy="nav.home"></span></a>
-    <button class="nav-item" type="button" data-soon><span data-icon="orders"></span><span data-copy="nav.orders"></span></button>
-    <button class="nav-item" type="button" data-soon><span data-icon="account"></span><span data-copy="nav.account"></span></button>
+    <button class="nav-item active" type="button" data-nav="home"><span data-icon="home"></span><span data-copy="nav.home"></span></button>
+    <button class="nav-item" type="button" data-nav="orders"><span data-icon="orders"></span><span data-copy="nav.orders"></span></button>
+    <button class="nav-item" type="button" data-nav="account"><span data-icon="account"></span><span data-copy="nav.account"></span></button>
   </nav>
   <p class="toast" id="toast" role="status" hidden></p>
 </div>
 <script src="/v2/copy.js"></script>
+<script src="/firebase-config.js" defer></script>
+<script type="module" src="/google-auth.js"></script>
 <script src="/v2/app.js"></script>
 </body>
 </html>

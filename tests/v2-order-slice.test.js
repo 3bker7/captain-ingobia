@@ -39,7 +39,7 @@ test('v2 order: draft survives on device, one idempotency key per exact draft', 
   assert.match(app, /attemptSig === sig/);
   assert.match(app, /idempotencyKey = attemptKeyFor/);
   assert.match(copy['order.draftSaved'], /محفوظ على جهازك/);
-  assert.match(app, /fetch\('\/api\/orders'/);
+  assert.match(app, /api\('\/api\/orders', \{/);
 });
 
 test('v2 order: loading, offline and failure never claim success or empty', () => {

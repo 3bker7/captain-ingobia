@@ -15,6 +15,8 @@
     home: '<path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/>',
     orders: '<path d="M7 3h10v18l-2-1.5L13 21l-1-1.5L11 21l-2-1.5L7 21z"/><path d="M10 8h4M10 12h4"/>',
     account: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 5-6 8-6s6.5 2 8 6"/>',
+    check: '<path d="M5 13l4 4L19 7"/>',
+    support: '<path d="M4 12a8 8 0 0 1 16 0"/><path d="M4 12v3a2 2 0 0 0 2 2h1v-7H6a2 2 0 0 0-2 2zM20 12v3a2 2 0 0 1-2 2h-1v-7h1a2 2 0 0 1 2 2z"/><path d="M17 19a4 4 0 0 1-4 2"/>',
     theme: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/>',
   };
   function icon(name) {
@@ -65,9 +67,6 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { toast.hidden = true; }, 2600);
   }
-  document.querySelectorAll('[data-soon]').forEach(function (el) {
-    el.addEventListener('click', function () { showToast(t('nav.soon')); });
-  });
 
   var deferredInstall = null;
   window.addEventListener('beforeinstallprompt', function (event) {
@@ -264,11 +263,18 @@
       orderRegion.innerHTML =
         '<div class="state-card success-card" role="status"><p><strong data-x="sentTitle"></strong></p>' +
         '<p class="sub" data-x="sentSub"></p>' +
-        '<a class="big-btn" href="/" data-x="myOrders"></a>' +
+        '<button class="big-btn" type="button" id="seeStatusBtn" data-x="seeStatus"></button>' +
+        '<a class="ghost-btn link-btn" href="/" data-x="myOrders"></a>' +
         '<button class="ghost-btn" type="button" id="newOrderBtn" data-x="newOrder"></button></div>';
       orderRegion.querySelector('[data-x="sentTitle"]').textContent = t('order.sentTitle');
       orderRegion.querySelector('[data-x="sentSub"]').textContent = t('order.sentSub');
       orderRegion.querySelector('[data-x="myOrders"]').textContent = t('order.myOrders');
+      var statusBtn = orderRegion.querySelector('#seeStatusBtn');
+      statusBtn.textContent = t('order.seeStatus');
+      statusBtn.addEventListener('click', function () {
+        if (lastOrderId) openStatus(lastOrderId);
+        else openOrders();
+      });
       var nb = orderRegion.querySelector('#newOrderBtn');
       nb.textContent = t('order.newOrder');
       nb.addEventListener('click', function () {
@@ -365,7 +371,7 @@
       (draftRestored && draft.step === 1 ? '<p class="preview-note" data-x="restored"></p>' : '') +
       (state === 'error' ? '<div class="state-card error-card" role="alert"><p><strong data-x="sendError"></strong></p>' +
         (sendError === 'order.needSignIn'
-          ? '<a class="big-btn" href="/" data-x="signIn"></a>' : '') + '</div>' : '') +
+          ? '<button class="big-btn" type="button" id="signInHereBtn" data-x="signIn"></button>' : '') + '</div>' : '') +
       '<form id="orderForm" novalidate>' + body +
       '<p class="field-error" id="orderFieldError" role="alert" hidden></p>' +
       (state === 'loading' ? '' :
@@ -391,7 +397,10 @@
     var errEl = orderRegion.querySelector('[data-x="sendError"]');
     if (errEl) errEl.textContent = t(sendError);
     var signIn = orderRegion.querySelector('[data-x="signIn"]');
-    if (signIn) signIn.textContent = t('order.signInCurrent');
+    if (signIn) {
+      signIn.textContent = t('order.signInHere');
+      signIn.addEventListener('click', function () { saveDraft(); openAuth('order'); });
+    }
     var loadingEl = orderRegion.querySelector('[data-x="loading"]');
     if (loadingEl) loadingEl.textContent = t('state.loadingOrder');
     fillFields(orderRegion, specs);
@@ -568,34 +577,28 @@
     var slowTimer = setTimeout(function () {
       if (sending) showToast(t('state.slow'));
     }, 8000);
-    fetch('/api/orders', {
+    api('/api/orders', {
       method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify(payload),
-    }).then(function (res) {
-      return res.json().catch(function () { return {}; }).then(function (data) {
-        return { ok: res.ok, status: res.status, data: data };
-      });
-    }).then(function (result) {
+      body: payload,
+    }).then(function (data) {
       clearTimeout(slowTimer);
       sending = false;
-      if (result.ok) {
-        sent = true;
-        draftRestored = false;
-        clearDraft();
-        draft = blankOrder(draft.type);
-        renderOrder();
-        return;
+      sent = true;
+      draftRestored = false;
+      if (data && data.order && data.order.id) {
+        lastOrderId = data.order.id;
+        try { localStorage.setItem('ingobia-v2-last-order', lastOrderId); } catch (e) { /* ignore */ }
       }
-      sendError = result.status === 401 || result.status === 403
-        ? 'order.needSignIn' : 'order.sendFailed';
-      saveDraft();
+      clearDraft();
+      draft = blankOrder(draft.type);
       renderOrder();
-    }).catch(function () {
+    }).catch(function (err) {
       clearTimeout(slowTimer);
       sending = false;
-      sendError = navigator.onLine ? 'order.sendFailed' : 'order.offline';
+      sendError = err && (err.status === 401 || err.status === 403)
+        ? 'order.needSignIn'
+        : !navigator.onLine || (err && err.code === 'offline')
+          ? 'order.offline' : 'order.sendFailed';
       saveDraft();
       renderOrder();
     });
@@ -623,9 +626,943 @@
     return result;
   };
 
-  load();
-  var wanted = new URLSearchParams(location.search)['get']('service');
-  if (wanted === 'ride' || wanted === 'purchase' || wanted === 'pickup_delivery') {
-    openOrder(wanted);
+  /* تسجيل الدخول وحالة الطلب على نفس الخادم الحالي.
+     الواجهة تعرض وتطلب فقط؛ الخادم يقرر الصلاحية والمال وحالة الطلب.
+     الجلسة كوكي HttpOnly على نفس الأصل، والتجديد الصامت يبقي الحساب
+     مسجلًا؛ لا يُمسح الدخول إلا عند رمز نهاية جلسة صريح من الخادم. */
+  var authRegion = document.getElementById('authRegion');
+  var ordersRegion = document.getElementById('ordersRegion');
+  var accountRegion = document.getElementById('accountRegion');
+  var currentUser = null;
+  var sessionChecked = false;
+  var authChoice = '';
+  try { authChoice = localStorage.getItem('ingobia-v2-auth-choice') || ''; } catch (e) { /* ignore */ }
+  if (authChoice !== 'customer' && authChoice !== 'captain') authChoice = '';
+  var authBusy = false;
+  var authError = '';
+  var authNotice = '';
+  var returnAfterAuth = '';
+  var lastOrderId = '';
+  try { lastOrderId = localStorage.getItem('ingobia-v2-last-order') || ''; } catch (e) { /* ignore */ }
+  var ordersState = { loading: false, error: '', offline: false, rows: null, slow: false };
+  var statusState = {
+    id: '', loading: false, error: '', offline: false, order: null,
+    slow: false, busyOffer: '', supportText: '', supportBusy: false,
+    supportDone: false, supportError: '',
+  };
+  var statusTimer = null;
+  var SESSION_END_CODES = ['authentication_required', 'session_expired', 'session_revoked', 'account_banned'];
+
+  function showView(name) {
+    homeRegion.hidden = name !== 'home';
+    orderRegion.hidden = name !== 'order';
+    authRegion.hidden = name !== 'auth';
+    ordersRegion.hidden = name !== 'orders';
+    accountRegion.hidden = name !== 'account';
+    document.querySelectorAll('[data-nav]').forEach(function (el) {
+      var active = el.getAttribute('data-nav') === name ||
+        (name === 'order' && el.getAttribute('data-nav') === 'home') ||
+        (name === 'auth' && el.getAttribute('data-nav') === 'account');
+      el.classList.toggle('active', active);
+      if (active) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
+    });
+    if (name !== 'orders') stopStatusPoll();
+    window.scrollTo(0, 0);
   }
+  document.querySelectorAll('[data-nav]').forEach(function (el) {
+    el.addEventListener('click', function () {
+      var target = el.getAttribute('data-nav');
+      if (target === 'home') showView('home');
+      else if (target === 'orders') openOrders();
+      else openAccount();
+    });
+  });
+
+  function apiError(status, code) {
+    var err = new Error(code || 'request_failed');
+    err.status = status;
+    err.code = code || '';
+    return err;
+  }
+  function apiOnce(path, options) {
+    options = options || {};
+    if (!navigator.onLine) return Promise.reject(apiError(0, 'offline'));
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, options.timeoutMs || 12000) : null;
+    return fetch(path, {
+      method: options.method || 'GET',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', accept: 'application/json' },
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: controller ? controller.signal : undefined,
+    }).then(function (res) {
+      var type = res.headers['get']('content-type') || '';
+      if (type.indexOf('application/json') === -1) throw apiError(res.status, 'service_unavailable');
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok) throw apiError(res.status, data && data.code);
+        return data;
+      });
+    }).catch(function (err) {
+      if (err && err.name === 'AbortError') throw apiError(0, 'timeout');
+      if (err && typeof err.status === 'number') throw err;
+      throw apiError(0, navigator.onLine ? 'network' : 'offline');
+    }).then(function (data) {
+      if (timer) clearTimeout(timer);
+      return data;
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      throw err;
+    });
+  }
+  var refreshPromise = null;
+  function refreshSession() {
+    if (refreshPromise) return refreshPromise;
+    refreshPromise = apiOnce('/api/auth/refresh', { method: 'POST', body: {} })
+      .then(function (data) {
+        if (data && data.user) adoptUser(data.user);
+        return data;
+      })
+      .catch(function (err) {
+        if (err && err.status === 409) {
+          return new Promise(function (resolve) { setTimeout(resolve, 350); })
+            .then(function () { return apiOnce('/api/auth/refresh', { method: 'POST', body: {} }); })
+            .then(function (data) {
+              if (data && data.user) adoptUser(data.user);
+              return data;
+            });
+        }
+        if (err && SESSION_END_CODES.indexOf(err.code) !== -1) clearLocalSession();
+        throw err;
+      })
+      .then(function (data) { refreshPromise = null; return data; },
+        function (err) { refreshPromise = null; throw err; });
+    return refreshPromise;
+  }
+  function api(path, options) {
+    options = options || {};
+    return apiOnce(path, options).catch(function (err) {
+      var safeRetry = (!options.method || options.method === 'GET') &&
+        err && (err.status >= 500 || err.code === 'service_unavailable') && !options.noRetry;
+      if (safeRetry) {
+        return new Promise(function (resolve) { setTimeout(resolve, 700); })
+          .then(function () { return api(path, Object.assign({}, options, { noRetry: true })); });
+      }
+      var mayRefresh = err && !options.skipAuthRefresh &&
+        !/^\/api\/auth\/(login|google|refresh|logout)/.test(path) &&
+        (err.status === 401 || (path === '/api/me' && err.status === 403));
+      if (!mayRefresh) throw err;
+      return refreshSession().then(function () { return apiOnce(path, options); });
+    });
+  }
+  function adoptUser(user) {
+    var previousId = '';
+    try { previousId = localStorage.getItem('ingobia-v2-user-id') || ''; } catch (e) { /* ignore */ }
+    if (previousId && user && String(previousId) !== String(user.id)) {
+      /* حساب مختلف على نفس الجهاز: مسودة الحساب السابق لا تنتقل إليه.
+         أول دخول لزائر يبقي مسودته كما هي. */
+      clearDraft();
+      draft = blankOrder(draft.type);
+      try { localStorage.removeItem('ingobia-v2-last-order'); } catch (e) { /* ignore */ }
+      lastOrderId = '';
+    }
+    currentUser = user || null;
+    sessionChecked = true;
+    try {
+      localStorage.setItem('s', '1');
+      if (user) localStorage.setItem('ingobia-v2-user-id', String(user.id));
+    } catch (e) { /* ignore */ }
+  }
+  function clearLocalSession() {
+    currentUser = null;
+    try {
+      localStorage.removeItem('s');
+      localStorage.removeItem('ingobia-v2-user-id');
+    } catch (e) { /* ignore */ }
+  }
+  function loadSession() {
+    return api('/api/me').then(function (data) {
+      if (data && data.user) adoptUser(data.user);
+      else { currentUser = null; sessionChecked = true; }
+      return currentUser;
+    }).catch(function (err) {
+      sessionChecked = true;
+      if (err && (err.status === 401 || err.status === 403) &&
+        SESSION_END_CODES.indexOf(err.code) !== -1) clearLocalSession();
+      return null;
+    });
+  }
+  function roleLabel(user) {
+    return t(user && user.role === 'captain' ? 'account.roleCaptain'
+      : user && user.role === 'support' ? 'account.roleSupport'
+      : user && user.role === 'admin' ? 'account.roleAdmin'
+      : user && user.role === 'developer' ? 'account.roleDeveloper'
+      : 'account.roleCustomer');
+  }
+  function profileIncomplete(user) {
+    return Boolean(user && ['customer', 'captain'].indexOf(user.role) !== -1 &&
+      (user.needsPhone || user.needsGender ||
+        (user.gender && ['male', 'female'].indexOf(user.gender) === -1)));
+  }
+
+  /* محاولة Google بنفس بوابة المحاولة المخزنة في النسخة الحالية:
+     رابط مصنوع وحده لا يبدّل حسابًا؛ العودة تُستهلك فقط لمحاولة
+     بدأها هذا المتصفح بضغطة صريحة وبرقم عشوائي مطابق. */
+  var GOOGLE_PENDING_KEY = 'ingobia_google_pending';
+  var GOOGLE_PENDING_TTL_MS = 10 * 60 * 1000;
+  function googleNonce() {
+    var bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.prototype.map.call(bytes, function (b) {
+      return b.toString(16).padStart(2, '0');
+    }).join('');
+  }
+  function validPending(pending) {
+    return Boolean(pending && typeof pending === 'object' &&
+      typeof pending.attemptId === 'string' && pending.attemptId.length >= 8 &&
+      typeof pending.nonce === 'string' && /^[a-f0-9]{32,}$/.test(pending.nonce) &&
+      pending.attemptId.slice(-pending.nonce.length) === pending.nonce &&
+      isFinite(Number(pending.startedAt)) &&
+      Number(pending.startedAt) <= Date.now() + 60000);
+  }
+  function readGooglePending() {
+    var candidates = [];
+    [localStorage, sessionStorage].forEach(function (store) {
+      try {
+        var pending = JSON.parse(store.getItem(GOOGLE_PENDING_KEY) || 'null');
+        if (validPending(pending)) candidates.push(pending);
+      } catch (e) { /* try the other store */ }
+    });
+    var urlAttempt = '';
+    try { urlAttempt = new URLSearchParams(location.search)['get']('googleAuth') || ''; } catch (e) { /* ignore */ }
+    if (!candidates.length) {
+      if (urlAttempt) clearGoogleUrl();
+      return null;
+    }
+    candidates.sort(function (a, b) { return Number(b.startedAt) - Number(a.startedAt); });
+    var pending = candidates[0];
+    if (urlAttempt && urlAttempt !== pending.attemptId) return null;
+    pending.role = pending.role === 'captain' ? 'captain' : 'customer';
+    pending.expired = Date.now() - Number(pending.startedAt) > GOOGLE_PENDING_TTL_MS;
+    return pending;
+  }
+  function writeGooglePending(pending) {
+    var value = JSON.stringify(pending);
+    [localStorage, sessionStorage].forEach(function (store) {
+      try { store.setItem(GOOGLE_PENDING_KEY, value); } catch (e) { /* other store remains */ }
+    });
+    try { localStorage.setItem('ingobia_google_used', '1'); } catch (e) { /* ignore */ }
+    try {
+      var url = new URL(location.href);
+      url.searchParams.set('googleAuth', pending.attemptId);
+      url.searchParams.set('googleRole', pending.role);
+      history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+    } catch (e) { /* storage mirror is the recovery path */ }
+  }
+  function clearGoogleUrl() {
+    try {
+      var url = new URL(location.href);
+      if (!url.searchParams.has('googleAuth')) return;
+      url.searchParams.delete('googleAuth');
+      url.searchParams.delete('googleRole');
+      url.searchParams.delete('googlePendingCreate');
+      history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+    } catch (e) { /* cosmetic */ }
+  }
+  function clearGooglePending() {
+    [sessionStorage, localStorage].forEach(function (store) {
+      try { store.removeItem(GOOGLE_PENDING_KEY); } catch (e) { /* ignore */ }
+    });
+    clearGoogleUrl();
+  }
+  function waitForGoogleFn(name) {
+    return new Promise(function (resolve) {
+      var tries = 0;
+      (function check() {
+        if (window[name]) { resolve(window[name]); return; }
+        tries += 1;
+        if (tries > 100) { resolve(null); return; }
+        setTimeout(check, 25);
+      })();
+    });
+  }
+  function isGoogleCancel(err) {
+    var code = String(err && err.code || '');
+    return code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request' ||
+      code === 'auth/user-cancelled' || code === 'google_cancelled';
+  }
+  function authErrorKey(err) {
+    if (!navigator.onLine || (err && err.code === 'offline')) return 'auth.offline';
+    var code = String(err && err.code || '');
+    if (code === 'account_banned' || code === 'google_account_suspended') return 'auth.banned';
+    if (code === 'google_account_exists' || code === 'google_identity_conflict' ||
+      code === 'google_email_mismatch' || code === 'google_email_unverified') return 'auth.emailTaken';
+    if (err && err.status >= 500) return 'auth.ourProblem';
+    return 'auth.failed';
+  }
+  function finishGoogleExchange(idToken, role) {
+    var attempt = function () {
+      return apiOnce('/api/auth/google', {
+        method: 'POST', body: { idToken: idToken, role: role }, timeoutMs: 15000,
+      });
+    };
+    return attempt().catch(function (err) {
+      if (err && (err.status >= 500 || err.code === 'timeout' || err.code === 'network')) {
+        return new Promise(function (resolve) { setTimeout(resolve, 700); }).then(attempt);
+      }
+      throw err;
+    }).then(function (data) {
+      if (!data || !data.user || !data.user.id) throw apiError(0, 'google_malformed_success');
+      adoptUser(data.user);
+      clearGooglePending();
+      return data.user;
+    });
+  }
+  function afterSignIn(user) {
+    authBusy = false;
+    authError = '';
+    if (user.role === 'captain' && user.verificationStatus &&
+      user.verificationStatus !== 'verified') {
+      authNotice = 'auth.captainPending';
+    } else if (profileIncomplete(user)) {
+      authNotice = 'auth.completeProfile';
+    } else {
+      authNotice = '';
+    }
+    showToast(t('auth.welcome'));
+    if (returnAfterAuth === 'order') {
+      returnAfterAuth = '';
+      draft.step = 3;
+      saveDraft();
+      showView('order');
+      renderOrder();
+      return;
+    }
+    if (returnAfterAuth === 'orders') {
+      returnAfterAuth = '';
+      openOrders();
+      return;
+    }
+    renderAccount();
+    showView('account');
+  }
+  function startGoogleSignIn() {
+    if (authBusy) return;
+    if (!authChoice) { showToast(t('auth.chooseFirst')); return; }
+    if (!navigator.onLine) { authError = 'auth.offline'; renderAuth(); return; }
+    authBusy = true;
+    authError = '';
+    authNotice = '';
+    saveDraft();
+    renderAuth();
+    var nonce = googleNonce();
+    var pending = {
+      attemptId: Date.now() + '-' + nonce, nonce: nonce,
+      startedAt: Date.now(), stage: 'starting', role: authChoice,
+      pendingCreate: returnAfterAuth === 'order', returnTo: 'v2',
+    };
+    writeGooglePending(pending);
+    waitForGoogleFn('ingobiaGoogleSignIn').then(function (signIn) {
+      if (!signIn) throw apiError(0, 'google/not-configured');
+      return signIn();
+    }).then(function (idToken) {
+      if (!idToken) {
+        /* تحويل كامل الصفحة يغادر الآن؛ المحاولة المخزنة تُستهلك عند العودة. */
+        pending.stage = 'redirecting';
+        writeGooglePending(pending);
+        return null;
+      }
+      return finishGoogleExchange(idToken, pending.role);
+    }).then(function (user) {
+      if (user) afterSignIn(user);
+    }).catch(function (err) {
+      authBusy = false;
+      clearGooglePending();
+      if (window.ingobiaGoogleSignOut) window.ingobiaGoogleSignOut().catch(function () {});
+      if (isGoogleCancel(err)) {
+        /* الإلغاء مش غلطة: رجوع صامت لنفس الشاشة والاختيار محفوظ. */
+        authError = '';
+        renderAuth();
+        return;
+      }
+      authError = authErrorKey(err);
+      renderAuth();
+    });
+  }
+  function consumeGoogleReturn() {
+    var pending = readGooglePending();
+    if (!pending) return Promise.resolve(false);
+    authChoice = pending.role;
+    if (pending.pendingCreate) returnAfterAuth = 'order';
+    if (pending.expired) {
+      clearGooglePending();
+      authError = 'auth.failed';
+      renderAuth();
+      showView('auth');
+      return Promise.resolve(true);
+    }
+    authBusy = true;
+    renderAuth();
+    showView('auth');
+    if (window.ingobiaGooglePreload) window.ingobiaGooglePreload();
+    return waitForGoogleFn('ingobiaGoogleRedirectToken').then(function (getToken) {
+      if (!getToken) throw apiError(0, 'google/not-configured');
+      return getToken();
+    }).then(function (idToken) {
+      if (!idToken) {
+        /* عودة بلا حساب مختار: إلغاء، رجوع صامت والاختيار محفوظ. */
+        authBusy = false;
+        clearGooglePending();
+        authError = '';
+        renderAuth();
+        return null;
+      }
+      return finishGoogleExchange(idToken, pending.role);
+    }).then(function (user) {
+      if (user) afterSignIn(user);
+      return true;
+    }).catch(function (err) {
+      authBusy = false;
+      clearGooglePending();
+      if (window.ingobiaGoogleSignOut) window.ingobiaGoogleSignOut().catch(function () {});
+      authError = isGoogleCancel(err) ? '' : authErrorKey(err);
+      renderAuth();
+      showView('auth');
+      return true;
+    });
+  }
+  function renderAuth() {
+    var state = pickState({ error: Boolean(authError), loading: authBusy });
+    authRegion.innerHTML =
+      '<div class="order-head"><button class="ghost-btn small" type="button" id="authBack"></button>' +
+      '<div><h1 data-x="title"></h1><small data-x="subtitle"></small></div></div>' +
+      '<div class="choice-grid auth-choices" role="group">' +
+      '<button type="button" class="choice auth-choice' + (authChoice === 'customer' ? ' active' : '') +
+      '" data-auth-choice="customer" aria-pressed="' + (authChoice === 'customer') + '"' +
+      (authBusy ? ' disabled' : '') + '><strong data-x="wantOrder"></strong><small data-x="wantOrderSub"></small></button>' +
+      '<button type="button" class="choice auth-choice' + (authChoice === 'captain' ? ' active' : '') +
+      '" data-auth-choice="captain" aria-pressed="' + (authChoice === 'captain') + '"' +
+      (authBusy ? ' disabled' : '') + '><strong data-x="wantCaptain"></strong><small data-x="wantCaptainSub"></small></button>' +
+      '</div>' +
+      (state === 'loading'
+        ? '<div class="state-card" role="status"><div class="spinner" aria-hidden="true"></div>' +
+          '<p><strong data-x="signingIn"></strong></p></div>'
+        : '<button class="big-btn google-btn" type="button" id="googleBtn"' +
+          (authChoice ? '' : ' disabled') + '><span data-x="google"></span></button>' +
+          '<p class="hint-line" data-x="googleNote"></p>' +
+          (authChoice ? '' : '<p class="hint-line" data-x="chooseFirst"></p>')) +
+      (state === 'error'
+        ? '<div class="state-card error-card" role="alert"><p><strong data-x="authError"></strong></p></div>'
+        : '') +
+      (authNotice ? '<p class="preview-note" data-x="authNotice"></p>' : '') +
+      '<p class="auth-links"><a href="/customer-terms" data-x="terms"></a>' +
+      '<a href="/privacy" data-x="privacy"></a></p>';
+    var fill = function (name, key) {
+      var el = authRegion.querySelector('[data-x="' + name + '"]');
+      if (el) el.textContent = t(key);
+    };
+    fill('title', 'auth.title');
+    fill('subtitle', 'auth.subtitle');
+    fill('wantOrder', 'auth.wantOrder');
+    fill('wantOrderSub', 'auth.wantOrderSub');
+    fill('wantCaptain', 'auth.wantCaptain');
+    fill('wantCaptainSub', 'auth.wantCaptainSub');
+    fill('signingIn', 'auth.signingIn');
+    fill('google', 'auth.google');
+    fill('googleNote', 'auth.googleNote');
+    fill('chooseFirst', 'auth.chooseFirst');
+    fill('authError', authError);
+    fill('authNotice', authNotice);
+    fill('terms', 'auth.terms');
+    fill('privacy', 'auth.privacy');
+    var back = authRegion.querySelector('#authBack');
+    back.textContent = t('auth.backHome');
+    back.addEventListener('click', function () { showView('home'); });
+    authRegion.querySelectorAll('[data-auth-choice]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        authChoice = el.getAttribute('data-auth-choice');
+        authError = '';
+        try { localStorage.setItem('ingobia-v2-auth-choice', authChoice); } catch (e) { /* ignore */ }
+        if (window.ingobiaGooglePreload) window.ingobiaGooglePreload();
+        renderAuth();
+      });
+    });
+    var googleBtn = authRegion.querySelector('#googleBtn');
+    if (googleBtn) googleBtn.addEventListener('click', startGoogleSignIn);
+  }
+  function openAuth(returnTo) {
+    returnAfterAuth = returnTo || '';
+    authError = '';
+    renderAuth();
+    showView('auth');
+    if (window.ingobiaGooglePreload) window.ingobiaGooglePreload();
+  }
+
+  function renderAccount() {
+    if (!currentUser) { openAuth(''); return; }
+    var user = currentUser;
+    accountRegion.innerHTML =
+      '<h1 data-x="title"></h1>' +
+      '<div class="state-card account-card"><p><strong data-x="name"></strong></p>' +
+      '<p class="sub" data-x="role"></p><p class="sub" data-x="stay"></p>' +
+      (authNotice ? '<p class="preview-note" data-x="notice"></p>' : '') +
+      '<button class="big-btn" type="button" id="accountOrders"></button>' +
+      '<a class="ghost-btn link-btn" href="/" data-x="openCurrent"></a>' +
+      '<button class="ghost-btn" type="button" id="signOutBtn"></button></div>' +
+      supportBoxHtml('');
+    accountRegion.querySelector('[data-x="title"]').textContent = t('account.title');
+    accountRegion.querySelector('[data-x="name"]').textContent = user.name || '';
+    accountRegion.querySelector('[data-x="role"]').textContent = roleLabel(user);
+    accountRegion.querySelector('[data-x="stay"]').textContent = t('account.staySignedIn');
+    var notice = accountRegion.querySelector('[data-x="notice"]');
+    if (notice) notice.textContent = t(authNotice);
+    var ordersBtn = accountRegion.querySelector('#accountOrders');
+    ordersBtn.textContent = t('orders.title');
+    ordersBtn.addEventListener('click', openOrders);
+    accountRegion.querySelector('[data-x="openCurrent"]').textContent = t('account.openCurrent');
+    var outBtn = accountRegion.querySelector('#signOutBtn');
+    outBtn.textContent = t('account.signOut');
+    outBtn.addEventListener('click', function () {
+      outBtn.disabled = true;
+      apiOnce('/api/auth/logout', { method: 'POST', body: {} }).catch(function () {})
+        .then(function () {
+          clearLocalSession();
+          clearGooglePending();
+          if (window.ingobiaGoogleSignOut) window.ingobiaGoogleSignOut().catch(function () {});
+          authNotice = '';
+          showToast(t('account.signedOut'));
+          showView('home');
+        });
+    });
+    bindSupportBox(accountRegion, '');
+  }
+  function openAccount() {
+    if (currentUser) { renderAccount(); showView('account'); return; }
+    if (!sessionChecked) {
+      authBusy = true;
+      renderAuth();
+      showView('auth');
+      loadSession().then(function (user) {
+        authBusy = false;
+        if (user) { renderAccount(); showView('account'); }
+        else renderAuth();
+      });
+      return;
+    }
+    openAuth('');
+  }
+
+  function serviceName(type) {
+    return t(type === 'purchase' ? 'service.buy.name'
+      : type === 'pickup_delivery' ? 'service.deliver.name' : 'service.ride.name');
+  }
+  function statusKey(status) {
+    return {
+      published: 'status.published',
+      offers_available: 'status.offersAvailable',
+      negotiating: 'status.negotiating',
+      awaiting_customer_approval: 'status.awaitingApproval',
+      captain_selected: 'status.captainSelected',
+      en_route_pickup: 'status.enRoutePickup',
+      arrived_pickup: 'status.arrivedPickup',
+      awaiting_price_approval: 'status.awaitingPrice',
+      purchased_or_received: 'status.purchased',
+      en_route_customer: 'status.enRouteCustomer',
+      delivered: 'status.delivered',
+      completed: 'status.completed',
+      cancelled: 'status.cancelled',
+      disputed: 'status.disputed',
+    }[status] || 'status.unknown';
+  }
+  function stageOf(status) {
+    if (status === 'published') return 1;
+    if (['offers_available', 'negotiating', 'awaiting_customer_approval'].indexOf(status) !== -1) return 2;
+    if (['captain_selected', 'en_route_pickup', 'arrived_pickup', 'awaiting_price_approval'].indexOf(status) !== -1) return 3;
+    if (['purchased_or_received', 'en_route_customer', 'delivered'].indexOf(status) !== -1) return 4;
+    if (status === 'completed') return 5;
+    return 0;
+  }
+  function formatWhen(iso) {
+    if (!iso) return '';
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return '';
+    try {
+      return new Intl.DateTimeFormat('ar-EG', {
+        timeZone: 'Africa/Cairo', day: 'numeric', month: 'long',
+        hour: 'numeric', minute: '2-digit',
+      }).format(date);
+    } catch (e) { return ''; }
+  }
+  function loadingCard(key, slow) {
+    return '<div class="state-card" role="status"><div class="spinner" aria-hidden="true"></div>' +
+      '<p><strong>' + esc(t(key)) + '</strong></p>' +
+      (slow ? '<p class="slow">' + esc(t('state.slow')) + '</p>' : '') +
+      '<div class="skeleton" aria-hidden="true"><div></div><div></div></div></div>';
+  }
+  function errorCard(titleKey, retryId) {
+    return '<div class="state-card error-card" role="alert"><p><strong>' + esc(t(titleKey)) +
+      '</strong></p><p class="sub">' + esc(t('state.errorSub')) + '</p>' +
+      '<button class="retry-btn" type="button" id="' + retryId + '">' + esc(t('action.retry')) + '</button></div>';
+  }
+
+  function renderOrders() {
+    var s = ordersState;
+    var state = pickState({
+      error: Boolean(s.error) && !s.rows,
+      loading: s.loading && !s.rows,
+      empty: Boolean(s.rows && !s.rows.length),
+    });
+    var body = '<div class="order-head"><div><h1>' + esc(t('orders.title')) + '</h1></div>' +
+      '<button class="ghost-btn small" type="button" id="ordersRefresh">' + esc(t('orders.refresh')) + '</button></div>';
+    if (s.offline && s.rows) body += '<p class="preview-note">' + esc(t('orders.offline')) + '</p>';
+    if (state === 'loading') body += loadingCard('orders.loading', s.slow);
+    else if (state === 'error') body += errorCard(s.error, 'ordersRetry');
+    else if (state === 'empty') {
+      body += '<div class="state-card"><p><strong>' + esc(t('orders.emptyTitle')) +
+        '</strong></p><p class="sub">' + esc(t('orders.emptySub')) + '</p></div>';
+    } else if (s.rows) {
+      body += '<div class="orders-list">' + s.rows.map(function (order) {
+        var fare = order.finalFare || order.proposedFare;
+        return '<button type="button" class="order-card" data-order-id="' + esc(order.id) + '">' +
+          '<span class="order-card-top"><strong>' + esc(serviceName(order.type)) + '</strong>' +
+          '<span class="status-chip">' + esc(t(statusKey(order.status))) + '</span></span>' +
+          '<span class="order-card-sub">' + esc(order.pickupAddress || '') + '</span>' +
+          '<span class="order-card-sub">' + esc(t('orders.fare')) + ': ' + esc(fare) + ' ' +
+          esc(t('order.currency')) + ' — ' + esc(t('orders.lastUpdate')) + ' ' +
+          esc(formatWhen(order.updatedAt)) + '</span></button>';
+      }).join('') + '</div>';
+    }
+    if (statusState.id) body += '<div id="statusDetail"></div>';
+    ordersRegion.innerHTML = body;
+    var refresh = ordersRegion.querySelector('#ordersRefresh');
+    if (refresh) refresh.addEventListener('click', function () { loadOrders(true); });
+    var retry = ordersRegion.querySelector('#ordersRetry');
+    if (retry) retry.addEventListener('click', function () { loadOrders(true); });
+    ordersRegion.querySelectorAll('[data-order-id]').forEach(function (el) {
+      el.addEventListener('click', function () { openStatus(el.getAttribute('data-order-id')); });
+    });
+    if (statusState.id) renderStatus();
+  }
+  function loadOrders(manual) {
+    if (ordersState.loading) return Promise.resolve();
+    ordersState.loading = true;
+    ordersState.error = '';
+    ordersState.slow = false;
+    renderOrders();
+    var slowTimer = setTimeout(function () {
+      if (ordersState.loading && !ordersState.rows) {
+        ordersState.slow = true;
+        renderOrders();
+      }
+    }, 8000);
+    return api('/api/orders/mine').then(function (data) {
+      clearTimeout(slowTimer);
+      ordersState.loading = false;
+      ordersState.offline = false;
+      ordersState.rows = (data && data.orders) || [];
+      renderOrders();
+    }).catch(function (err) {
+      clearTimeout(slowTimer);
+      ordersState.loading = false;
+      if (err && (err.status === 401 || err.status === 403)) {
+        openAuth('orders');
+        return;
+      }
+      ordersState.offline = !navigator.onLine || (err && err.code === 'offline');
+      ordersState.error = ordersState.offline ? 'orders.offline' : 'orders.errorTitle';
+      renderOrders();
+      if (manual) showToast(t(ordersState.error));
+    });
+  }
+  function openOrders() {
+    showView('orders');
+    if (!currentUser && !sessionChecked) {
+      ordersState.loading = true;
+      renderOrders();
+      loadSession().then(function (user) {
+        ordersState.loading = false;
+        if (user) loadOrders(false);
+        else openAuth('orders');
+      });
+      return;
+    }
+    if (!currentUser) { openAuth('orders'); return; }
+    loadOrders(false);
+  }
+
+  function supportBoxHtml(orderId) {
+    return '<section class="state-card support-card"><h2>' + esc(t('support.title')) + '</h2>' +
+      '<p class="sub">' + esc(t('support.hint')) + '</p>' +
+      (statusState.supportDone
+        ? '<p class="preview-note" role="status">' + esc(t('support.sent')) + '</p>'
+        : '<label class="field"><span>' + esc(t('support.callUs')) + '</span>' +
+          '<textarea id="supportText" rows="3" maxlength="4000" placeholder="' +
+          esc(t('support.placeholder')) + '">' + esc(statusState.supportText) + '</textarea></label>' +
+          (statusState.supportError
+            ? '<p class="field-error" role="alert">' + esc(t(statusState.supportError)) + '</p>' : '') +
+          '<button class="big-btn" type="button" id="supportSend"' +
+          (statusState.supportBusy ? ' disabled' : '') + '>' +
+          esc(t(statusState.supportBusy ? 'support.sending' : 'support.send')) + '</button>') +
+      '</section>';
+  }
+  function bindSupportBox(root, orderId) {
+    var area = root.querySelector('#supportText');
+    if (area) area.addEventListener('input', function () { statusState.supportText = area.value; });
+    var send = root.querySelector('#supportSend');
+    if (!send) return;
+    send.addEventListener('click', function () {
+      var text = String(statusState.supportText || '').trim();
+      if (text.length < 2) {
+        statusState.supportError = 'support.needText';
+        if (orderId) renderStatus(); else renderAccount();
+        return;
+      }
+      if (!navigator.onLine) {
+        statusState.supportError = 'support.failed';
+        if (orderId) renderStatus(); else renderAccount();
+        return;
+      }
+      statusState.supportBusy = true;
+      statusState.supportError = '';
+      if (orderId) renderStatus(); else renderAccount();
+      api('/api/support/threads', {
+        method: 'POST',
+        body: {
+          subject: t(orderId ? 'support.aboutOrder' : 'support.general'),
+          body: text, category: 'general', orderId: orderId || null,
+        },
+      }).then(function () {
+        statusState.supportBusy = false;
+        statusState.supportDone = true;
+        statusState.supportText = '';
+        if (orderId) renderStatus(); else renderAccount();
+      }).catch(function () {
+        statusState.supportBusy = false;
+        statusState.supportError = 'support.failed';
+        if (orderId) renderStatus(); else renderAccount();
+      });
+    });
+  }
+
+  function offersHtml(order) {
+    var offers = (order.offers || []).filter(function (offer) {
+      return offer.status === 'pending' || offer.status === 'expired';
+    });
+    var decidable = ['published', 'offers_available', 'negotiating', 'awaiting_customer_approval']
+      .indexOf(order.status) !== -1;
+    if (!decidable && !offers.length) return '';
+    var html = '<section class="offers"><h2>' + esc(t('offers.title')) + '</h2>';
+    if (!offers.length) {
+      html += '<div class="state-card"><p>' + esc(t('offers.none')) + '</p></div>';
+    }
+    html += offers.map(function (offer) {
+      var captain = offer.captain || {};
+      var stats = captain.stats || {};
+      var expired = offer.status === 'expired';
+      var busy = statusState.busyOffer === offer.id;
+      var facts = [];
+      if (Number(stats.completedOrders || 0) > 0) {
+        facts.push(stats.completedOrders + ' ' + t('offers.completedOrders'));
+      } else {
+        facts.push(t('offers.newCaptain'));
+      }
+      if (Number(stats.ratingsCount || 0) >= 3 && stats.averageRating) {
+        facts.push(t('offers.rating') + ' ' + stats.averageRating);
+      }
+      return '<div class="state-card offer-card"><div class="order-card-top">' +
+        '<strong>' + esc(captain.name || t('status.captainIs')) + '</strong>' +
+        '<span class="fare-big">' + esc(offer.fare) + ' ' + esc(t('order.currency')) + '</span></div>' +
+        '<p class="sub">' + esc(facts.join(' — ')) + '</p>' +
+        (offer.customerTotalBeforeFareCredit && order.type === 'purchase'
+          ? '<p class="sub">' + esc(t('offers.total')) + ': ' +
+            esc(offer.customerTotalBeforeFareCredit) + ' ' + esc(t('order.currency')) + '</p>' : '') +
+        (expired
+          ? '<p class="hint-line">' + esc(t('offers.expired')) + '</p>'
+          : decidable
+            ? '<div class="offer-actions">' +
+              '<button class="big-btn" type="button" data-accept-offer="' + esc(offer.id) + '"' +
+              (statusState.busyOffer ? ' disabled' : '') + '>' +
+              esc(t(busy ? 'offers.busy' : 'offers.accept')) + '</button>' +
+              '<button class="ghost-btn" type="button" data-reject-offer="' + esc(offer.id) + '"' +
+              (statusState.busyOffer ? ' disabled' : '') + '>' + esc(t('offers.reject')) + '</button></div>'
+            : '') +
+        '</div>';
+    }).join('');
+    return html + '</section>';
+  }
+  function renderStatus() {
+    var host = ordersRegion.querySelector('#statusDetail');
+    if (!host) return;
+    var s = statusState;
+    var state = pickState({
+      error: Boolean(s.error) && !s.order,
+      loading: s.loading && !s.order,
+    });
+    if (state === 'loading') { host.innerHTML = loadingCard('status.loading', s.slow); return; }
+    if (state === 'error') {
+      host.innerHTML = errorCard(s.error, 'statusRetry');
+      var retry = host.querySelector('#statusRetry');
+      if (retry) retry.addEventListener('click', function () { loadStatus(true); });
+      return;
+    }
+    if (!s.order) { host.innerHTML = ''; return; }
+    var order = s.order;
+    var stage = stageOf(order.status);
+    var stageTitles = ['status.stage1', 'status.stage2', 'status.stage3', 'status.stage4', 'status.stage5'];
+    var html = '<section class="status-detail"><div class="order-head"><div>' +
+      '<h2>' + esc(t('status.title')) + ' — ' + esc(serviceName(order.type)) + '</h2>' +
+      '<small>' + esc(t('orders.lastUpdate')) + ' ' + esc(formatWhen(order.updatedAt)) + '</small></div>' +
+      '<button class="ghost-btn small" type="button" id="statusRefresh">' + esc(t('orders.refresh')) + '</button></div>';
+    if (s.offline) html += '<p class="preview-note">' + esc(t('status.offlineKeep')) + '</p>';
+    if (s.error) html += '<p class="preview-note" role="alert">' + esc(t(s.error)) + '</p>';
+    html += '<ol class="stage-list">' + stageTitles.map(function (key, i) {
+      var n = i + 1;
+      var cls = stage && n < stage ? 'done' : n === stage ? 'current' : '';
+      return '<li class="' + cls + '"' + (n === stage ? ' aria-current="step"' : '') +
+        '><span class="stage-dot" aria-hidden="true">' + (stage && n < stage ? icon('check') : n) +
+        '</span><span>' + esc(t(key)) + '</span></li>';
+    }).join('') + '</ol>';
+    html += '<div class="state-card"><p><strong>' + esc(t(statusKey(order.status))) + '</strong></p>';
+    if (order.captain && order.captain.name) {
+      html += '<p class="sub">' + esc(t('status.captainIs')) + ': ' + esc(order.captain.name) + '</p>';
+    }
+    html += '<p class="sub">' + esc(t(order.finalFare ? 'status.finalFare' : 'status.yourFare')) +
+      ': ' + esc(order.finalFare || order.proposedFare) + ' ' + esc(t('order.currency')) + '</p>';
+    if (order.type === 'purchase') {
+      html += '<p class="sub">' + esc(t('status.purchaseLimitLine')) + ': ' +
+        esc(order.purchaseLimit) + ' ' + esc(t('order.currency')) + '</p>';
+    }
+    html += '<p class="sub">' + esc(order.pickupAddress || '') + '</p>' +
+      '<p class="sub">' + esc(order.dropoffAddress || '') + '</p></div>';
+    html += offersHtml(order);
+    html += supportBoxHtml(order.id);
+    html += '</section>';
+    host.innerHTML = html;
+    var refresh = host.querySelector('#statusRefresh');
+    if (refresh) refresh.addEventListener('click', function () { loadStatus(true); });
+    host.querySelectorAll('[data-accept-offer]').forEach(function (el) {
+      el.addEventListener('click', function () { decideOffer(el.getAttribute('data-accept-offer'), true); });
+    });
+    host.querySelectorAll('[data-reject-offer]').forEach(function (el) {
+      el.addEventListener('click', function () { decideOffer(el.getAttribute('data-reject-offer'), false); });
+    });
+    bindSupportBox(host, order.id);
+  }
+  function decideOffer(offerId, accept) {
+    if (statusState.busyOffer) return;
+    statusState.busyOffer = offerId;
+    statusState.error = '';
+    renderStatus();
+    api('/api/orders/' + encodeURIComponent(statusState.id) + (accept ? '/accept-offer' : '/reject-offer'), {
+      method: 'POST', body: { offerId: offerId },
+    }).then(function (data) {
+      statusState.busyOffer = '';
+      if (data && data.order) statusState.order = data.order;
+      if (accept) showToast(t('offers.chosen'));
+      renderStatus();
+      loadOrders(false);
+    }).catch(function () {
+      statusState.busyOffer = '';
+      statusState.error = 'offers.failed';
+      renderStatus();
+      loadStatus(false);
+    });
+  }
+  function stopStatusPoll() {
+    if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+  }
+  function scheduleStatusPoll() {
+    stopStatusPoll();
+    if (!statusState.id || !statusState.order) return;
+    if (['completed', 'cancelled'].indexOf(statusState.order.status) !== -1) return;
+    statusTimer = setTimeout(function () {
+      if (document.hidden || ordersRegion.hidden) { scheduleStatusPoll(); return; }
+      loadStatus(false);
+    }, 15000);
+  }
+  function loadStatus(manual) {
+    if (!statusState.id || statusState.loading) return Promise.resolve();
+    statusState.loading = true;
+    if (manual) statusState.error = '';
+    statusState.slow = false;
+    renderStatus();
+    var slowTimer = setTimeout(function () {
+      if (statusState.loading && !statusState.order) {
+        statusState.slow = true;
+        renderStatus();
+      }
+    }, 8000);
+    return api('/api/orders/' + encodeURIComponent(statusState.id)).then(function (data) {
+      clearTimeout(slowTimer);
+      statusState.loading = false;
+      statusState.offline = false;
+      statusState.error = '';
+      statusState.order = (data && data.order) || null;
+      renderStatus();
+      scheduleStatusPoll();
+    }).catch(function (err) {
+      clearTimeout(slowTimer);
+      statusState.loading = false;
+      if (err && (err.status === 401 || err.status === 403)) {
+        openAuth('orders');
+        return;
+      }
+      statusState.offline = !navigator.onLine || (err && err.code === 'offline');
+      statusState.error = statusState.offline && statusState.order
+        ? '' : statusState.offline ? 'orders.offline' : 'status.errorTitle';
+      renderStatus();
+      scheduleStatusPoll();
+    });
+  }
+  function openStatus(orderId) {
+    statusState.id = orderId;
+    statusState.order = null;
+    statusState.error = '';
+    statusState.supportDone = false;
+    statusState.supportError = '';
+    lastOrderId = orderId;
+    try { localStorage.setItem('ingobia-v2-last-order', orderId); } catch (e) { /* ignore */ }
+    showView('orders');
+    renderOrders();
+    loadStatus(false);
+    var host = ordersRegion.querySelector('#statusDetail');
+    if (host) host.scrollIntoView({ block: 'start' });
+  }
+  window.INGOBIA_V2.openAuth = openAuth;
+  window.INGOBIA_V2.openOrders = openOrders;
+  window.INGOBIA_V2.openStatus = openStatus;
+  window.INGOBIA_V2.stageOf = stageOf;
+  window.INGOBIA_V2.statusKey = statusKey;
+
+  load();
+  var params = new URLSearchParams(location.search);
+  var wanted = params['get']('service');
+  var wantedView = params['get']('view');
+  var wantedOrder = params['get']('order');
+  consumeGoogleReturn().then(function (handled) {
+    if (handled) return;
+    var hasSessionHint = false;
+    try { hasSessionHint = localStorage.getItem('s') === '1'; } catch (e) { /* ignore */ }
+    var restore = hasSessionHint ? loadSession() : Promise.resolve(null);
+    return restore.then(function () {
+      if (wanted === 'ride' || wanted === 'purchase' || wanted === 'pickup_delivery') {
+        openOrder(wanted);
+      } else if (wantedOrder) {
+        if (currentUser) openStatus(wantedOrder);
+        else openAuth('orders');
+      } else if (wantedView === 'orders') {
+        openOrders();
+      } else if (wantedView === 'auth' || wantedView === 'account') {
+        openAccount();
+      }
+    });
+  });
+  window.addEventListener('online', function () {
+    if (!ordersRegion.hidden && statusState.id) loadStatus(false);
+    else if (!ordersRegion.hidden) loadOrders(false);
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && !ordersRegion.hidden && statusState.id) loadStatus(false);
+  });
 })();
