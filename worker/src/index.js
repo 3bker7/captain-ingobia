@@ -5424,6 +5424,40 @@ class ApiContext {
     }
     return state;
   }
+  // Atomic guard for the verify UPDATE itself (Node parity): every
+  // required document's CURRENT row (latest non-superseded; legacy
+  // national_id only while no explicit front exists) must be approved
+  // and unexpired at the instant of the update, so a replacement
+  // landing between the pre-check awaits and the update can never
+  // produce verified-with-pending.
+  captainDocumentsApprovedCondition(captain,now){
+    const params=[];
+    const currentApproved=(type,tag)=>{
+      params.push(type,now);
+      return `EXISTS (SELECT 1 FROM captain_documents ${tag}
+        WHERE ${tag}.captain_id=users.id AND ${tag}.document_type=?
+          AND ${tag}.status='approved'
+          AND (${tag}.expires_at IS NULL OR ${tag}.expires_at>?)
+          AND NOT EXISTS (SELECT 1 FROM captain_documents ${tag}n
+            WHERE ${tag}n.captain_id=${tag}.captain_id
+              AND ${tag}n.document_type=${tag}.document_type
+              AND ${tag}n.status<>'superseded'
+              AND (${tag}n.created_at>${tag}.created_at
+                OR (${tag}n.created_at=${tag}.created_at AND ${tag}n.id>${tag}.id))))`;
+    };
+    const parts=this.requiredCaptainDocuments(captain.vehicle_type).map((type,i)=>{
+      const legacy=Object.keys(CAPTAIN_LEGACY_DOCUMENT_ALIASES)
+        .find(key=>CAPTAIN_LEGACY_DOCUMENT_ALIASES[key]===type);
+      if(!legacy)return currentApproved(type,`d${i}`);
+      const explicit=currentApproved(type,`d${i}`);
+      params.push(type);
+      const noExplicit=`NOT EXISTS (SELECT 1 FROM captain_documents x${i}
+        WHERE x${i}.captain_id=users.id AND x${i}.document_type=?
+          AND x${i}.status<>'superseded')`;
+      return `(${explicit} OR (${noExplicit} AND ${currentApproved(legacy,`l${i}`)}))`;
+    });
+    return{sql:parts.join(' AND '),params};
+  }
   // Activity-rank history (Node parity): recorded when the level CHANGES
   // after a completed order; tracking starts at deployment (migration
   // 0043), first completion afterwards records the then-current level as
@@ -13329,10 +13363,19 @@ export async function handleRequest(request, env = {}) {
         const note = String(body.note || '').trim().slice(0, 500);
         if (action !== 'verify' && note.length < 3) throw httpError(422, 'اكتب سبب الرفض أو التعديل المطلوب');
         const next = action === 'verify' ? 'verified' : action === 'reject-verification' ? 'rejected' : 'changes_requested';
+        const reviewedAt = nowIso();
+        const guard = next === 'verified' ? ctx.captainDocumentsApprovedCondition(target, reviewedAt) : null;
         const changed = await ctx.db.run(
           `UPDATE users SET verification_status=?, verification_note=?, verification_reviewed_at=?, verification_reviewed_by=?
-           WHERE id=? AND verification_status='pending'`, next, note || null, nowIso(), user.id, userId);
-        if (!changesOf(changed)) throw httpError(409, 'لا يوجد طلب تحقق بانتظار المراجعة');
+           WHERE id=? AND verification_status='pending'${guard ? ` AND ${guard.sql}` : ''}`,
+          next, note || null, reviewedAt, user.id, userId, ...(guard ? guard.params : []));
+        if (!changesOf(changed)) {
+          // A required document was replaced/expired between the
+          // pre-check and this atomic update (or the request moved):
+          // re-assert so the precise incomplete error surfaces.
+          if (next === 'verified') await ctx.assertCaptainDocumentsApproved(target);
+          throw httpError(409, 'لا يوجد طلب تحقق بانتظار المراجعة');
+        }
         if (next !== 'verified') await ctx.invalidatePendingCaptainOffers(userId);
         await ctx.notify(userId, next === 'verified' ? 'تم اعتماد حسابك ككابتن' : next === 'rejected' ? 'لم يتم اعتماد التحقق' : 'مطلوب تعديل بيانات التحقق', note || 'يمكنك الآن استقبال الطلبات.');
         if (next === 'verified') await ctx.maybeGrantReferral(userId);
