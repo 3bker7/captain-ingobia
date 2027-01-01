@@ -302,3 +302,26 @@ button:active,a:active{transform:scale(.98)}
   .chat-bubble{max-width:94%}
   .chat-composer{bottom:60px}
 }
+
+.market-card{
+  background:var(--surface);border:1px solid var(--border);border-radius:18px;
+  padding:14px;margin:14px 0;box-shadow:var(--shadow);min-width:0;
+  animation:rise 160ms ease-out;
+}
+.market-card h2{font-size:20px;line-height:1.4;margin:0 0 8px}
+.market-card p{margin:6px 0;overflow-wrap:anywhere}
+.market-steps{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.market-steps li{
+  background:var(--surface-2);border:1px solid var(--border);border-radius:14px;
+  padding:10px 12px;min-height:48px;display:flex;align-items:center;overflow-wrap:anywhere;
+}
+.faq{border-top:1px solid var(--border)}
+.faq summary{
+  min-height:48px;display:flex;align-items:center;cursor:pointer;
+  font-weight:800;padding:8px 0;overflow-wrap:anywhere;
+}
+.faq p{color:var(--muted);margin:0 0 12px}
+@media (max-width:360px){
+  .market-card{padding:12px}
+  .market-card h2{font-size:19px}
+}

@@ -21,12 +21,28 @@
   <main id="main">
    <div id="homeRegion">
     <p class="preview-note" data-copy="home.previewNote"></p>
-    <h1 data-copy="home.title"></h1>
-    <p class="subtitle" data-copy="home.subtitle"></p>
+    <h1 data-copy="brand.tagline"></h1>
+    <p class="subtitle" data-copy="market.heroSub"></p>
 
     <section id="stateRegion" aria-live="polite"></section>
 
     <section class="services" id="services" hidden></section>
+
+    <section class="market-card" aria-labelledby="howTitle">
+      <h2 id="howTitle" data-copy="market.howTitle"></h2>
+      <ol class="market-steps">
+        <li data-copy="market.how1"></li>
+        <li data-copy="market.how2"></li>
+        <li data-copy="market.how3"></li>
+      </ol>
+    </section>
+
+    <section class="market-card" aria-labelledby="fareTitle">
+      <h2 id="fareTitle" data-copy="market.fareTitle"></h2>
+      <p data-copy="market.fareMin"></p>
+      <p data-copy="market.fareSeparate"></p>
+      <p data-copy="market.fareFee"></p>
+    </section>
 
     <section class="actions">
       <button class="action primary" id="installBtn" type="button">
@@ -38,6 +54,22 @@
         <span><strong data-copy="action.captain"></strong><small data-copy="action.captainSub"></small></span>
       </button>
       <p class="install-msg" id="installMsg" role="status"></p>
+    </section>
+
+    <section class="market-card" aria-labelledby="trustTitle">
+      <h2 id="trustTitle" data-copy="market.trustTitle"></h2>
+      <p data-copy="market.trustDocs"></p>
+      <p data-copy="market.trustGender"></p>
+      <p data-copy="market.trustSupport"></p>
+    </section>
+
+    <section class="market-card" aria-labelledby="faqTitle">
+      <h2 id="faqTitle" data-copy="market.faqTitle"></h2>
+      <details class="faq"><summary data-copy="market.faqFareQ"></summary><p data-copy="market.faqFareA"></p></details>
+      <details class="faq"><summary data-copy="market.faqBuyQ"></summary><p data-copy="market.faqBuyA"></p></details>
+      <details class="faq"><summary data-copy="market.faqPayQ"></summary><p data-copy="market.faqPayA"></p></details>
+      <details class="faq"><summary data-copy="market.faqMotoQ"></summary><p data-copy="market.faqMotoA"></p></details>
+      <details class="faq"><summary data-copy="market.faqCaptainQ"></summary><p data-copy="market.faqCaptainA"></p><p data-copy="market.faqCaptainNote"></p></details>
     </section>
 
     <p class="footer-note" data-copy="footer.note"></p>
