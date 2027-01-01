@@ -31,7 +31,8 @@ for (const [key, value] of Object.entries(copy)) {
 
 const appJs = fs.readFileSync(path.join(root, 'public/v2/app.js'), 'utf8');
 const indexHtml = fs.readFileSync(path.join(root, 'public/v2/index.html'), 'utf8');
-for (const match of appJs.matchAll(/t\('([^']+)'\)/g)) {
+// Word-boundary t( only: createElement('a') is not a copy lookup.
+for (const match of appJs.matchAll(/(?<![\w.])t\('([^']+)'\)/g)) {
   if (!(match[1] in copy)) errors.push(`missing copy key used in app.js: ${match[1]}`);
 }
 for (const match of indexHtml.matchAll(/data-copy(?:-aria)?="([^"]+)"/g)) {

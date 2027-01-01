@@ -603,8 +603,10 @@ const STAFF_PLACEHOLDER = STAFF_ASSET_PLACEHOLDER;
 
 function normalizeAssetRefs(text) {
   return text
-    .replace(/\/(?:assets\/app\.[a-f0-9]{12}\.min\.js|app\.js)/g, APP_ASSET_PLACEHOLDER)
-    .replace(/\/(?:assets\/styles\.[a-f0-9]{12}\.min\.css|styles\.css)/g, CSS_ASSET_PLACEHOLDER)
+    // Root shell only: /v2/app.js and /v2/styles.css are their own files,
+    // never the hashed legacy bundle, so a preceding path segment blocks it.
+    .replace(/(?<![\w/-])\/(?:assets\/app\.[a-f0-9]{12}\.min\.js|app\.js)/g, APP_ASSET_PLACEHOLDER)
+    .replace(/(?<![\w/-])\/(?:assets\/styles\.[a-f0-9]{12}\.min\.css|styles\.css)/g, CSS_ASSET_PLACEHOLDER)
     .replace(/\/(?:assets\/legal\.[a-f0-9]{12}\.min\.js|assets\/legal\.__HASH__\.min\.js)/g, LEGAL_PLACEHOLDER)
     .replace(/\/(?:assets\/admin-legacy\.[a-f0-9]{12}\.min\.js|assets\/admin-legacy\.__HASH__\.min\.js)/g, ADMIN_PLACEHOLDER)
     .replace(/\/(?:assets\/staff\.[a-f0-9]{12}\.min\.js|assets\/staff\.__HASH__\.min\.js)/g, STAFF_PLACEHOLDER);

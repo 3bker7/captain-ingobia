@@ -70,24 +70,61 @@
     toastTimer = setTimeout(function () { toast.hidden = true; }, 2600);
   }
 
+  /* تثبيت صادق: الزر يظهر فقط لما المتصفح يعرض التثبيت فعلًا
+     (beforeinstallprompt)، ومن غيره إرشاد يدوي حسب الجهاز،
+     والمثبت أصلًا لا يُعرض عليه زر وهمي. */
   var deferredInstall = null;
-  window.addEventListener('beforeinstallprompt', function (event) {
-    event.preventDefault();
-    deferredInstall = event;
-  });
+  var installBtn = document.getElementById('installBtn');
   var installMsg = document.getElementById('installMsg');
-  document.getElementById('installBtn').addEventListener('click', function () {
-    if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) {
+  function isInstalledApp() {
+    return Boolean((window.matchMedia
+      && window.matchMedia('(display-mode: standalone)').matches)
+      || window.navigator.standalone);
+  }
+  function isAppleTouchDevice() {
+    var ua = window.navigator.userAgent || '';
+    return /iphone|ipad|ipod/i.test(ua)
+      || (window.navigator.platform === 'MacIntel'
+        && window.navigator.maxTouchPoints > 1);
+  }
+  function renderInstall() {
+    if (isInstalledApp()) {
+      installBtn.hidden = true;
       installMsg.textContent = t('action.installDone');
       return;
     }
-    if (!deferredInstall) {
-      installMsg.textContent = t('action.installManual');
-      return;
-    }
-    deferredInstall.prompt();
-    deferredInstall.userChoice.then(function () { deferredInstall = null; });
+    installBtn.hidden = !deferredInstall;
+    installMsg.textContent = deferredInstall ? ''
+      : t(isAppleTouchDevice() ? 'action.installIos' : 'action.installManual');
+  }
+  window.addEventListener('beforeinstallprompt', function (event) {
+    event.preventDefault();
+    deferredInstall = event;
+    renderInstall();
   });
+  window.addEventListener('appinstalled', function () {
+    deferredInstall = null;
+    installBtn.hidden = true;
+    installMsg.textContent = t('action.installDone');
+  });
+  installBtn.addEventListener('click', function () {
+    if (!deferredInstall) { renderInstall(); return; }
+    var promptEvent = deferredInstall;
+    deferredInstall = null;
+    installBtn.hidden = true;
+    promptEvent.prompt();
+    promptEvent.userChoice.then(function (choice) {
+      installMsg.textContent = t(choice && choice.outcome === 'accepted'
+        ? 'action.installStarted' : 'action.installDismissed');
+    }).catch(function () { renderInstall(); });
+  });
+  renderInstall();
+  if ('serviceWorker' in window.navigator
+    && window.location.protocol.indexOf('http') === 0) {
+    window.navigator.serviceWorker.register('/sw.js').catch(function () {
+      /* التثبيت اليدوي يفضل متاحًا لو التسجيل فشل */
+    });
+  }
 
   document.getElementById('captainBtn').addEventListener('click', function () {
     if (window.INGOBIA_V2.openCaptain) window.INGOBIA_V2.openCaptain();
@@ -2445,6 +2482,7 @@
   var acctState = {
     loading: false, error: '', offline: false, slow: false, sessions: null,
     busy: '', formError: '', deleteError: '', deleteText: '', deletePassword: '',
+    exportError: '', exportPassword: '',
     form: { name: '', phone: '', gender: '' },
   };
   function openAcct() {
@@ -2456,6 +2494,8 @@
     };
     acctState.formError = '';
     acctState.deleteError = '';
+    acctState.exportError = '';
+    acctState.exportPassword = '';
     showView('acct');
     renderAcct();
     loadSessions();
@@ -2544,6 +2584,20 @@
       }
     }
     body += '</section>';
+    body += '<section class="state-card close-card"><h2>' +
+      esc(t('acct.exportTitle')) + '</h2>' +
+      '<p class="sub">' + esc(t('acct.exportSub')) + '</p>' +
+      '<details class="faq"><summary>' + esc(t('acct.exportHelpQ')) +
+      '</summary><p>' + esc(t('acct.exportHelpA')) + '</p><p>' +
+      esc(t('acct.exportHelpB')) + '</p></details>' +
+      '<label class="field"><span>' + esc(t('acct.exportPassword')) + '</span>' +
+      '<input id="acctExportPassword" type="password" autocomplete="current-password" value="' +
+      esc(s.exportPassword) + '"></label>' +
+      (s.exportError ? '<p class="preview-note" role="alert">' + esc(t(s.exportError)) + '</p>' : '') +
+      '<button class="big-btn" type="button" id="acctExportSend"' +
+      (s.busy === 'export' ? ' disabled' : '') + '>' +
+      esc(t(s.busy === 'export' ? 'acct.exportBusy' : 'acct.exportSend')) +
+      '</button></section>';
     body += '<section class="state-card close-card danger-zone"><h2>' +
       esc(t('acct.deleteTitle')) + '</h2>' +
       '<p class="sub">' + esc(t('acct.deleteWarn')) + '</p>' +
@@ -2640,6 +2694,74 @@
           showToast(t('acct.sessionFailed'));
           renderAcct();
         });
+    });
+    var exportBtn = acctRegion.querySelector('#acctExportSend');
+    if (exportBtn) exportBtn.addEventListener('click', function () {
+      if (s.busy) return;
+      var passEl = acctRegion.querySelector('#acctExportPassword');
+      s.exportPassword = passEl ? passEl.value : '';
+      if (!navigator.onLine) {
+        s.exportError = 'acct.exportFailed';
+        renderAcct();
+        return;
+      }
+      s.busy = 'export';
+      s.exportError = '';
+      renderAcct();
+      var headers = { accept: 'application/json' };
+      if (s.exportPassword) headers['x-current-password'] = s.exportPassword;
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var timer = controller ? setTimeout(function () { controller.abort(); }, 30000) : null;
+      fetch('/api/me/export', {
+        credentials: 'include',
+        headers: headers,
+        signal: controller ? controller.signal : undefined,
+      }).then(function (res) {
+        return res.text().then(function (text) {
+          return { res: res, text: text };
+        });
+      }).then(function (result) {
+        if (timer) clearTimeout(timer);
+        s.busy = '';
+        var data = null;
+        try { data = JSON.parse(result.text); } catch (e) { data = null; }
+        if (!result.res.ok || !data) {
+          var code = data && data.code;
+          if (code === 'step_up_required') s.exportError = 'acct.exportStepUp';
+          else if (result.res.status === 429) s.exportError = 'acct.exportRate';
+          else if (result.res.status === 401 || result.res.status === 403) {
+            s.exportPassword = '';
+            openAuth('account');
+            return;
+          } else s.exportError = 'acct.exportFailed';
+          renderAcct();
+          return;
+        }
+        /* لا ينزل إلا ملف صاحب الحساب الحالي نفسه. */
+        if (!data.account || String(data.account.id) !== String(currentUser.id)) {
+          s.exportError = 'acct.exportFailed';
+          renderAcct();
+          return;
+        }
+        var truncated = Boolean(data.exportMeta && data.exportMeta.truncated);
+        var url = URL.createObjectURL(new Blob([result.text],
+          { type: 'application/json;charset=utf-8' }));
+        var link = document.createElement('a');
+        link.href = url;
+        link.download = 'ingobia-my-data.json';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+        s.exportPassword = '';
+        showToast(t(truncated ? 'acct.exportTruncated' : 'acct.exportDone'));
+        renderAcct();
+      }).catch(function () {
+        if (timer) clearTimeout(timer);
+        s.busy = '';
+        s.exportError = 'acct.exportFailed';
+        renderAcct();
+      });
     });
     var del = acctRegion.querySelector('#acctDeleteSend');
     if (del) del.addEventListener('click', function () {

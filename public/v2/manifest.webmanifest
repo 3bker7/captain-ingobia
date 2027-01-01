@@ -1,0 +1,48 @@
+{
+  "background_color": "#f7f3ea",
+  "categories": [
+    "shopping",
+    "travel",
+    "utilities"
+  ],
+  "description": "اشتريلي، وصّل حاجة، أو وصلني، واختار عرض الكابتن المناسب.",
+  "dir": "rtl",
+  "display": "standalone",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "/icon-maskable-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "/icon.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "id": "/v2/",
+  "lang": "ar",
+  "name": "انجوبيا — اشتريلي ووصّل حاجة ووصلني",
+  "scope": "/v2/",
+  "short_name": "انجوبيا",
+  "start_url": "/v2/",
+  "theme_color": "#0f4c3a"
+}

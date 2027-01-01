@@ -1,4 +1,4 @@
-const CACHE = 'ingobia-v18-d10bd7bc';
+const CACHE = 'ingobia-v18-9eaf1a99';
 // The app cannot start offline without every CORE_SHELL entry, so a failed
 // core precache must fail installation instead of activating a broken shell.
 // '/' is not listed separately: navigation fallback already serves the
@@ -8,7 +8,7 @@ const CACHE = 'ingobia-v18-d10bd7bc';
 // optional icons alone are ~73 KB gzip, so they are fetched one by one in
 // the background only after activation, never awaited by install/activate.
 const CORE_SHELL = ['/index.html', '/assets/styles.0dfa540af14e.min.css', '/assets/app.80f5f8c1efc7.min.js', '/api-config.js', '/firebase-config.js', '/google-auth.js'];
-const OPTIONAL_SHELL = ['/assets/legal.555ee78d6098.min.js', '/assets/admin-legacy.ee6bd5e78e2f.min.js', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/account-deletion', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg', '/logo-lockup-dark.svg'];
+const OPTIONAL_SHELL = ['/assets/legal.555ee78d6098.min.js', '/assets/admin-legacy.ee6bd5e78e2f.min.js', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/account-deletion', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg', '/logo-lockup-dark.svg', '/v2/index.html', '/v2/app.js', '/v2/copy.js', '/v2/styles.css', '/v2/manifest.webmanifest'];
 const NAVIGATION_TIMEOUT_MS = 2500;
 
 self.addEventListener('install', (event) => {
@@ -50,7 +50,7 @@ self.addEventListener('activate', (event) => {
 // the cached copy is only an offline fallback.
 const MAX_CACHE_ENTRIES = 80;
 const NETWORK_FIRST_PATHS = new Set(['/google-auth.js', '/api-config.js', '/firebase-config.js', '/native-notifications.js']);
-const NAVIGATION_PATHS = new Set(['/', '/index.html', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/trust/', '/account-deletion', '/account-deletion/']);
+const NAVIGATION_PATHS = new Set(['/', '/index.html', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/trust/', '/account-deletion', '/account-deletion/', '/v2', '/v2/', '/v2/index.html']);
 const STATIC_PATHS = new Set([...CORE_SHELL, ...OPTIONAL_SHELL,
   '/sw.js', '/assets/staff.948a809c72a9.min.js', '/manifest.webmanifest',
   '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png',
@@ -101,7 +101,7 @@ self.addEventListener('fetch', (event) => {
         return response;
       } catch {
         return (await caches.match(cacheKeyFor(url)))
-          || (await caches.match('/index.html'))
+          || (await caches.match(url.pathname.startsWith('/v2') ? '/v2/index.html' : '/index.html'))
           || fetch(request);
       }
     })());
