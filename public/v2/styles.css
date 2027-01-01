@@ -353,3 +353,19 @@ html[data-theme="dark"] .danger-fill{color:#14100c}
 .session-card{margin:0}
 .danger-zone{border-color:var(--gold)}
 @media (max-width:360px){.close-card{padding:12px}.delivery-code{font-size:34px;letter-spacing:6px}}
+
+/* Admin/developer missing slice: users, coupons, accounting,
+   complaints, incident switches, audit. Same cards and touch sizes. */
+#adminRegion .state-card{overflow-wrap:anywhere;min-width:0}
+#adminRegion .choice{min-height:48px}
+#adminRegion .ghost-btn,#adminRegion .big-btn{min-height:48px}
+#adminRegion input{min-width:0}
+@media (max-width:360px){
+  #adminRegion .choice-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  #adminRegion .order-card-top{align-items:flex-start}
+  #adminRegion .fare-big{font-size:18px}
+}
+@media (max-width:320px){
+  .shell{padding:10px 10px 92px}
+  #adminRegion .choice-grid{grid-template-columns:minmax(0,1fr)}
+}

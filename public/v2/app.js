@@ -3739,6 +3739,20 @@
     catalog: null, grants: null, users: null, capSubjectType: 'user',
     capUserQuery: '', capUserId: '', capRole: 'support', capKey: '',
     capAction: 'grant', capReason: '', capDays: '30', busy: '', notice: '',
+    usersList: null, userQuery: '', userSel: null, userRoles: [],
+    userReason: '', banDur: '168', roleDays: '30',
+    coupons: null, couponEditId: '', couponCode: '', couponTitle: '',
+    couponAudience: 'both', couponReward: 'fee_exempt_orders',
+    couponAmount: '5', couponMax: '', couponPerUser: '1',
+    couponExpires: '', couponActive: true,
+    acctSummary: null, ledger: null, ledgerQuery: '',
+    settleType: 'adjustment_credit', settleAmount: '', settleUser: '',
+    settleOrder: '', settleEntry: '', settleReason: '',
+    settleKey: '', settleSig: '',
+    complaints: null, complaintQuery: '', complaintFilter: 'all',
+    complaintNotes: {}, complaintOutcomes: {},
+    switches: null, switchReason: '',
+    auditRows: null, auditQuery: '',
   };
   var ADMIN_ACTIONS = [
     { id: 'orders', name: 'admin.actOrders', sub: 'admin.actOrdersSub',
@@ -3751,7 +3765,29 @@
       words: 'admin.actCapsWords' },
     { id: 'support', name: 'admin.actSupport', sub: 'admin.actSupportSub',
       words: 'admin.actSupportWords' },
+    { id: 'users', name: 'admin.actUsers', sub: 'admin.actUsersSub',
+      words: 'admin.actUsersWords' },
+    { id: 'coupons', name: 'admin.actCoupons', sub: 'admin.actCouponsSub',
+      words: 'admin.actCouponsWords' },
+    { id: 'accounting', name: 'admin.actAccounting',
+      sub: 'admin.actAccountingSub', words: 'admin.actAccountingWords' },
+    { id: 'complaints', name: 'admin.actComplaints',
+      sub: 'admin.actComplaintsSub', words: 'admin.actComplaintsWords' },
+    { id: 'switches', name: 'admin.actSwitches',
+      sub: 'admin.actSwitchesSub', words: 'admin.actSwitchesWords' },
+    { id: 'audit', name: 'admin.actAudit', sub: 'admin.actAuditSub',
+      words: 'admin.actAuditWords' },
   ];
+  function adminActionVisible(a) {
+    if (!currentUser) return false;
+    if (a.id === 'coupons') {
+      return ['admin', 'developer'].indexOf(currentUser.role) !== -1;
+    }
+    if (a.id === 'switches') {
+      return currentUser.role === 'developer' && hasCap('system.manage');
+    }
+    return true;
+  }
   function adminActionMatch(action, query) {
     var q = String(query || '').trim().toLowerCase();
     if (!q) return true;
@@ -3833,6 +3869,51 @@
       renderAdmin();
     });
   }
+  function adminHasContent() {
+    var s = adminState;
+    return Boolean(s.orders || s.captainOrders || s.catalog || s.usersList ||
+      s.coupons || s.ledger || s.complaints || s.switches || s.auditRows);
+  }
+  function loadAdminSection(id) {
+    var s = adminState;
+    s.loading = true; s.error = ''; renderAdmin();
+    var slowTimer = setTimeout(function () {
+      s.slow = true; if (s.loading) renderAdmin();
+    }, 8000);
+    var done = function () {
+      clearTimeout(slowTimer); s.loading = false; s.slow = false; renderAdmin();
+    };
+    var fail = function (err) {
+      clearTimeout(slowTimer); s.loading = false; s.slow = false;
+      s.offline = !navigator.onLine || (err && err.code === 'offline');
+      s.error = err && err.status === 403 ? 'admin.sectionForbidden'
+        : s.offline ? 'admin.offline' : 'admin.errorTitle';
+      renderAdmin();
+    };
+    if (id === 'users') {
+      searchAdminUsers(s.userQuery, '', function (users) {
+        s.usersList = users; done();
+      });
+      return;
+    }
+    var path = id === 'coupons' ? '/api/admin/coupons'
+      : id === 'accounting' ? '/api/admin/power/accounting?limit=30'
+      : id === 'complaints' ? '/api/admin/dashboard?section=complaints&limit=30'
+      : id === 'switches' ? '/api/admin/power/incident-switches'
+      : '/api/admin/dashboard?section=audit&limit=50';
+    api(path).then(function (data) {
+      if (id === 'coupons') s.coupons = (data && data.coupons) || [];
+      else if (id === 'accounting') {
+        s.acctSummary = (data && data.summary) || {};
+        s.ledger = (data && data.ledger) || [];
+      } else if (id === 'complaints') {
+        s.complaints = (data && data.complaints) || [];
+      } else if (id === 'switches') {
+        s.switches = (data && (data.switches || data.incidentSwitches)) || [];
+      } else s.auditRows = (data && data.audit) || [];
+      done();
+    }).catch(fail);
+  }
   function renderAdmin() {
     var s = adminState;
     var html = '<div class="order-head"><div><h1>' + esc(t('admin.title')) + '</h1>' +
@@ -3849,7 +3930,7 @@
         '<input id="adminSearch" type="search" value="' + esc(s.query) +
         '" placeholder="' + esc(t('admin.searchHint')) + '"></label>';
       var visible = ADMIN_ACTIONS.filter(function (a) {
-        return adminActionMatch(a, s.query);
+        return adminActionVisible(a) && adminActionMatch(a, s.query);
       });
       html += visible.length
         ? '<div class="services">' + visible.map(function (a) {
@@ -3862,14 +3943,20 @@
       html += '<button class="ghost-btn small" type="button" id="adminBack">' +
         esc(t('admin.backActions')) + '</button>';
       var state = pickState({
-        error: Boolean(s.error) && !s.orders && !s.captainOrders && !s.catalog,
-        loading: s.loading && !s.orders && !s.captainOrders && !s.catalog,
+        error: Boolean(s.error) && !adminHasContent(),
+        loading: s.loading && !adminHasContent(),
       });
       if (state === 'loading') html += loadingCard('admin.loading', s.slow);
       else if (state === 'error') html += errorCard(s.error, 'adminRetry');
       else if (s.section === 'orders') html += adminOrdersHtml();
       else if (s.section === 'fees') html += adminFeesHtml();
       else if (s.section === 'caps') html += adminCapsHtml();
+      else if (s.section === 'users') html += adminUsersHtml();
+      else if (s.section === 'coupons') html += adminCouponsHtml();
+      else if (s.section === 'accounting') html += adminAccountingHtml();
+      else if (s.section === 'complaints') html += adminComplaintsHtml();
+      else if (s.section === 'switches') html += adminSwitchesHtml();
+      else if (s.section === 'audit') html += adminAuditHtml();
     }
     adminRegion.innerHTML = html;
     bindAdmin();
@@ -4080,6 +4167,391 @@
       (s.busy ? ' disabled' : '') + '>' + esc(t('admin.capsConfirm')) + '</button>';
     return html;
   }
+
+  function userStatusKey(status) {
+    return status === 'active' ? 'admin.statusActive'
+      : status === 'suspended' ? 'admin.statusSuspended'
+      : status === 'closed' ? 'admin.statusClosed'
+      : status === 'banned' ? 'admin.statusBanned'
+      : status === 'deleted' ? 'admin.statusDeleted' : 'admin.statusOther';
+  }
+  function roleNameKey(role) {
+    return role === 'captain' ? 'account.roleCaptain'
+      : role === 'support' ? 'account.roleSupport'
+      : role === 'admin' ? 'account.roleAdmin'
+      : role === 'developer' ? 'account.roleDeveloper'
+      : 'account.roleCustomer';
+  }
+  function adminUsersHtml() {
+    var s = adminState;
+    var html = '<h2>' + esc(t('admin.usersTitle')) + '</h2>' +
+      '<label class="field"><span>' + esc(t('admin.usersSearch')) + '</span>' +
+      '<input id="adminUserSearch" type="search" value="' + esc(s.userQuery) +
+      '"></label><button class="ghost-btn" type="button" id="adminUserFind">' +
+      esc(t('admin.usersFind')) + '</button>';
+    if (s.usersList) {
+      html += s.usersList.length
+        ? '<div class="orders-list">' + s.usersList.map(function (u) {
+            return '<button type="button" class="order-card" data-admin-user="' +
+              esc(u.id) + '"><strong>' + esc(u.name || '') + '</strong>' +
+              '<span class="order-card-sub">' + esc(roleLabel(u)) + ' — ' +
+              esc(t(userStatusKey(u.status))) + ' — ' +
+              esc(u.phoneMasked || u.phone || u.email || '') +
+              '</span></button>';
+          }).join('') + '</div>'
+        : '<div class="state-card"><p>' + esc(t('admin.usersEmpty')) + '</p></div>';
+    }
+    if (!s.userSel) return html;
+    var u = s.userSel;
+    html += '<section class="state-card"><h2>' + esc(u.name || '') + '</h2>' +
+      '<p class="sub">' + esc(t('admin.userStatus')) + ': ' +
+      esc(t(userStatusKey(u.status))) + ' — ' + esc(roleLabel(u)) + '</p>' +
+      '<p class="choice-label">' + esc(t('admin.userRoles')) + '</p>' +
+      '<div class="choice-grid">' +
+      ['customer', 'captain', 'support', 'admin', 'developer'].map(function (r) {
+        return '<button type="button" class="choice' +
+          (s.userRoles.indexOf(r) !== -1 ? ' active' : '') +
+          '" data-user-role="' + r + '"><strong>' + esc(t(roleNameKey(r))) +
+          '</strong></button>';
+      }).join('') + '</div>' +
+      (s.userRoles.some(function (r) {
+        return ['support', 'admin', 'developer'].indexOf(r) !== -1;
+      }) ? '<p class="choice-label">' + esc(t('admin.capsDays')) + '</p>' +
+        '<div class="choice-grid">' +
+        [['7', 'admin.capsDays7'], ['30', 'admin.capsDays30'],
+         ['90', 'admin.capsDays90']].map(function (m) {
+          return '<button type="button" class="choice' +
+            (s.roleDays === m[0] ? ' active' : '') + '" data-role-days="' +
+            m[0] + '"><strong>' + esc(t(m[1])) + '</strong></button>';
+        }).join('') + '</div>' : '') +
+      '<label class="field"><span>' + esc(t('admin.userReason')) + '</span>' +
+      '<input id="adminUserReason" maxlength="300" value="' + esc(s.userReason) +
+      '"></label>' +
+      '<button class="big-btn" type="button" id="adminUserMode"' +
+      (s.busy ? ' disabled' : '') + '>' + esc(t('admin.userModeApply')) +
+      '</button>' +
+      '<h2>' + esc(t('admin.banTitle')) + '</h2><div class="choice-grid">' +
+      [['24', 'admin.banDay'], ['168', 'admin.banWeek'],
+       ['720', 'admin.banMonth'], ['permanent', 'admin.banPermanent']]
+        .map(function (m) {
+          return '<button type="button" class="choice' +
+            (s.banDur === m[0] ? ' active' : '') + '" data-ban-dur="' + m[0] +
+            '"><strong>' + esc(t(m[1])) + '</strong></button>';
+        }).join('') + '</div>' +
+      '<div class="offer-actions">' +
+      '<button class="ghost-btn" type="button" id="adminUserBan"' +
+      (s.busy ? ' disabled' : '') + '>' + esc(t('admin.banApply')) + '</button>' +
+      '<button class="ghost-btn" type="button" id="adminUserReactivate"' +
+      (s.busy ? ' disabled' : '') + '>' + esc(t('admin.reactivate')) +
+      '</button></div><div class="offer-actions">' +
+      '<button class="ghost-btn" type="button" id="adminUserSessions"' +
+      (s.busy ? ' disabled' : '') + '>' + esc(t('admin.revokeSessions')) +
+      '</button>' +
+      '<button class="ghost-btn" type="button" id="adminUserClose"' +
+      (s.busy ? ' disabled' : '') + '>' + esc(t('admin.closeAccount')) +
+      '</button></div></section>';
+    return html;
+  }
+  function adminCouponsHtml() {
+    var s = adminState;
+    if (['admin', 'developer'].indexOf(currentUser.role) === -1) {
+      return '<div class="state-card"><p><strong>' +
+        esc(t('admin.sectionForbidden')) + '</strong></p></div>';
+    }
+    var html = '<h2>' + esc(t('admin.couponsTitle')) + '</h2>' +
+      '<p class="hint-line">' + esc(t('admin.couponsNote')) + '</p>' +
+      '<p class="hint-line">' + esc(t('admin.couponCreditNote')) + '</p>' +
+      '<section class="state-card"><h2>' +
+      esc(t(s.couponEditId ? 'admin.couponEdit' : 'admin.couponNew')) + '</h2>' +
+      '<label class="field"><span>' + esc(t('admin.couponCode')) + '</span>' +
+      '<input id="couponCode" maxlength="40" value="' + esc(s.couponCode) +
+      '"></label>' +
+      '<label class="field"><span>' + esc(t('admin.couponTitle')) + '</span>' +
+      '<input id="couponTitle" maxlength="120" value="' + esc(s.couponTitle) +
+      '"></label>' +
+      '<p class="choice-label">' + esc(t('admin.couponAudience')) + '</p>' +
+      '<div class="choice-grid">' +
+      [['customer', 'admin.couponAudCustomer'],
+       ['captain', 'admin.couponAudCaptain'],
+       ['both', 'admin.couponAudBoth']].map(function (m) {
+        return '<button type="button" class="choice' +
+          (s.couponAudience === m[0] ? ' active' : '') +
+          '" data-coupon-aud="' + m[0] + '"><strong>' + esc(t(m[1])) +
+          '</strong></button>';
+      }).join('') + '</div>' +
+      '<p class="choice-label">' + esc(t('admin.couponReward')) + '</p>' +
+      '<div class="choice-grid">' +
+      [['fee_exempt_orders', 'admin.couponRewardFree'],
+       ['negotiation_points', 'admin.couponRewardPoints'],
+       ['fare_credit', 'admin.couponRewardCredit']].map(function (m) {
+        return '<button type="button" class="choice' +
+          (s.couponReward === m[0] ? ' active' : '') +
+          '" data-coupon-reward="' + m[0] + '"><strong>' + esc(t(m[1])) +
+          '</strong></button>';
+      }).join('') + '</div>' +
+      '<label class="field"><span>' + esc(t('admin.couponAmount')) + '</span>' +
+      '<input id="couponAmount" type="number" min="1" step="1" value="' +
+      esc(s.couponAmount) + '"></label>' +
+      '<label class="field"><span>' + esc(t('admin.couponMax')) + '</span>' +
+      '<input id="couponMax" type="number" min="1" step="1" value="' +
+      esc(s.couponMax) + '"></label>' +
+      '<label class="field"><span>' + esc(t('admin.couponPerUser')) + '</span>' +
+      '<input id="couponPerUser" type="number" min="1" max="10" step="1" value="' +
+      esc(s.couponPerUser) + '"></label>' +
+      '<label class="field"><span>' + esc(t('admin.couponExpires')) + '</span>' +
+      '<input id="couponExpires" type="date" value="' + esc(s.couponExpires) +
+      '"></label>' +
+      '<div class="choice-grid">' +
+      '<button type="button" class="choice' + (s.couponActive ? ' active' : '') +
+      '" data-coupon-active="1"><strong>' + esc(t('admin.couponActive')) +
+      '</strong></button>' +
+      '<button type="button" class="choice' + (!s.couponActive ? ' active' : '') +
+      '" data-coupon-active="0"><strong>' + esc(t('admin.couponInactive')) +
+      '</strong></button></div>' +
+      '<button class="big-btn" type="button" id="couponSave"' +
+      (s.busy ? ' disabled' : '') + '>' + esc(t('admin.couponSave')) +
+      '</button></section>';
+    if (s.coupons && !s.coupons.length) {
+      html += '<div class="state-card"><p>' + esc(t('admin.couponEmpty')) +
+        '</p></div>';
+    }
+    if (s.coupons) {
+      html += s.coupons.map(function (c) {
+        return '<div class="state-card"><div class="order-card-top"><strong>' +
+          esc(c.code) + ' — ' + esc(c.title) + '</strong>' +
+          '<span class="status-chip">' +
+          esc(t(c.active ? 'admin.couponActive' : 'admin.couponInactive')) +
+          '</span></div><p class="sub">' + esc(c.amount) + ' — ' +
+          esc(t('admin.couponUsed')) + ' ' + esc(c.redemptionCount || 0) + ' ' +
+          esc(t('admin.couponTimes')) + '</p>' +
+          '<div class="offer-actions">' +
+          '<button class="ghost-btn" type="button" data-coupon-edit="' +
+          esc(c.id) + '">' + esc(t('admin.couponEdit')) + '</button>' +
+          (c.active
+            ? '<button class="ghost-btn" type="button" data-coupon-off="' +
+              esc(c.id) + '">' + esc(t('admin.couponDeactivate')) + '</button>'
+            : '') + '</div></div>';
+      }).join('');
+    }
+    return html;
+  }
+  function adminAccountingHtml() {
+    var s = adminState;
+    var sum = s.acctSummary || {};
+    var line = function (key, value) {
+      return '<p class="sub">' + esc(t(key)) + ': <strong>' + esc(value || 0) +
+        ' ' + esc(t('order.currency')) + '</strong></p>';
+    };
+    var html = '<h2>' + esc(t('admin.acctTitle')) + '</h2>' +
+      '<p class="hint-line">' + esc(t('admin.historyNote')) + '</p>' +
+      '<section class="state-card">' +
+      line('admin.acctNetFees', sum.netPlatformFees) +
+      line('admin.acctStandardFees', sum.standardPlatformFees) +
+      line('admin.acctRelief', sum.feeExemptionRelief) +
+      line('admin.acctAdjustments', sum.feeAdjustments) +
+      line('admin.acctPoints', sum.pointPurchases) +
+      '<p class="sub">' + esc(t('admin.acctGrants')) + ': <strong>' +
+      esc(sum.exemptionsGranted || 0) + '</strong></p></section>' +
+      '<section class="state-card"><h2>' + esc(t('admin.settleTitle')) +
+      '</h2><p class="hint-line">' + esc(t('admin.settleNote')) + '</p>' +
+      '<div class="choice-grid">' +
+      [['adjustment_credit', 'admin.settleCredit'],
+       ['adjustment_debit', 'admin.settleDebit'],
+       ['reversal', 'admin.settleReversal']].map(function (m) {
+        return '<button type="button" class="choice' +
+          (s.settleType === m[0] ? ' active' : '') +
+          '" data-settle-type="' + m[0] + '"><strong>' + esc(t(m[1])) +
+          '</strong></button>';
+      }).join('') + '</div>' +
+      (s.settleType === 'reversal'
+        ? '<label class="field"><span>' + esc(t('admin.settleEntry')) +
+          '</span><input id="settleEntry" value="' + esc(s.settleEntry) +
+          '"></label>'
+        : '<label class="field"><span>' + esc(t('admin.settleAmount')) +
+          '</span><input id="settleAmount" type="number" min="0" step="0.01" value="' +
+          esc(s.settleAmount) + '"></label>' +
+          '<label class="field"><span>' + esc(t('admin.settleUser')) +
+          '</span><input id="settleUser" value="' + esc(s.settleUser) +
+          '"></label>' +
+          '<label class="field"><span>' + esc(t('admin.settleOrder')) +
+          '</span><input id="settleOrder" value="' + esc(s.settleOrder) +
+          '"></label>') +
+      '<label class="field"><span>' + esc(t('admin.settleReason')) + '</span>' +
+      '<input id="settleReason" maxlength="300" value="' + esc(s.settleReason) +
+      '"></label>' +
+      '<button class="big-btn" type="button" id="settleApply"' +
+      (s.busy ? ' disabled' : '') + '>' + esc(t('admin.settleApply')) +
+      '</button></section>' +
+      '<h2>' + esc(t('admin.ledgerTitle')) + '</h2>' +
+      '<label class="field"><span>' + esc(t('admin.ledgerSearch')) + '</span>' +
+      '<input id="ledgerSearch" type="search" value="' + esc(s.ledgerQuery) +
+      '"></label>';
+    if (s.ledger && !s.ledger.length) {
+      html += '<div class="state-card"><p>' + esc(t('admin.ledgerEmpty')) +
+        '</p></div>';
+    }
+    if (s.ledger) {
+      var q = s.ledgerQuery.trim().toLowerCase();
+      html += s.ledger.filter(function (r) {
+        return !q || [r.id, r.type, r.user_id, r.order_id, r.reference]
+          .join(' ').toLowerCase().indexOf(q) !== -1;
+      }).map(function (r) {
+        return '<div class="state-card"><div class="order-card-top"><strong>' +
+          esc(r.type) + '</strong><span class="fare-big">' + esc(r.amount) +
+          ' ' + esc(t('order.currency')) + '</span></div>' +
+          '<p class="sub">' + esc(formatWhen(r.created_at)) + ' — ' +
+          esc(r.id) + '</p>' +
+          (r.type !== 'reversal'
+            ? '<button class="ghost-btn" type="button" data-ledger-reverse="' +
+              esc(r.id) + '">' + esc(t('admin.settleReverseThis')) + '</button>'
+            : '') + '</div>';
+      }).join('');
+    }
+    return html;
+  }
+  function complaintStatusKey(status) {
+    return status === 'open' ? 'admin.complaintOpen'
+      : status === 'reviewing' ? 'admin.complaintReviewing'
+      : status === 'proven' ? 'admin.complaintProven'
+      : status === 'rejected' ? 'admin.complaintRejected'
+      : 'admin.complaintResolved';
+  }
+  function adminComplaintsHtml() {
+    var s = adminState;
+    var html = '<h2>' + esc(t('admin.complaintsTitle')) + '</h2>' +
+      '<label class="field"><span>' + esc(t('admin.complaintsSearch')) +
+      '</span><input id="complaintSearch" type="search" value="' +
+      esc(s.complaintQuery) + '"></label><div class="choice-grid">' +
+      [['all', 'admin.complaintAll'], ['open', 'admin.complaintOpen'],
+       ['reviewing', 'admin.complaintReviewing'],
+       ['proven', 'admin.complaintProven'],
+       ['rejected', 'admin.complaintRejected'],
+       ['resolved', 'admin.complaintResolved']].map(function (m) {
+        return '<button type="button" class="choice' +
+          (s.complaintFilter === m[0] ? ' active' : '') +
+          '" data-complaint-filter="' + m[0] + '"><strong>' + esc(t(m[1])) +
+          '</strong></button>';
+      }).join('') + '</div>';
+    if (s.complaints && !s.complaints.length) {
+      html += '<div class="state-card"><p>' + esc(t('admin.complaintsEmpty')) +
+        '</p></div>';
+    }
+    if (s.complaints) {
+      var q = s.complaintQuery.trim().toLowerCase();
+      var supportOnly = currentUser.role === 'support' && !hasCap('trust.manage');
+      html += s.complaints.filter(function (c) {
+        if (s.complaintFilter !== 'all' && c.status !== s.complaintFilter) {
+          return false;
+        }
+        return !q || [c.id, c.category, c.details, c.order_id]
+          .join(' ').toLowerCase().indexOf(q) !== -1;
+      }).map(function (c) {
+        var open = c.status === 'open' || c.status === 'reviewing';
+        var card = '<div class="state-card"><div class="order-card-top">' +
+          '<strong>' + esc(t(c.category === 'dispute'
+            ? 'admin.complaintDispute' : 'admin.complaintGeneral')) +
+          '</strong><span class="status-chip">' +
+          esc(t(complaintStatusKey(c.status))) + '</span></div>' +
+          '<p class="sub">' + esc(c.details || '') + '</p>' +
+          '<p class="sub">' + esc(formatWhen(c.created_at)) + '</p>';
+        if (open) {
+          card += '<label class="field"><span>' +
+            esc(t('admin.complaintNote')) + '</span>' +
+            '<input data-complaint-note="' + esc(c.id) + '" maxlength="1000" value="' +
+            esc(s.complaintNotes[c.id] || '') + '"></label>';
+          if (c.category === 'dispute' && !supportOnly) {
+            card += '<p class="choice-label">' +
+              esc(t('admin.complaintOutcome')) + '</p><div class="choice-grid">' +
+              [['resume', 'admin.complaintResume'],
+               ['cancel', 'admin.complaintCancelOrder']].map(function (m) {
+                return '<button type="button" class="choice' +
+                  (s.complaintOutcomes[c.id] === m[0] ? ' active' : '') +
+                  '" data-complaint-outcome="' + esc(c.id) + ':' + m[0] +
+                  '"><strong>' + esc(t(m[1])) + '</strong></button>';
+              }).join('') + '</div>';
+          }
+          card += '<div class="offer-actions">';
+          if (c.status === 'open') {
+            card += '<button class="ghost-btn" type="button" data-complaint-act="' +
+              esc(c.id) + ':reviewing">' + esc(t('admin.complaintReviewBtn')) +
+              '</button>';
+          }
+          if (!supportOnly) {
+            card += '<button class="ghost-btn" type="button" data-complaint-act="' +
+              esc(c.id) + ':proven">' + esc(t('admin.complaintProveBtn')) +
+              '</button>' +
+              '<button class="ghost-btn" type="button" data-complaint-act="' +
+              esc(c.id) + ':rejected">' + esc(t('admin.complaintRejectBtn')) +
+              '</button>' +
+              '<button class="ghost-btn" type="button" data-complaint-act="' +
+              esc(c.id) + ':resolved">' + esc(t('admin.complaintResolveBtn')) +
+              '</button>';
+          }
+          card += '</div>';
+        }
+        return card + '</div>';
+      }).join('');
+    }
+    return html;
+  }
+  function adminSwitchesHtml() {
+    var s = adminState;
+    if (currentUser.role !== 'developer' || !hasCap('system.manage')) {
+      return '<div class="state-card"><p><strong>' +
+        esc(t('admin.sectionForbidden')) + '</strong></p></div>';
+    }
+    var names = { money: 'admin.switchMoney', coupons: 'admin.switchCoupons',
+      notifications: 'admin.switchNotifications',
+      newOrders: 'admin.switchNewOrders' };
+    var html = '<h2>' + esc(t('admin.switchesTitle')) + '</h2>' +
+      '<p class="hint-line">' + esc(t('admin.switchesNote')) + '</p>' +
+      '<label class="field"><span>' + esc(t('admin.switchReason')) + '</span>' +
+      '<input id="switchReason" maxlength="300" value="' + esc(s.switchReason) +
+      '"></label>';
+    if (s.switches) {
+      html += s.switches.map(function (sw) {
+        return '<div class="state-card"><div class="order-card-top"><strong>' +
+          esc(t(names[sw.name] || 'admin.actSwitches')) + '</strong>' +
+          '<span class="status-chip">' +
+          esc(t(sw.paused ? 'admin.switchPaused' : 'admin.switchRunning')) +
+          '</span></div>' +
+          (sw.reason ? '<p class="sub">' + esc(sw.reason) + '</p>' : '') +
+          '<p class="sub">' + esc(formatWhen(sw.updatedAt)) + '</p>' +
+          '<button class="ghost-btn" type="button" data-switch-toggle="' +
+          esc(sw.name) + ':' + (sw.paused ? 'resume' : 'pause') + '"' +
+          (s.busy ? ' disabled' : '') + '>' +
+          esc(t(sw.paused ? 'admin.switchResume' : 'admin.switchPause')) +
+          '</button></div>';
+      }).join('');
+    }
+    return html;
+  }
+  function adminAuditHtml() {
+    var s = adminState;
+    var html = '<h2>' + esc(t('admin.auditTitle')) + '</h2>' +
+      '<label class="field"><span>' + esc(t('admin.auditSearch')) + '</span>' +
+      '<input id="auditSearch" type="search" value="' + esc(s.auditQuery) +
+      '"></label>';
+    if (s.auditRows && !s.auditRows.length) {
+      html += '<div class="state-card"><p>' + esc(t('admin.auditEmpty')) +
+        '</p></div>';
+    }
+    if (s.auditRows) {
+      var q = s.auditQuery.trim().toLowerCase();
+      html += s.auditRows.filter(function (r) {
+        return !q || [r.actor_id, r.entity, r.entity_id, r.action, r.metadata]
+          .join(' ').toLowerCase().indexOf(q) !== -1;
+      }).map(function (r) {
+        return '<div class="state-card"><p><strong>' + esc(r.action) +
+          '</strong></p><p class="sub">' + esc(t('admin.auditEntity')) + ': ' +
+          esc(r.entity) + ' — ' + esc(r.entity_id || '') + '</p>' +
+          '<p class="sub">' + esc(t('admin.auditActor')) + ': ' +
+          esc(r.actor_id || '') + ' — ' + esc(formatWhen(r.created_at)) +
+          '</p></div>';
+      }).join('');
+    }
+    return html;
+  }
   function syncAdminInputs() {
     var elVal = function (id) {
       var el = adminRegion.querySelector(id);
@@ -4097,6 +4569,27 @@
     v = elVal('#adminCapReason'); if (v !== null) adminState.capReason = v;
     var revoke = adminRegion.querySelector('[data-revoke-reason]');
     if (revoke) adminState.revokeReason = revoke.value;
+    v = elVal('#adminUserSearch'); if (v !== null) adminState.userQuery = v;
+    v = elVal('#adminUserReason'); if (v !== null) adminState.userReason = v;
+    v = elVal('#couponCode'); if (v !== null) adminState.couponCode = v;
+    v = elVal('#couponTitle'); if (v !== null) adminState.couponTitle = v;
+    v = elVal('#couponAmount'); if (v !== null) adminState.couponAmount = v;
+    v = elVal('#couponMax'); if (v !== null) adminState.couponMax = v;
+    v = elVal('#couponPerUser'); if (v !== null) adminState.couponPerUser = v;
+    v = elVal('#couponExpires'); if (v !== null) adminState.couponExpires = v;
+    v = elVal('#settleAmount'); if (v !== null) adminState.settleAmount = v;
+    v = elVal('#settleUser'); if (v !== null) adminState.settleUser = v;
+    v = elVal('#settleOrder'); if (v !== null) adminState.settleOrder = v;
+    v = elVal('#settleEntry'); if (v !== null) adminState.settleEntry = v;
+    v = elVal('#settleReason'); if (v !== null) adminState.settleReason = v;
+    v = elVal('#ledgerSearch'); if (v !== null) adminState.ledgerQuery = v;
+    v = elVal('#complaintSearch');
+    if (v !== null) adminState.complaintQuery = v;
+    v = elVal('#switchReason'); if (v !== null) adminState.switchReason = v;
+    v = elVal('#auditSearch'); if (v !== null) adminState.auditQuery = v;
+    adminRegion.querySelectorAll('[data-complaint-note]').forEach(function (el) {
+      adminState.complaintNotes[el.getAttribute('data-complaint-note')] = el.value;
+    });
   }
   function bindAdmin() {
     var search = adminRegion.querySelector('#adminSearch');
@@ -4117,7 +4610,9 @@
         adminState.section = id;
         renderAdmin();
         if (id === 'orders') loadAdminOrders();
-        if (id === 'caps') loadAdminCaps();
+        else if (id === 'caps') loadAdminCaps();
+        else if (id === 'fees') renderAdmin();
+        else loadAdminSection(id);
       });
     });
     var back = adminRegion.querySelector('#adminBack');
@@ -4131,6 +4626,7 @@
     if (retry) retry.addEventListener('click', function () {
       if (adminState.section === 'orders') loadAdminOrders();
       else if (adminState.section === 'caps') loadAdminCaps();
+      else if (adminState.section) loadAdminSection(adminState.section);
       else renderAdmin();
     });
     var ordersSearch = adminRegion.querySelector('#adminOrdersSearch');
@@ -4331,6 +4827,307 @@
         adminState.notice = 'admin.capsFailed';
         renderAdmin();
       });
+    });
+    var userFind = adminRegion.querySelector('#adminUserFind');
+    if (userFind) userFind.addEventListener('click', function () {
+      syncAdminInputs(); loadAdminSection('users');
+    });
+    adminRegion.querySelectorAll('[data-admin-user]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        var id = el.getAttribute('data-admin-user');
+        adminState.userSel = (adminState.usersList || []).filter(function (u) {
+          return u.id === id;
+        })[0] || { id: id };
+        adminState.userRoles = (adminState.userSel.grantedRoles ||
+          [adminState.userSel.role]).slice();
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-user-role]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        var r = el.getAttribute('data-user-role');
+        var i = adminState.userRoles.indexOf(r);
+        if (i === -1) adminState.userRoles.push(r);
+        else adminState.userRoles.splice(i, 1);
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-ban-dur]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.banDur = el.getAttribute('data-ban-dur');
+        renderAdmin();
+      });
+    });
+    var userAction = function (action, extra) {
+      syncAdminInputs();
+      if (String(adminState.userReason).trim().length < 3) {
+        adminState.notice = 'admin.userNeedReason'; renderAdmin(); return;
+      }
+      if (!window.confirm(t('admin.userConfirm'))) return;
+      var body = { action: action, reason: adminState.userReason.trim() };
+      Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; });
+      adminState.busy = 'user'; renderAdmin();
+      api('/api/admin/power/users/' +
+        encodeURIComponent(adminState.userSel.id) + '/action',
+        { method: 'POST', body: body }).then(function (data) {
+          adminState.busy = '';
+          if (data && data.user) adminState.userSel = data.user;
+          adminState.notice = 'admin.userDone'; renderAdmin();
+          loadAdminSection('users');
+        }).catch(function () {
+          adminState.busy = ''; adminState.notice = 'admin.userFailed';
+          renderAdmin();
+        });
+    };
+    var bindUserBtn = function (id, fn) {
+      var el = adminRegion.querySelector(id);
+      if (el) el.addEventListener('click', fn);
+    };
+    adminRegion.querySelectorAll('[data-role-days]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.roleDays = el.getAttribute('data-role-days');
+        renderAdmin();
+      });
+    });
+    bindUserBtn('#adminUserMode', function () {
+      userAction('mode', { roles: adminState.userRoles.slice(),
+        activeRole: adminState.userRoles[0],
+        expiresAt: new Date(Date.now() +
+          Number(adminState.roleDays) * 86400000).toISOString() });
+    });
+    bindUserBtn('#adminUserBan', function () {
+      userAction('ban', adminState.banDur === 'permanent'
+        ? { permanent: true }
+        : { permanent: false, durationHours: Number(adminState.banDur) });
+    });
+    bindUserBtn('#adminUserReactivate', function () {
+      userAction('reactivate', {});
+    });
+    bindUserBtn('#adminUserSessions', function () {
+      userAction('revoke_sessions', {});
+    });
+    bindUserBtn('#adminUserClose', function () { userAction('close', {}); });
+    adminRegion.querySelectorAll('[data-coupon-aud]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.couponAudience = el.getAttribute('data-coupon-aud');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-coupon-reward]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.couponReward = el.getAttribute('data-coupon-reward');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-coupon-active]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.couponActive =
+          el.getAttribute('data-coupon-active') === '1';
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-coupon-edit]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        var c = (adminState.coupons || []).filter(function (x) {
+          return x.id === el.getAttribute('data-coupon-edit');
+        })[0];
+        if (!c) return;
+        adminState.couponEditId = c.id;
+        adminState.couponCode = c.code; adminState.couponTitle = c.title;
+        adminState.couponAudience = c.audience;
+        adminState.couponReward = c.rewardType;
+        adminState.couponAmount = String(c.amount);
+        adminState.couponMax = c.maxRedemptions ? String(c.maxRedemptions) : '';
+        adminState.couponPerUser = String(c.perUserLimit || 1);
+        adminState.couponExpires = c.expiresAt ? c.expiresAt.slice(0, 10) : '';
+        adminState.couponActive = Boolean(c.active);
+        renderAdmin(); window.scrollTo(0, 0);
+      });
+    });
+    adminRegion.querySelectorAll('[data-coupon-off]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        if (!window.confirm(t('admin.couponConfirmOff'))) return;
+        adminState.busy = 'coupon'; renderAdmin();
+        api('/api/admin/coupons/' +
+          encodeURIComponent(el.getAttribute('data-coupon-off')),
+          { method: 'DELETE' }).then(function () {
+            adminState.busy = ''; adminState.notice = 'admin.couponDone';
+            renderAdmin(); loadAdminSection('coupons');
+          }).catch(function () {
+            adminState.busy = ''; adminState.notice = 'admin.couponFailed';
+            renderAdmin();
+          });
+      });
+    });
+    var couponSave = adminRegion.querySelector('#couponSave');
+    if (couponSave) couponSave.addEventListener('click', function () {
+      syncAdminInputs();
+      var body = {
+        code: adminState.couponCode.trim().toUpperCase(),
+        title: adminState.couponTitle.trim(),
+        audience: adminState.couponAudience,
+        rewardType: adminState.couponReward,
+        amount: Number(adminState.couponAmount),
+        maxRedemptions: adminState.couponMax
+          ? Number(adminState.couponMax) : null,
+        perUserLimit: Number(adminState.couponPerUser) || 1,
+        expiresAt: adminState.couponExpires
+          ? new Date(adminState.couponExpires + 'T23:59:59').toISOString()
+          : null,
+        active: adminState.couponActive,
+      };
+      adminState.busy = 'coupon'; renderAdmin();
+      api(adminState.couponEditId
+        ? '/api/admin/coupons/' + encodeURIComponent(adminState.couponEditId)
+        : '/api/admin/coupons', {
+          method: adminState.couponEditId ? 'PATCH' : 'POST', body: body,
+        }).then(function () {
+          adminState.busy = ''; adminState.couponEditId = '';
+          adminState.notice = 'admin.couponDone'; renderAdmin();
+          loadAdminSection('coupons');
+        }).catch(function () {
+          adminState.busy = ''; adminState.notice = 'admin.couponFailed';
+          renderAdmin();
+        });
+    });
+    adminRegion.querySelectorAll('[data-settle-type]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.settleType = el.getAttribute('data-settle-type');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-ledger-reverse]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.settleType = 'reversal';
+        adminState.settleEntry = el.getAttribute('data-ledger-reverse');
+        renderAdmin(); window.scrollTo(0, 0);
+      });
+    });
+    var settleApply = adminRegion.querySelector('#settleApply');
+    if (settleApply) settleApply.addEventListener('click', function () {
+      syncAdminInputs();
+      var body = { type: adminState.settleType,
+        reason: adminState.settleReason.trim() };
+      if (adminState.settleType === 'reversal') {
+        body.reversesEntryId = adminState.settleEntry.trim();
+      } else {
+        body.amount = Number(adminState.settleAmount);
+        if (adminState.settleUser.trim()) {
+          body.userId = adminState.settleUser.trim();
+        }
+        if (adminState.settleOrder.trim()) {
+          body.orderId = adminState.settleOrder.trim();
+        }
+      }
+      if (body.reason.length < 3) {
+        adminState.notice = 'admin.settleFailed'; renderAdmin(); return;
+      }
+      var sig = JSON.stringify(body);
+      if (!adminState.settleKey || adminState.settleSig !== sig) {
+        adminState.settleKey = newClientKey(); adminState.settleSig = sig;
+      }
+      body.idempotencyKey = adminState.settleKey;
+      adminState.busy = 'settle'; renderAdmin();
+      api('/api/admin/power/accounting/adjustments',
+        { method: 'POST', body: body }).then(function () {
+          adminState.busy = ''; adminState.settleKey = '';
+          adminState.settleSig = ''; adminState.notice = 'admin.settleDone';
+          renderAdmin(); loadAdminSection('accounting');
+        }).catch(function () {
+          adminState.busy = ''; adminState.notice = 'admin.settleFailed';
+          renderAdmin();
+        });
+    });
+    var ledgerSearch = adminRegion.querySelector('#ledgerSearch');
+    if (ledgerSearch) ledgerSearch.addEventListener('input', function () {
+      adminState.ledgerQuery = ledgerSearch.value;
+      var pos = ledgerSearch.selectionStart; renderAdmin();
+      var again = adminRegion.querySelector('#ledgerSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    });
+    var complaintSearch = adminRegion.querySelector('#complaintSearch');
+    if (complaintSearch) complaintSearch.addEventListener('input', function () {
+      syncAdminInputs();
+      adminState.complaintQuery = complaintSearch.value;
+      var pos = complaintSearch.selectionStart; renderAdmin();
+      var again = adminRegion.querySelector('#complaintSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    });
+    adminRegion.querySelectorAll('[data-complaint-filter]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.complaintFilter = el.getAttribute('data-complaint-filter');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-complaint-outcome]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        var parts = el.getAttribute('data-complaint-outcome').split(String.fromCharCode(58));
+        adminState.complaintOutcomes[parts[0]] = parts[1];
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-complaint-act]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        var parts = el.getAttribute('data-complaint-act').split(String.fromCharCode(58));
+        var body = { status: parts[1],
+          note: (adminState.complaintNotes[parts[0]] || '').trim() };
+        if (adminState.complaintOutcomes[parts[0]]) {
+          body.outcome = adminState.complaintOutcomes[parts[0]];
+        }
+        adminState.busy = 'complaint'; renderAdmin();
+        api('/api/admin/complaints/' + encodeURIComponent(parts[0]) + '/status',
+          { method: 'POST', body: body }).then(function () {
+            adminState.busy = ''; adminState.notice = 'admin.complaintDone';
+            renderAdmin(); loadAdminSection('complaints');
+          }).catch(function () {
+            adminState.busy = ''; adminState.notice = 'admin.complaintFailed';
+            renderAdmin();
+          });
+      });
+    });
+    adminRegion.querySelectorAll('[data-switch-toggle]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        if (String(adminState.switchReason).trim().length < 3) {
+          adminState.notice = 'admin.switchFailed'; renderAdmin(); return;
+        }
+        if (!window.confirm(t('admin.switchConfirm'))) return;
+        var parts = el.getAttribute('data-switch-toggle').split(String.fromCharCode(58));
+        adminState.busy = 'switch'; renderAdmin();
+        api('/api/admin/power/incident-switches', {
+          method: 'POST',
+          body: { name: parts[0], paused: parts[1] === 'pause',
+            reason: adminState.switchReason.trim() },
+        }).then(function (data) {
+          adminState.busy = '';
+          adminState.switches = (data && (data.switches ||
+            data.incidentSwitches)) || adminState.switches;
+          adminState.notice = 'admin.switchDone'; renderAdmin();
+        }).catch(function () {
+          adminState.busy = ''; adminState.notice = 'admin.switchFailed';
+          renderAdmin();
+        });
+      });
+    });
+    var auditSearch = adminRegion.querySelector('#auditSearch');
+    if (auditSearch) auditSearch.addEventListener('input', function () {
+      adminState.auditQuery = auditSearch.value;
+      var pos = auditSearch.selectionStart; renderAdmin();
+      var again = adminRegion.querySelector('#auditSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
     });
   }
 
