@@ -17,6 +17,7 @@
     account: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 5-6 8-6s6.5 2 8 6"/>',
     check: '<path d="M5 13l4 4L19 7"/>',
     support: '<path d="M4 12a8 8 0 0 1 16 0"/><path d="M4 12v3a2 2 0 0 0 2 2h1v-7H6a2 2 0 0 0-2 2zM20 12v3a2 2 0 0 1-2 2h-1v-7h1a2 2 0 0 1 2 2z"/><path d="M17 19a4 4 0 0 1-4 2"/>',
+    bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
     theme: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/>',
   };
   function icon(name) {
@@ -657,6 +658,11 @@
     id: '', loading: false, error: '', offline: false, order: null,
     slow: false, busyOffer: '', supportText: '', supportBusy: false,
     supportDone: false, supportError: '',
+    panel: '', panelCategory: 'other', panelReason: '', panelBusy: false,
+    panelError: '', code: '', codeBusy: false, codeError: '',
+    ratingStars: 0, ratingComment: '', ratingBusy: false, ratingError: '',
+    ratingDone: '', complaintCategory: 'other', complaintText: '',
+    complaintBusy: false, complaintError: '', complaintDone: false,
   };
   var statusTimer = null;
   var SESSION_END_CODES = ['authentication_required', 'session_expired', 'session_revoked', 'account_banned'];
@@ -673,11 +679,15 @@
     adminRegion.hidden = name !== 'admin';
     var workEl = document.getElementById('workRegion');
     if (workEl) workEl.hidden = name !== 'work';
+    var notifEl = document.getElementById('notifRegion');
+    if (notifEl) notifEl.hidden = name !== 'notif';
+    var acctEl = document.getElementById('acctRegion');
+    if (acctEl) acctEl.hidden = name !== 'acct';
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       var active = el.getAttribute('data-nav') === name ||
         (name === 'order' && el.getAttribute('data-nav') === 'home') ||
         (name === 'auth' && el.getAttribute('data-nav') === 'account') ||
-        ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work') && el.getAttribute('data-nav') === 'account');
+        ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work' || name === 'notif' || name === 'acct') && el.getAttribute('data-nav') === 'account');
       el.classList.toggle('active', active);
       if (active) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
@@ -1148,6 +1158,8 @@
       '<button class="ghost-btn" type="button" id="accountWork"></button>' +
       (hasCap('verification.review')
         ? '<button class="ghost-btn" type="button" id="accountHiring"></button>' : '') +
+      '<button class="ghost-btn" type="button" id="accountNotif"></button>' +
+      '<button class="ghost-btn" type="button" id="accountData"></button>' +
       '<button class="ghost-btn" type="button" id="accountChat"></button>' +
       (isStaff()
         ? '<button class="ghost-btn" type="button" id="accountAdmin"></button>' : '') +
@@ -1174,6 +1186,13 @@
       hiringBtn.textContent = t('hiring.openFromAccount');
       hiringBtn.addEventListener('click', openHiring);
     }
+    var notifBtn = accountRegion.querySelector('#accountNotif');
+    notifBtn.innerHTML = icon('bell') + ' ' + esc(t('notif.openFromAccount')) +
+      (notifState.unread ? ' (' + esc(notifState.unread) + ')' : '');
+    notifBtn.addEventListener('click', openNotif);
+    var dataBtn = accountRegion.querySelector('#accountData');
+    dataBtn.textContent = t('acct.openFromAccount');
+    dataBtn.addEventListener('click', openAcct);
     var chatBtn = accountRegion.querySelector('#accountChat');
     chatBtn.textContent = t(isStaff() ? 'chat.openSupportFromAccount' : 'chat.openFromAccount');
     chatBtn.addEventListener('click', function () { openChat(''); });
@@ -1455,6 +1474,7 @@
     html += '<p class="sub">' + esc(order.pickupAddress || '') + '</p>' +
       '<p class="sub">' + esc(order.dropoffAddress || '') + '</p></div>';
     html += offersHtml(order);
+    html += closeActionsHtml(order);
     html += supportBoxHtml(order.id);
     html += '</section>';
     host.innerHTML = html;
@@ -1466,6 +1486,7 @@
     host.querySelectorAll('[data-reject-offer]').forEach(function (el) {
       el.addEventListener('click', function () { decideOffer(el.getAttribute('data-reject-offer'), false); });
     });
+    bindCloseActions(host, order);
     bindSupportBox(host, order.id);
   }
   function decideOffer(offerId, accept) {
@@ -1487,6 +1508,373 @@
       renderStatus();
       loadStatus(false);
     });
+  }
+  /* إغلاق رحلة العميل على نفس عقود الخادم: إلغاء بسبب، كود استلام
+     لصاحب الطلب فقط، تقييم بعد الإكمال، إعادة طلب بمسودة جديدة،
+     نزاع وشكوى بسبب. الواجهة تعرض وتطلب؛ الخادم يقرر الحالة والمال. */
+  var CANCEL_CATEGORIES = [
+    ['changed_mind', 'close.catChangedMind'],
+    ['wrong_details', 'close.catWrongDetails'],
+    ['captain_delay', 'close.catCaptainDelay'],
+    ['captain_unavailable', 'close.catCaptainUnavailable'],
+    ['safety', 'close.catSafety'],
+    ['other', 'close.catOther'],
+  ];
+  var COMPLAINT_CATEGORIES = [
+    ['theft', 'close.catTheft'], ['fraud', 'close.catFraud'],
+    ['safety', 'close.catSafety'], ['damage', 'close.catDamage'],
+    ['delay', 'close.catDelay'], ['no_show', 'close.catNoShow'],
+    ['abuse', 'close.catAbuse'], ['payment', 'close.catPayment'],
+    ['quality', 'close.catQuality'], ['other', 'close.catOther'],
+  ];
+  function isOwnCustomerOrder(order) {
+    return Boolean(currentUser && order && order.customer &&
+      String(order.customer.id) === String(currentUser.id));
+  }
+  function closeActionsHtml(order) {
+    if (!isOwnCustomerOrder(order)) return '';
+    var s = statusState;
+    var html = '';
+    if (order.status === 'delivered') {
+      var dc = order.deliveryConfirmation || {};
+      html += '<section class="state-card close-card"><h2>' + esc(t('close.codeTitle')) + '</h2>';
+      if (dc.locked) {
+        html += '<p class="sub">' + esc(t('close.codeLocked')) + '</p>';
+      } else if (s.code) {
+        html += '<p class="delivery-code" dir="ltr">' + esc(s.code) + '</p>' +
+          '<p class="sub">' + esc(t('close.codeHint')) + '</p>' +
+          '<p class="hint-line">' + esc(t('close.codeValid')) + '</p>';
+      } else {
+        html += '<p class="sub">' + esc(t('close.codeHint')) + '</p>';
+      }
+      if (!dc.locked && typeof dc.attemptsRemaining === 'number') {
+        html += '<p class="hint-line">' + esc(dc.attemptsRemaining) + ' ' +
+          esc(t('close.codeAttempts')) + '</p>';
+      }
+      if (s.codeError) html += '<p class="preview-note" role="alert">' + esc(t(s.codeError)) + '</p>';
+      html += '<div class="close-actions">' +
+        (dc.locked ? '' : '<button class="big-btn" type="button" id="closeCodeBtn"' +
+          (s.codeBusy ? ' disabled' : '') + '>' +
+          esc(t(s.codeBusy ? 'close.codeBusy' : s.code ? 'close.codeRenew' : 'close.codeShow')) +
+          '</button>') +
+        '<button class="ghost-btn" type="button" id="closeCodeSupportBtn"' +
+        (s.codeBusy ? ' disabled' : '') + '>' + esc(t('close.codeSupport')) + '</button></div>' +
+        '<p class="hint-line">' + esc(t('close.codeSupportHint')) + '</p></section>';
+    }
+    if (order.status === 'completed') {
+      html += ratingHtml(order) + complaintHtml(order);
+    }
+    if (order.status === 'completed' || order.status === 'cancelled') {
+      html += '<section class="state-card close-card"><button class="big-btn" type="button" ' +
+        'id="closeReorderBtn">' + esc(t('close.reorder')) + '</button>' +
+        '<p class="sub">' + esc(t('close.reorderHint')) + '</p>' +
+        '<p class="hint-line">' + esc(t('close.reorderNote')) + '</p></section>';
+    }
+    var cancellable = ['completed', 'cancelled', 'disputed', 'purchased_or_received',
+      'en_route_customer', 'delivered'].indexOf(order.status) === -1;
+    var disputable = Boolean(order.captain) &&
+      ['completed', 'cancelled', 'disputed'].indexOf(order.status) === -1;
+    if (cancellable || disputable) {
+      html += '<div class="close-actions">' +
+        (cancellable ? '<button class="ghost-btn danger-btn" type="button" id="closeCancelOpen">' +
+          esc(t('work.cancel')) + '</button>' : '') +
+        (disputable ? '<button class="ghost-btn" type="button" id="closeDisputeOpen">' +
+          esc(t('work.dispute')) + '</button>' : '') + '</div>';
+    }
+    if (s.panel === 'cancel' && cancellable) html += cancelPanelHtml(order);
+    if (s.panel === 'dispute' && disputable) html += disputePanelHtml(order);
+    return html;
+  }
+  function cancelPanelHtml(order) {
+    var s = statusState;
+    var moneyKey = !order.captain ? 'close.cancelNoCaptain'
+      : order.type === 'purchase' && order.priceApprovalStatus === 'approved'
+        ? 'close.cancelBought' : 'close.cancelWithCaptain';
+    return '<section class="state-card close-card"><h2>' + esc(t('close.cancelTitle')) + '</h2>' +
+      '<p class="sub">' + esc(t('close.cancelHint')) + '</p>' +
+      '<p class="hint-line">' + esc(t(moneyKey)) + '</p>' +
+      '<div class="fare-chips" role="group">' + CANCEL_CATEGORIES.map(function (c) {
+        return '<button type="button" class="chip' + (s.panelCategory === c[0] ? ' active' : '') +
+          '" data-cancel-cat="' + c[0] + '" aria-pressed="' + (s.panelCategory === c[0]) + '">' +
+          esc(t(c[1])) + '</button>';
+      }).join('') + '</div>' +
+      '<label class="field"><span>' + esc(t('close.reasonLabel')) + '</span>' +
+      '<input id="closePanelReason" maxlength="500" value="' + esc(s.panelReason) +
+      '" placeholder="' + esc(t('close.reasonHint')) + '"></label>' +
+      (s.panelError ? '<p class="preview-note" role="alert">' + esc(t(s.panelError)) + '</p>' : '') +
+      '<div class="close-actions"><button class="ghost-btn" type="button" id="closePanelBack"' +
+      (s.panelBusy ? ' disabled' : '') + '>' + esc(t('close.back')) + '</button>' +
+      '<button class="big-btn danger-fill" type="button" id="closeCancelConfirm"' +
+      (s.panelBusy ? ' disabled' : '') + '>' +
+      esc(t(s.panelBusy ? 'close.cancelBusy' : 'close.cancelConfirm')) + '</button></div></section>';
+  }
+  function disputePanelHtml(order) {
+    var s = statusState;
+    return '<section class="state-card close-card"><h2>' + esc(t('close.disputeTitle')) + '</h2>' +
+      '<p class="sub">' + esc(t('close.disputeHint')) + '</p>' +
+      '<p class="hint-line">' + esc(t('close.disputeNoPromise')) + '</p>' +
+      '<label class="field"><span>' + esc(t('close.disputeReason')) + '</span>' +
+      '<input id="closePanelReason" maxlength="500" value="' + esc(s.panelReason) +
+      '" placeholder="' + esc(t('close.disputeReasonHint')) + '"></label>' +
+      (s.panelError ? '<p class="preview-note" role="alert">' + esc(t(s.panelError)) + '</p>' : '') +
+      '<div class="close-actions"><button class="ghost-btn" type="button" id="closePanelBack"' +
+      (s.panelBusy ? ' disabled' : '') + '>' + esc(t('close.back')) + '</button>' +
+      '<button class="big-btn danger-fill" type="button" id="closeDisputeConfirm"' +
+      (s.panelBusy ? ' disabled' : '') + '>' +
+      esc(t(s.panelBusy ? 'close.disputeBusy' : 'close.disputeConfirm')) + '</button></div></section>';
+  }
+  function ratingHtml(order) {
+    var s = statusState;
+    var html = '<section class="state-card close-card"><h2>' + esc(t('close.ratingTitle')) + '</h2>';
+    if (s.ratingDone) {
+      return html + '<p class="sub">' + esc(t(s.ratingDone)) + '</p></section>';
+    }
+    if (order.myRatingSubmitted) {
+      return html + '<p class="sub">' + esc(t('close.ratingAlready')) + '</p></section>';
+    }
+    var ends = order.ratingWindowEndsAt ? Date.parse(order.ratingWindowEndsAt) : NaN;
+    if (isFinite(ends) && ends <= Date.now()) {
+      return html + '<p class="sub">' + esc(t('close.ratingWindowClosed')) + '</p></section>';
+    }
+    html += '<p class="sub">' + esc(t('close.ratingHint')) + '</p>' +
+      '<p class="hint-line">' + esc(t('close.ratingBlind')) + '</p>' +
+      '<p class="choice-label">' + esc(t('close.ratingStars')) + '</p>' +
+      '<div class="fare-chips" role="group">' + [5, 4, 3, 2, 1].map(function (n) {
+        return '<button type="button" class="chip' + (s.ratingStars === n ? ' active' : '') +
+          '" data-rating-stars="' + n + '" aria-pressed="' + (s.ratingStars === n) + '">' +
+          esc(t('close.star' + n)) + '</button>';
+      }).join('') + '</div>' +
+      '<label class="field"><span>' + esc(t('close.ratingComment')) + '</span>' +
+      '<input id="closeRatingComment" maxlength="500" value="' + esc(s.ratingComment) + '"></label>' +
+      (s.ratingError ? '<p class="preview-note" role="alert">' + esc(t(s.ratingError)) + '</p>' : '') +
+      '<button class="big-btn" type="button" id="closeRatingSend"' +
+      (s.ratingBusy ? ' disabled' : '') + '>' +
+      esc(t(s.ratingBusy ? 'close.ratingBusy' : 'close.ratingSend')) + '</button></section>';
+    return html;
+  }
+  function complaintHtml(order) {
+    var s = statusState;
+    var html = '<section class="state-card close-card"><h2>' + esc(t('close.complaintTitle')) + '</h2>';
+    if (s.complaintDone) {
+      return html + '<p class="sub">' + esc(t('close.complaintDone')) + '</p></section>';
+    }
+    html += '<label class="field"><span>' + esc(t('close.complaintCategory')) + '</span>' +
+      '<select id="closeComplaintCategory">' + COMPLAINT_CATEGORIES.map(function (c) {
+        return '<option value="' + c[0] + '"' +
+          (s.complaintCategory === c[0] ? ' selected' : '') + '>' + esc(t(c[1])) + '</option>';
+      }).join('') + '</select></label>' +
+      '<label class="field"><span>' + esc(t('close.complaintDetails')) + '</span>' +
+      '<textarea id="closeComplaintText" maxlength="2000" rows="3">' +
+      esc(s.complaintText) + '</textarea></label>' +
+      '<p class="hint-line">' + esc(t('close.complaintHint')) + '</p>' +
+      (s.complaintError ? '<p class="preview-note" role="alert">' + esc(t(s.complaintError)) + '</p>' : '') +
+      '<button class="ghost-btn danger-btn" type="button" id="closeComplaintSend"' +
+      (s.complaintBusy ? ' disabled' : '') + '>' +
+      esc(t(s.complaintBusy ? 'close.complaintBusy' : 'close.complaintSend')) + '</button></section>';
+    return html;
+  }
+  function reorderFrom(order) {
+    /* مسودة جديدة: الأماكن والمطلوب بس؛ الأجرة وسعر الحاجة والراكب
+       والمستلم لا يتنقلوا، والعميل يراجع ويكتب أجرة النهارده بنفسه. */
+    draft = blankOrder(order.type);
+    draft.placeName = order.placeName || '';
+    draft.pickupAddress = order.pickupAddress || '';
+    draft.dropoffAddress = order.dropoffAddress || '';
+    draft.details = order.details || '';
+    draft.notes = order.notes || '';
+    draft.vehicleType = order.vehicleType || 'taxi';
+    draft.preferredCaptainGender = order.preferredCaptainGender || 'any';
+    draft.passengerCount = String(order.passengerCount || 1);
+    draft.proposedFare = '';
+    draft.purchaseEstimate = '';
+    draft.step = 1;
+    sent = false;
+    sendError = '';
+    draftRestored = false;
+    saveDraft();
+    renderOrder();
+    window.scrollTo(0, 0);
+  }
+  function bindCloseActions(host, order) {
+    var s = statusState;
+    function on(id, fn) {
+      var el = host.querySelector('#' + id);
+      if (el) el.addEventListener('click', fn);
+    }
+    on('closeCancelOpen', function () {
+      s.panel = s.panel === 'cancel' ? '' : 'cancel';
+      s.panelError = '';
+      renderStatus();
+    });
+    on('closeDisputeOpen', function () {
+      s.panel = s.panel === 'dispute' ? '' : 'dispute';
+      s.panelError = '';
+      renderStatus();
+    });
+    on('closePanelBack', function () { s.panel = ''; s.panelError = ''; renderStatus(); });
+    host.querySelectorAll('[data-cancel-cat]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var input = host.querySelector('#closePanelReason');
+        if (input) s.panelReason = input.value;
+        s.panelCategory = el.getAttribute('data-cancel-cat');
+        renderStatus();
+      });
+    });
+    function panelReason() {
+      var input = host.querySelector('#closePanelReason');
+      return input ? input.value.trim() : s.panelReason.trim();
+    }
+    on('closeCancelConfirm', function () {
+      if (s.panelBusy) return;
+      var reason = panelReason();
+      if (reason.length < 3) { s.panelError = 'close.needReason'; renderStatus(); return; }
+      s.panelBusy = true;
+      s.panelError = '';
+      renderStatus();
+      api('/api/orders/' + encodeURIComponent(order.id) + '/cancel', {
+        method: 'POST', body: { reason: reason, category: s.panelCategory },
+      }).then(function (data) {
+        s.panelBusy = false;
+        s.panel = '';
+        s.panelReason = '';
+        if (data && data.order) s.order = data.order;
+        showToast(t('close.cancelDone'));
+        renderStatus();
+        loadOrders(false);
+      }).catch(function () {
+        s.panelBusy = false;
+        s.panelError = 'close.cancelFailed';
+        renderStatus();
+        loadStatus(false);
+      });
+    });
+    on('closeDisputeConfirm', function () {
+      if (s.panelBusy) return;
+      var reason = panelReason();
+      if (reason.length < 3) { s.panelError = 'close.needReason'; renderStatus(); return; }
+      s.panelBusy = true;
+      s.panelError = '';
+      renderStatus();
+      api('/api/orders/' + encodeURIComponent(order.id) + '/dispute', {
+        method: 'POST', body: { reason: reason },
+      }).then(function (data) {
+        s.panelBusy = false;
+        s.panel = '';
+        s.panelReason = '';
+        if (data && data.order) s.order = data.order;
+        showToast(t('close.disputeDone'));
+        renderStatus();
+        loadOrders(false);
+      }).catch(function () {
+        s.panelBusy = false;
+        s.panelError = 'close.disputeFailed';
+        renderStatus();
+        loadStatus(false);
+      });
+    });
+    on('closeCodeBtn', function () {
+      if (s.codeBusy) return;
+      s.codeBusy = true;
+      s.codeError = '';
+      renderStatus();
+      api('/api/orders/' + encodeURIComponent(order.id) + '/confirm-receipt', {
+        method: 'POST', body: { action: s.code ? 'renew' : 'display' },
+      }).then(function (data) {
+        s.codeBusy = false;
+        if (data && data.deliveryCode) s.code = data.deliveryCode;
+        if (data && data.order) s.order = data.order;
+        renderStatus();
+      }).catch(function () {
+        s.codeBusy = false;
+        s.codeError = 'close.codeFailed';
+        renderStatus();
+        loadStatus(false);
+      });
+    });
+    on('closeCodeSupportBtn', function () {
+      if (s.codeBusy) return;
+      s.codeBusy = true;
+      s.codeError = '';
+      renderStatus();
+      api('/api/orders/' + encodeURIComponent(order.id) + '/confirm-receipt', {
+        method: 'POST', body: { action: 'support' },
+      }).then(function (data) {
+        s.codeBusy = false;
+        s.code = '';
+        if (data && data.order) s.order = data.order;
+        showToast(t('close.codeSupportDone'));
+        renderStatus();
+        loadOrders(false);
+      }).catch(function () {
+        s.codeBusy = false;
+        s.codeError = 'close.codeFailed';
+        renderStatus();
+        loadStatus(false);
+      });
+    });
+    host.querySelectorAll('[data-rating-stars]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var input = host.querySelector('#closeRatingComment');
+        if (input) s.ratingComment = input.value;
+        s.ratingStars = Number(el.getAttribute('data-rating-stars'));
+        s.ratingError = '';
+        renderStatus();
+      });
+    });
+    on('closeRatingSend', function () {
+      if (s.ratingBusy) return;
+      if (!s.ratingStars) { s.ratingError = 'close.ratingNeedStars'; renderStatus(); return; }
+      var input = host.querySelector('#closeRatingComment');
+      s.ratingComment = input ? input.value : s.ratingComment;
+      s.ratingBusy = true;
+      s.ratingError = '';
+      renderStatus();
+      api('/api/orders/' + encodeURIComponent(order.id) + '/rating', {
+        method: 'POST',
+        body: { stars: s.ratingStars, tags: [], comment: s.ratingComment.trim() },
+      }).then(function (data) {
+        s.ratingBusy = false;
+        s.ratingDone = data && data.commentFiltered
+          ? 'close.ratingFiltered' : 'close.ratingDone';
+        showToast(t(s.ratingDone));
+        renderStatus();
+        loadStatus(false);
+      }).catch(function () {
+        s.ratingBusy = false;
+        s.ratingError = 'close.ratingFailed';
+        renderStatus();
+      });
+    });
+    on('closeComplaintSend', function () {
+      if (s.complaintBusy) return;
+      var cat = host.querySelector('#closeComplaintCategory');
+      var text = host.querySelector('#closeComplaintText');
+      s.complaintCategory = cat ? cat.value : s.complaintCategory;
+      s.complaintText = text ? text.value : s.complaintText;
+      if (s.complaintText.trim().length < 3) {
+        s.complaintError = 'close.complaintNeedText';
+        renderStatus();
+        return;
+      }
+      s.complaintBusy = true;
+      s.complaintError = '';
+      renderStatus();
+      api('/api/orders/' + encodeURIComponent(order.id) + '/complaint', {
+        method: 'POST',
+        body: { category: s.complaintCategory, details: s.complaintText.trim() },
+      }).then(function () {
+        s.complaintBusy = false;
+        s.complaintDone = true;
+        s.complaintText = '';
+        showToast(t('close.complaintDone'));
+        renderStatus();
+      }).catch(function () {
+        s.complaintBusy = false;
+        s.complaintError = 'close.complaintFailed';
+        renderStatus();
+      });
+    });
+    on('closeReorderBtn', function () { reorderFrom(order); });
   }
   function stopStatusPoll() {
     if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
@@ -1540,6 +1928,18 @@
     statusState.error = '';
     statusState.supportDone = false;
     statusState.supportError = '';
+    statusState.panel = '';
+    statusState.panelReason = '';
+    statusState.panelError = '';
+    statusState.code = '';
+    statusState.codeError = '';
+    statusState.ratingStars = 0;
+    statusState.ratingComment = '';
+    statusState.ratingError = '';
+    statusState.ratingDone = '';
+    statusState.complaintText = '';
+    statusState.complaintError = '';
+    statusState.complaintDone = false;
     lastOrderId = orderId;
     try { localStorage.setItem('ingobia-v2-last-order', orderId); } catch (e) { /* ignore */ }
     showView('orders');
@@ -1547,6 +1947,356 @@
     loadStatus(false);
     var host = ordersRegion.querySelector('#statusDetail');
     if (host) host.scrollIntoView({ block: 'start' });
+  }
+  /* إشعارات داخل الحساب وحساب كامل على نفس الخادم: جرس وقائمة وآخر
+     تحديث بلا وعد إشعار هاتف، وبيانات وجلسات وحذف بتحذير وخطوات
+     كما ينفذها الخادم. لا يُعرض إلا ما يرجعه الخادم لصاحب الحساب. */
+  var notifRegion = document.getElementById('notifRegion');
+  var acctRegion = document.getElementById('acctRegion');
+  var notifState = {
+    loading: false, error: '', offline: false, slow: false,
+    rows: null, unread: 0, busy: false,
+  };
+  function openNotif() {
+    if (!currentUser) { openAuth('account'); return; }
+    showView('notif');
+    loadNotif(false);
+  }
+  function loadNotif(manual) {
+    if (notifState.loading) return Promise.resolve();
+    notifState.loading = true;
+    notifState.error = '';
+    notifState.slow = false;
+    renderNotif();
+    var slowTimer = setTimeout(function () {
+      if (notifState.loading && !notifState.rows) {
+        notifState.slow = true;
+        renderNotif();
+      }
+    }, 8000);
+    return api('/api/me/notifications').then(function (data) {
+      clearTimeout(slowTimer);
+      notifState.loading = false;
+      notifState.offline = false;
+      notifState.rows = (data && data.notifications) || [];
+      notifState.unread = Number(data && data.unreadNotifications) || 0;
+      renderNotif();
+    }).catch(function (err) {
+      clearTimeout(slowTimer);
+      notifState.loading = false;
+      if (err && (err.status === 401 || err.status === 403)) { openAuth('account'); return; }
+      notifState.offline = !navigator.onLine || (err && err.code === 'offline');
+      notifState.error = notifState.offline && notifState.rows
+        ? '' : notifState.offline ? 'notif.offline' : 'notif.errorTitle';
+      renderNotif();
+      if (manual) showToast(t('notif.failed'));
+    });
+  }
+  function renderNotif() {
+    if (!notifRegion) return;
+    var s = notifState;
+    var state = pickState({
+      error: Boolean(s.error) && !s.rows,
+      loading: s.loading && !s.rows,
+      empty: Boolean(s.rows && !s.rows.length),
+    });
+    var body = '<div class="order-head"><button class="ghost-btn small" type="button" ' +
+      'id="notifBack">' + esc(t('captain.backAccount')) + '</button><div><h1>' +
+      esc(t('notif.title')) + '</h1><small>' +
+      esc(s.unread ? s.unread + ' ' + t('notif.unreadCount') : t('notif.allRead')) +
+      '</small></div><button class="ghost-btn small" type="button" id="notifRefresh">' +
+      esc(t('orders.refresh')) + '</button></div>';
+    if (s.offline && s.rows) body += '<p class="preview-note">' + esc(t('notif.offline')) + '</p>';
+    if (state === 'loading') body += loadingCard('notif.loading', s.slow);
+    else if (state === 'error') body += errorCard(s.error, 'notifRetry');
+    else if (state === 'empty') {
+      body += '<div class="state-card"><p><strong>' + esc(t('notif.emptyTitle')) +
+        '</strong></p><p class="sub">' + esc(t('notif.emptySub')) + '</p></div>';
+    } else if (s.rows) {
+      if (s.unread) {
+        body += '<button class="ghost-btn" type="button" id="notifReadAll"' +
+          (s.busy ? ' disabled' : '') + '>' + esc(t('notif.readAll')) + '</button>';
+      }
+      body += '<div class="orders-list">' + s.rows.map(function (n) {
+        var unread = !n.is_read;
+        return '<button type="button" class="order-card notif-card' + (unread ? ' unread' : '') +
+          '" data-notif-id="' + esc(n.id) + '"' +
+          (n.order_id ? ' data-notif-order="' + esc(n.order_id) + '"' : '') + '>' +
+          '<span class="order-card-top"><strong>' + esc(n.title || '') + '</strong>' +
+          (unread ? '<span class="status-chip">' + esc(t('notif.new')) + '</span>' : '') +
+          '</span><span class="order-card-sub">' + esc(n.body || '') + '</span>' +
+          '<span class="order-card-sub">' + esc(t('orders.lastUpdate')) + ' ' +
+          esc(formatWhen(n.created_at)) + '</span></button>';
+      }).join('') + '</div>';
+    }
+    body += '<p class="hint-line">' + esc(t('notif.note')) + '</p>';
+    notifRegion.innerHTML = body;
+    var back = notifRegion.querySelector('#notifBack');
+    if (back) back.addEventListener('click', openAccount);
+    var refresh = notifRegion.querySelector('#notifRefresh');
+    if (refresh) refresh.addEventListener('click', function () { loadNotif(true); });
+    var retry = notifRegion.querySelector('#notifRetry');
+    if (retry) retry.addEventListener('click', function () { loadNotif(true); });
+    var readAll = notifRegion.querySelector('#notifReadAll');
+    if (readAll) readAll.addEventListener('click', function () {
+      if (s.busy) return;
+      s.busy = true;
+      renderNotif();
+      api('/api/me/notifications/read-all', { method: 'POST', body: {} })
+        .then(function () { s.busy = false; return loadNotif(false); })
+        .catch(function () { s.busy = false; showToast(t('notif.failed')); renderNotif(); });
+    });
+    notifRegion.querySelectorAll('[data-notif-id]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var orderId = el.getAttribute('data-notif-order');
+        api('/api/me/notifications/' + encodeURIComponent(el.getAttribute('data-notif-id')) +
+          '/read', { method: 'POST', body: {} })
+          .then(function (data) {
+            if (data && typeof data.unreadNotifications === 'number') {
+              notifState.unread = data.unreadNotifications;
+            }
+          }).catch(function () { /* القراءة لا تمنع فتح الطلب */ })
+          .then(function () {
+            if (orderId) openStatus(orderId);
+            else loadNotif(false);
+          });
+      });
+    });
+  }
+  var acctState = {
+    loading: false, error: '', offline: false, slow: false, sessions: null,
+    busy: '', formError: '', deleteError: '', deleteText: '', deletePassword: '',
+    form: { name: '', phone: '', gender: '' },
+  };
+  function openAcct() {
+    if (!currentUser) { openAuth('account'); return; }
+    acctState.form = {
+      name: currentUser.name || '',
+      phone: currentUser.phone || '',
+      gender: currentUser.gender || '',
+    };
+    acctState.formError = '';
+    acctState.deleteError = '';
+    showView('acct');
+    renderAcct();
+    loadSessions();
+  }
+  function loadSessions() {
+    if (acctState.loading) return Promise.resolve();
+    acctState.loading = true;
+    acctState.error = '';
+    acctState.slow = false;
+    renderAcct();
+    var slowTimer = setTimeout(function () {
+      if (acctState.loading && !acctState.sessions) {
+        acctState.slow = true;
+        renderAcct();
+      }
+    }, 8000);
+    return api('/api/me/sessions').then(function (data) {
+      clearTimeout(slowTimer);
+      acctState.loading = false;
+      acctState.offline = false;
+      acctState.sessions = (data && data.sessions) || [];
+      renderAcct();
+    }).catch(function (err) {
+      clearTimeout(slowTimer);
+      acctState.loading = false;
+      if (err && (err.status === 401 || err.status === 403)) { openAuth('account'); return; }
+      acctState.offline = !navigator.onLine || (err && err.code === 'offline');
+      acctState.error = 'acct.sessionsError';
+      renderAcct();
+    });
+  }
+  function renderAcct() {
+    if (!acctRegion || !currentUser) return;
+    var s = acctState;
+    var user = currentUser;
+    var body = '<div class="order-head"><button class="ghost-btn small" type="button" ' +
+      'id="acctBack">' + esc(t('captain.backAccount')) + '</button><div><h1>' +
+      esc(t('acct.title')) + '</h1><small>' + esc(roleLabel(user)) + '</small></div></div>';
+    body += '<section class="state-card close-card">' +
+      '<label class="field"><span>' + esc(t('acct.name')) + '</span>' +
+      '<input id="acctName" maxlength="80" value="' + esc(s.form.name) + '"></label>' +
+      '<label class="field"><span>' + esc(t('acct.phone')) + '</span>' +
+      '<input id="acctPhone" inputmode="tel" dir="ltr" value="' + esc(s.form.phone) +
+      '" placeholder="' + esc(t('acct.phoneHint')) + '"></label>' +
+      '<p class="hint-line">' + esc(t(user.phoneVerified
+        ? 'acct.phoneVerified' : 'acct.phoneUnverified')) + '</p>' +
+      '<p class="choice-label">' + esc(t('acct.gender')) + '</p>' +
+      '<div class="fare-chips" role="group">' +
+      [['male', 'acct.genderMale'], ['female', 'acct.genderFemale']].map(function (g) {
+        return '<button type="button" class="chip' + (s.form.gender === g[0] ? ' active' : '') +
+          '" data-acct-gender="' + g[0] + '" aria-pressed="' + (s.form.gender === g[0]) + '">' +
+          esc(t(g[1])) + '</button>';
+      }).join('') + '</div>' +
+      '<p class="hint-line">' + esc(t('acct.genderHint')) + '</p>' +
+      (user.email ? '<p class="sub">' + esc(t('acct.email')) + ': ' + esc(user.email) + '</p>' : '') +
+      (s.formError ? '<p class="preview-note" role="alert">' + esc(t(s.formError)) + '</p>' : '') +
+      '<button class="big-btn" type="button" id="acctSave"' +
+      (s.busy === 'save' ? ' disabled' : '') + '>' +
+      esc(t(s.busy === 'save' ? 'acct.saving' : 'acct.save')) + '</button></section>';
+    var sessState = pickState({
+      error: Boolean(s.error) && !s.sessions,
+      loading: s.loading && !s.sessions,
+      empty: Boolean(s.sessions && !s.sessions.length),
+    });
+    body += '<section class="close-card"><h2>' + esc(t('acct.sessionsTitle')) + '</h2>';
+    if (sessState === 'loading') body += loadingCard('acct.sessionsLoading', s.slow);
+    else if (sessState === 'error') body += errorCard(s.error, 'acctSessionsRetry');
+    else if (sessState === 'empty') {
+      body += '<div class="state-card"><p>' + esc(t('acct.sessionsEmpty')) + '</p></div>';
+    } else if (s.sessions) {
+      body += '<div class="orders-list">' + s.sessions.map(function (sess) {
+        return '<div class="state-card session-card"><div class="order-card-top"><strong>' +
+          esc(sess.deviceLabel || '') + '</strong>' +
+          (sess.current ? '<span class="status-chip">' + esc(t('acct.sessionCurrent')) +
+            '</span>' : '') + '</div>' +
+          '<p class="sub">' + esc(t('acct.sessionLastSeen')) + ' ' +
+          esc(formatWhen(sess.lastSeenAt)) + '</p>' +
+          (sess.current ? '' : '<button class="ghost-btn danger-btn" type="button" ' +
+            'data-session-close="' + esc(sess.id) + '"' +
+            (s.busy ? ' disabled' : '') + '>' + esc(t('acct.sessionClose')) + '</button>') +
+          '</div>';
+      }).join('') + '</div>';
+      if (s.sessions.length > 1) {
+        body += '<button class="ghost-btn danger-btn" type="button" id="acctRevokeOthers"' +
+          (s.busy ? ' disabled' : '') + '>' + esc(t('acct.revokeOthers')) + '</button>';
+      }
+    }
+    body += '</section>';
+    body += '<section class="state-card close-card danger-zone"><h2>' +
+      esc(t('acct.deleteTitle')) + '</h2>' +
+      '<p class="sub">' + esc(t('acct.deleteWarn')) + '</p>' +
+      '<p class="hint-line">' + esc(t('acct.deleteKeep')) + '</p>' +
+      '<label class="field"><span>' + esc(t('acct.deleteType')) + '</span>' +
+      '<input id="acctDeleteText" autocomplete="off" value="' + esc(s.deleteText) + '"></label>' +
+      '<label class="field"><span>' + esc(t('acct.deletePassword')) + '</span>' +
+      '<input id="acctDeletePassword" type="password" autocomplete="current-password" value="' +
+      esc(s.deletePassword) + '"></label>' +
+      (s.deleteError ? '<p class="preview-note" role="alert">' + esc(t(s.deleteError)) + '</p>' : '') +
+      '<button class="big-btn danger-fill" type="button" id="acctDeleteSend"' +
+      (s.busy === 'delete' ? ' disabled' : '') + '>' +
+      esc(t(s.busy === 'delete' ? 'acct.deleteBusy' : 'acct.deleteSend')) + '</button></section>';
+    acctRegion.innerHTML = body;
+    bindAcct();
+  }
+  function syncAcctForm() {
+    var name = acctRegion.querySelector('#acctName');
+    var phone = acctRegion.querySelector('#acctPhone');
+    if (name) acctState.form.name = name.value;
+    if (phone) acctState.form.phone = phone.value;
+  }
+  function bindAcct() {
+    var s = acctState;
+    var back = acctRegion.querySelector('#acctBack');
+    if (back) back.addEventListener('click', openAccount);
+    acctRegion.querySelectorAll('[data-acct-gender]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAcctForm();
+        s.form.gender = el.getAttribute('data-acct-gender');
+        renderAcct();
+      });
+    });
+    var save = acctRegion.querySelector('#acctSave');
+    if (save) save.addEventListener('click', function () {
+      if (s.busy) return;
+      syncAcctForm();
+      if (s.form.name.trim().length < 2) { s.formError = 'acct.needName'; renderAcct(); return; }
+      if (s.form.phone.trim().length < 10) { s.formError = 'acct.needPhone'; renderAcct(); return; }
+      s.busy = 'save';
+      s.formError = '';
+      renderAcct();
+      api('/api/me/profile', {
+        method: 'POST',
+        body: {
+          name: s.form.name.trim(), phone: s.form.phone.trim(),
+          gender: s.form.gender || undefined,
+        },
+      }).then(function (data) {
+        s.busy = '';
+        if (data && data.user) adoptUser(data.user);
+        showToast(t('acct.saved'));
+        renderAcct();
+      }).catch(function () {
+        s.busy = '';
+        s.formError = 'acct.saveFailed';
+        renderAcct();
+      });
+    });
+    var retry = acctRegion.querySelector('#acctSessionsRetry');
+    if (retry) retry.addEventListener('click', loadSessions);
+    acctRegion.querySelectorAll('[data-session-close]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        if (s.busy) return;
+        s.busy = 'session';
+        renderAcct();
+        api('/api/me/sessions/' + encodeURIComponent(el.getAttribute('data-session-close')),
+          { method: 'DELETE' })
+          .then(function () {
+            s.busy = '';
+            showToast(t('acct.sessionClosed'));
+            return loadSessions();
+          })
+          .catch(function () {
+            s.busy = '';
+            showToast(t('acct.sessionFailed'));
+            renderAcct();
+          });
+      });
+    });
+    var revoke = acctRegion.querySelector('#acctRevokeOthers');
+    if (revoke) revoke.addEventListener('click', function () {
+      if (s.busy) return;
+      s.busy = 'session';
+      renderAcct();
+      api('/api/me/sessions/revoke-others', { method: 'POST', body: {} })
+        .then(function () {
+          s.busy = '';
+          showToast(t('acct.revokeOthersDone'));
+          return loadSessions();
+        })
+        .catch(function () {
+          s.busy = '';
+          showToast(t('acct.sessionFailed'));
+          renderAcct();
+        });
+    });
+    var del = acctRegion.querySelector('#acctDeleteSend');
+    if (del) del.addEventListener('click', function () {
+      if (s.busy) return;
+      var text = acctRegion.querySelector('#acctDeleteText');
+      var pass = acctRegion.querySelector('#acctDeletePassword');
+      s.deleteText = text ? text.value : '';
+      s.deletePassword = pass ? pass.value : '';
+      if (s.deleteText.trim() !== t('acct.deletePhrase')) {
+        s.deleteError = 'acct.deleteNeedPhrase';
+        renderAcct();
+        return;
+      }
+      s.busy = 'delete';
+      s.deleteError = '';
+      renderAcct();
+      api('/api/me/delete-account', {
+        method: 'POST',
+        body: {
+          confirmation: s.deleteText.trim(),
+          password: s.deletePassword || undefined,
+        },
+      }).then(function () {
+        s.busy = '';
+        s.deletePassword = '';
+        clearLocalSession();
+        clearGooglePending();
+        if (window.ingobiaGoogleSignOut) window.ingobiaGoogleSignOut().catch(function () {});
+        showToast(t('acct.deleteDone'));
+        showView('home');
+      }).catch(function () {
+        s.busy = '';
+        s.deleteError = 'acct.deleteBlocked';
+        renderAcct();
+      });
+    });
   }
   /* Captain application + hiring queue on the same server.
      The server owns role, document, permission and appointment decisions;
@@ -4098,6 +4848,9 @@
   window.INGOBIA_V2.hiringSearchMatch = hiringSearchMatch;
   window.INGOBIA_V2.openChat = openChat;
   window.INGOBIA_V2.openAdmin = openAdmin;
+  window.INGOBIA_V2.openNotif = openNotif;
+  window.INGOBIA_V2.openAcct = openAcct;
+  window.INGOBIA_V2.reorderFrom = reorderFrom;
   window.INGOBIA_V2.chatSearchMatch = chatSearchMatch;
   window.INGOBIA_V2.adminActionMatch = adminActionMatch;
   window.INGOBIA_V2.secretLike = secretLike;
@@ -4130,6 +4883,10 @@
         openWork();
       } else if (wantedView === 'admin') {
         openAdmin();
+      } else if (wantedView === 'notifications') {
+        openNotif();
+      } else if (wantedView === 'account-data') {
+        openAcct();
       } else if (wantedView === 'auth' || wantedView === 'account') {
         openAccount();
       }

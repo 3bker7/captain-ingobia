@@ -339,3 +339,17 @@ button:active,a:active{transform:scale(.98)}
 .work-stat b{display:block;font-size:20px;overflow-wrap:anywhere}
 .work-stat small{color:var(--muted)}
 @media (max-width:360px){.work-card{padding:12px}.work-fare{font-size:20px}}
+
+.close-card{margin:12px 0;animation:rise 160ms ease-out}
+.close-card h2{margin:0 0 8px;font-size:19px;overflow-wrap:anywhere}
+.close-actions{display:grid;gap:8px;margin-top:10px}
+.close-actions button{min-height:48px;margin-top:0}
+.danger-btn{color:var(--gold);border-color:var(--gold);font-weight:800}
+.danger-fill{background:var(--gold);color:#ffffff}
+html[data-theme="dark"] .danger-fill{color:#14100c}
+.delivery-code{font-size:40px;font-weight:900;letter-spacing:8px;text-align:center;margin:10px 0;color:var(--primary)}
+.notif-card{text-align:start}
+.notif-card.unread{border-color:var(--primary)}
+.session-card{margin:0}
+.danger-zone{border-color:var(--gold)}
+@media (max-width:360px){.close-card{padding:12px}.delivery-code{font-size:34px;letter-spacing:6px}}
