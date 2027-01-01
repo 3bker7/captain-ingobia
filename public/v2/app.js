@@ -639,6 +639,8 @@
   var accountRegion = document.getElementById('accountRegion');
   var captainRegion = document.getElementById('captainRegion');
   var hiringRegion = document.getElementById('hiringRegion');
+  var chatRegion = document.getElementById('chatRegion');
+  var adminRegion = document.getElementById('adminRegion');
   var currentUser = null;
   var sessionChecked = false;
   var authChoice = '';
@@ -667,16 +669,19 @@
     accountRegion.hidden = name !== 'account';
     captainRegion.hidden = name !== 'captain';
     hiringRegion.hidden = name !== 'hiring';
+    chatRegion.hidden = name !== 'chat';
+    adminRegion.hidden = name !== 'admin';
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       var active = el.getAttribute('data-nav') === name ||
         (name === 'order' && el.getAttribute('data-nav') === 'home') ||
         (name === 'auth' && el.getAttribute('data-nav') === 'account') ||
-        ((name === 'captain' || name === 'hiring') && el.getAttribute('data-nav') === 'account');
+        ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin') && el.getAttribute('data-nav') === 'account');
       el.classList.toggle('active', active);
       if (active) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
     });
     if (name !== 'orders') stopStatusPoll();
+    if (name !== 'chat') stopChatPoll();
     window.scrollTo(0, 0);
   }
   document.querySelectorAll('[data-nav]').forEach(function (el) {
@@ -963,6 +968,16 @@
       openHiring();
       return;
     }
+    if (returnAfterAuth === 'chat') {
+      returnAfterAuth = '';
+      openChat(chatState.orderId || '');
+      return;
+    }
+    if (returnAfterAuth === 'admin') {
+      returnAfterAuth = '';
+      openAdmin();
+      return;
+    }
     renderAccount();
     showView('account');
   }
@@ -1130,6 +1145,9 @@
       '<button class="ghost-btn" type="button" id="accountCaptain"></button>' +
       (hasCap('verification.review')
         ? '<button class="ghost-btn" type="button" id="accountHiring"></button>' : '') +
+      '<button class="ghost-btn" type="button" id="accountChat"></button>' +
+      (isStaff()
+        ? '<button class="ghost-btn" type="button" id="accountAdmin"></button>' : '') +
       '<a class="ghost-btn link-btn" href="/" data-x="openCurrent"></a>' +
       '<button class="ghost-btn" type="button" id="signOutBtn"></button></div>' +
       supportBoxHtml('');
@@ -1149,6 +1167,14 @@
     if (hiringBtn) {
       hiringBtn.textContent = t('hiring.openFromAccount');
       hiringBtn.addEventListener('click', openHiring);
+    }
+    var chatBtn = accountRegion.querySelector('#accountChat');
+    chatBtn.textContent = t(isStaff() ? 'chat.openSupportFromAccount' : 'chat.openFromAccount');
+    chatBtn.addEventListener('click', function () { openChat(''); });
+    var adminBtn = accountRegion.querySelector('#accountAdmin');
+    if (adminBtn) {
+      adminBtn.textContent = t('admin.openFromAccount');
+      adminBtn.addEventListener('click', openAdmin);
     }
     accountRegion.querySelector('[data-x="openCurrent"]').textContent = t('account.openCurrent');
     var outBtn = accountRegion.querySelector('#signOutBtn');
@@ -1324,55 +1350,12 @@
   function supportBoxHtml(orderId) {
     return '<section class="state-card support-card"><h2>' + esc(t('support.title')) + '</h2>' +
       '<p class="sub">' + esc(t('support.hint')) + '</p>' +
-      (statusState.supportDone
-        ? '<p class="preview-note" role="status">' + esc(t('support.sent')) + '</p>'
-        : '<label class="field"><span>' + esc(t('support.callUs')) + '</span>' +
-          '<textarea id="supportText" rows="3" maxlength="4000" placeholder="' +
-          esc(t('support.placeholder')) + '">' + esc(statusState.supportText) + '</textarea></label>' +
-          (statusState.supportError
-            ? '<p class="field-error" role="alert">' + esc(t(statusState.supportError)) + '</p>' : '') +
-          '<button class="big-btn" type="button" id="supportSend"' +
-          (statusState.supportBusy ? ' disabled' : '') + '>' +
-          esc(t(statusState.supportBusy ? 'support.sending' : 'support.send')) + '</button>') +
-      '</section>';
+      '<button class="big-btn" type="button" id="openChatBtn">' +
+      esc(t('support.callUs')) + '</button></section>';
   }
   function bindSupportBox(root, orderId) {
-    var area = root.querySelector('#supportText');
-    if (area) area.addEventListener('input', function () { statusState.supportText = area.value; });
-    var send = root.querySelector('#supportSend');
-    if (!send) return;
-    send.addEventListener('click', function () {
-      var text = String(statusState.supportText || '').trim();
-      if (text.length < 2) {
-        statusState.supportError = 'support.needText';
-        if (orderId) renderStatus(); else renderAccount();
-        return;
-      }
-      if (!navigator.onLine) {
-        statusState.supportError = 'support.failed';
-        if (orderId) renderStatus(); else renderAccount();
-        return;
-      }
-      statusState.supportBusy = true;
-      statusState.supportError = '';
-      if (orderId) renderStatus(); else renderAccount();
-      api('/api/support/threads', {
-        method: 'POST',
-        body: {
-          subject: t(orderId ? 'support.aboutOrder' : 'support.general'),
-          body: text, category: 'general', orderId: orderId || null,
-        },
-      }).then(function () {
-        statusState.supportBusy = false;
-        statusState.supportDone = true;
-        statusState.supportText = '';
-        if (orderId) renderStatus(); else renderAccount();
-      }).catch(function () {
-        statusState.supportBusy = false;
-        statusState.supportError = 'support.failed';
-        if (orderId) renderStatus(); else renderAccount();
-      });
-    });
+    var btn = root.querySelector('#openChatBtn');
+    if (btn) btn.addEventListener('click', function () { openChat(orderId || ''); });
   }
 
   function offersHtml(order) {
@@ -2324,6 +2307,1277 @@
     });
   }
 
+  /* Full chat, support inbox and a safe-minimum admin/developer home on
+     the same server. The server owns access, assignment, money and
+     capability decisions; this screen only displays and requests.
+     Internal notes are visually separate and the server never returns
+     them to the thread owner. No instant-reply promise is made. */
+  function isStaff() {
+    return Boolean(currentUser &&
+      ['support', 'admin', 'developer'].indexOf(currentUser.role) !== -1);
+  }
+  function capLabel(key) {
+    return copy['cap.' + key] ? t('cap.' + key) : key;
+  }
+  function newClientKey() {
+    return window.crypto && crypto.randomUUID
+      ? crypto.randomUUID()
+      : 'v2-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+  }
+  function secretLike(text) {
+    var digits = String(text || '').replace(/[\s-]/g, '');
+    if (/\d{13,19}/.test(digits)) return true;
+    return /(password|otp|pin code|cvv)/i.test(String(text || ''));
+  }
+  var chatState = {
+    loading: false, error: '', offline: false, rows: null, slow: false,
+    query: '', filter: 'all', orderId: '', threadId: '', thread: null,
+    messages: null, threadLoading: false, threadError: '', draft: '',
+    internal: false, pending: [], busy: '', notice: '', staffUsers: null,
+    transferTo: '', escalateReason: '', feePercent: '50', feeReason: '',
+    managerNote: '', feePreview: null, feeKey: '', feeSig: '',
+  };
+  var chatTimer = null;
+  function stopChatPoll() {
+    if (chatTimer) { clearTimeout(chatTimer); chatTimer = null; }
+  }
+  function scheduleChatPoll() {
+    stopChatPoll();
+    if (!chatState.threadId) return;
+    chatTimer = setTimeout(function () {
+      if (document.hidden || chatRegion.hidden) { scheduleChatPoll(); return; }
+      loadChatThread(chatState.threadId, false);
+    }, 15000);
+  }
+  function threadStatusKey(status) {
+    return {
+      open: 'chat.statusOpen', pending: 'chat.statusPending',
+      assigned: 'chat.statusAssigned',
+      waiting_customer: 'chat.statusWaitingCustomer',
+      waiting_staff: 'chat.statusWaitingStaff',
+      resolved: 'chat.statusResolved', closed: 'chat.statusClosed',
+    }[status] || 'chat.statusPending';
+  }
+  function threadBucket(row) {
+    if (['resolved', 'closed'].indexOf(row.status) !== -1) return 'done';
+    if (row.status === 'waiting_customer') return 'waitingThem';
+    return 'waitingUs';
+  }
+  function chatSearchMatch(row, query) {
+    var q = String(query || '').trim().toLowerCase();
+    if (!q) return true;
+    var hay = [row.subject, row.lastMessage, row.preview,
+      row.user && row.user.name, row.assigneeName, row.orderId]
+      .join(' ').toLowerCase();
+    return q.split(/\s+/).every(function (w) { return hay.indexOf(w) !== -1; });
+  }
+  function openChat(orderId) {
+    chatState.orderId = orderId || '';
+    if (!currentUser && !sessionChecked) {
+      chatState.loading = true;
+      renderChat();
+      showView('chat');
+      loadSession().then(function (user) {
+        chatState.loading = false;
+        if (user) loadChatList();
+        else openAuth('chat');
+      });
+      return;
+    }
+    if (!currentUser) { openAuth('chat'); return; }
+    showView('chat');
+    loadChatList();
+  }
+  function loadChatList() {
+    if (chatState.loading) return Promise.resolve();
+    chatState.loading = true;
+    chatState.error = '';
+    chatState.slow = false;
+    renderChat();
+    var slowTimer = setTimeout(function () {
+      if (chatState.loading && !chatState.rows) {
+        chatState.slow = true;
+        renderChat();
+      }
+    }, 8000);
+    return api('/api/support/threads?limit=50').then(function (data) {
+      clearTimeout(slowTimer);
+      chatState.loading = false;
+      chatState.offline = false;
+      chatState.rows = (data && data.threads) || [];
+      renderChat();
+    }).catch(function (err) {
+      clearTimeout(slowTimer);
+      chatState.loading = false;
+      if (err && (err.status === 401 || err.status === 403)) {
+        openAuth('chat');
+        return;
+      }
+      chatState.offline = !navigator.onLine || (err && err.code === 'offline');
+      chatState.error = chatState.offline ? 'chat.offline' : 'chat.errorTitle';
+      renderChat();
+    });
+  }
+  function loadChatThread(id, manual) {
+    if (!id || chatState.threadLoading) return Promise.resolve();
+    chatState.threadId = id;
+    chatState.threadLoading = true;
+    if (manual) chatState.threadError = '';
+    renderChat();
+    return api('/api/support/threads/' + encodeURIComponent(id) + '?limit=100')
+      .then(function (data) {
+        chatState.threadLoading = false;
+        chatState.offline = false;
+        chatState.threadError = '';
+        chatState.thread = (data && data.thread) || null;
+        chatState.messages = (data && data.messages) || [];
+        renderChat();
+        scheduleChatPoll();
+        api('/api/support/threads/' + encodeURIComponent(id) + '/read',
+          { method: 'POST', body: {} }).catch(function () {});
+      }).catch(function (err) {
+        chatState.threadLoading = false;
+        if (err && (err.status === 401 || err.status === 403)) {
+          openAuth('chat');
+          return;
+        }
+        chatState.offline = !navigator.onLine || (err && err.code === 'offline');
+        chatState.threadError = chatState.offline && chatState.messages
+          ? '' : chatState.offline ? 'chat.offline' : 'chat.threadError';
+        renderChat();
+        scheduleChatPoll();
+      });
+  }
+  function chatComposerHtml() {
+    var thread = chatState.thread;
+    var closed = thread && thread.status === 'closed';
+    if (closed) {
+      return '<div class="state-card"><p><strong>' + esc(t('chat.closed')) +
+        '</strong></p><p class="sub">' + esc(t('chat.closedHint')) + '</p>' +
+        '<button class="big-btn" type="button" id="chatNewAfterClose">' +
+        esc(t('chat.newMessage')) + '</button></div>';
+    }
+    var staffThread = isStaff() && thread && thread.userId !== (currentUser && currentUser.id);
+    return '<form id="chatComposer" class="chat-composer">' +
+      (staffThread && hasCap('support.notes')
+        ? '<label class="internal-toggle"><input type="checkbox" id="chatInternal"' +
+          (chatState.internal ? ' checked' : '') + '> <span>' +
+          esc(t('chat.writeInternal')) + '</span></label>'
+        : '') +
+      (chatState.internal
+        ? '<p class="internal-banner">' + esc(t('chat.internalOn')) + '</p>' : '') +
+      '<label class="field"><span>' +
+      esc(t(chatState.internal ? 'chat.internalNote'
+        : staffThread ? 'chat.writeReply' : 'chat.newMessage')) + '</span>' +
+      '<textarea id="chatDraft" rows="2" maxlength="4000" placeholder="' +
+      esc(t('chat.placeholder')) + '">' + esc(chatState.draft) + '</textarea></label>' +
+      '<p class="hint-line">' + esc(t('chat.noSecrets')) + '</p>' +
+      '<button class="big-btn" type="submit" id="chatSend"' +
+      (chatState.busy === 'send' ? ' disabled' : '') + '>' +
+      esc(t(chatState.busy === 'send' ? 'chat.sending' : 'chat.send')) +
+      '</button></form>';
+  }
+  function chatToolsHtml() {
+    var thread = chatState.thread;
+    if (!isStaff() || !thread || thread.userId === (currentUser && currentUser.id)) return '';
+    var html = '<details class="chat-tools"><summary>' + esc(t('chat.tools')) + '</summary>';
+    if (hasCap('support.assign') && thread.assignedTo !== currentUser.id) {
+      html += '<button class="ghost-btn" type="button" id="chatClaim"' +
+        (chatState.busy ? ' disabled' : '') + '>' + esc(t('chat.claim')) + '</button>';
+    }
+    if (hasCap('support.assign')) {
+      html += '<label class="field"><span>' + esc(t('chat.transfer')) + '</span>' +
+        '<select id="chatTransferTo"><option value=""></option>' +
+        (chatState.staffUsers || []).filter(function (u) {
+          return ['support', 'admin', 'developer'].indexOf(u.role) !== -1 ||
+            (u.grantedRoles || []).some(function (r) {
+              return ['support', 'admin', 'developer'].indexOf(r) !== -1;
+            });
+        }).map(function (u) {
+          return '<option value="' + esc(u.id) + '"' +
+            (chatState.transferTo === u.id ? ' selected' : '') + '>' +
+            esc(u.name || '') + ' — ' + esc(roleLabel(u)) + '</option>';
+        }).join('') + '</select></label>' +
+        '<button class="ghost-btn" type="button" id="chatTransfer"' +
+        (chatState.busy ? ' disabled' : '') + '>' + esc(t('chat.transfer')) + '</button>';
+    }
+    if (hasCap('support.manage')) {
+      html += '<div class="offer-actions">' +
+        '<button class="ghost-btn" type="button" data-chat-status="resolved">' +
+        esc(t('chat.markResolved')) + '</button>' +
+        '<button class="ghost-btn" type="button" data-chat-status="closed">' +
+        esc(t('chat.markClosed')) + '</button>' +
+        '<button class="ghost-btn" type="button" data-chat-status="open">' +
+        esc(t('chat.reopen')) + '</button></div>';
+    }
+    if (hasCap('support.escalate')) {
+      html += '<label class="field"><span>' + esc(t('chat.escalateReason')) + '</span>' +
+        '<input id="chatEscalateReason" maxlength="300" value="' +
+        esc(chatState.escalateReason) + '"></label>' +
+        '<button class="ghost-btn" type="button" id="chatEscalate"' +
+        (chatState.busy ? ' disabled' : '') + '>' + esc(t('chat.escalate')) + '</button>';
+    }
+    if (thread.orderId && hasCap('fees.adjust')) {
+      html += '<section class="fee-box"><h2>' + esc(t('chat.feeDiscount')) + '</h2>' +
+        '<label class="field"><span>' + esc(t('chat.feePercent')) + '</span>' +
+        '<input id="chatFeePercent" type="number" min="1" max="50" step="1" inputmode="numeric" value="' +
+        esc(chatState.feePercent) + '"><small>' + esc(t('chat.feePercentHint')) +
+        '</small></label>' +
+        '<label class="field"><span>' + esc(t('chat.feeReason')) + '</span>' +
+        '<input id="chatFeeReason" maxlength="300" value="' +
+        esc(chatState.feeReason) + '"></label>' +
+        '<label class="field"><span>' + esc(t('chat.managerNote')) + '</span>' +
+        '<input id="chatManagerNote" maxlength="500" value="' +
+        esc(chatState.managerNote) + '"></label>' +
+        (chatState.feePreview
+          ? '<p class="preview-note">' + esc(t('chat.feePreviewLine')) + ': ' +
+            esc(chatState.feePreview.reduction) + ' ' + esc(t('order.currency')) +
+            ' — ' + esc(t('chat.feeAfterLine')) + ': ' +
+            esc(chatState.feePreview.nextFee) + ' ' + esc(t('order.currency')) + '</p>'
+          : '') +
+        '<div class="offer-actions">' +
+        '<button class="ghost-btn" type="button" id="chatFeePreviewBtn">' +
+        esc(t('chat.feePreview')) + '</button>' +
+        '<button class="big-btn" type="button" id="chatFeeApply"' +
+        (chatState.busy ? ' disabled' : '') + '>' + esc(t('chat.feeApply')) +
+        '</button></div></section>';
+    }
+    return html + '</details>';
+  }
+  function renderChat() {
+    var s = chatState;
+    var staff = isStaff();
+    var html = '<div class="order-head"><div><h1>' + esc(t('chat.title')) + '</h1>' +
+      '<small>' + esc(t(staff ? 'chat.staffSubtitle' : 'chat.subtitle')) +
+      '</small></div><button class="ghost-btn small" type="button" id="chatRefresh">' +
+      esc(t('chat.refresh')) + '</button></div>';
+    if (s.notice) html += '<p class="preview-note" role="status">' + esc(t(s.notice)) + '</p>';
+    if (s.threadId) {
+      var thread = s.thread;
+      html += '<button class="ghost-btn small" type="button" id="chatBack">' +
+        esc(t('chat.backList')) + '</button>';
+      if (thread) {
+        html += '<div class="state-card"><p><strong>' + esc(thread.subject || '') +
+          '</strong></p><p class="sub">' + esc(t(threadStatusKey(thread.status))) +
+          (thread.orderId ? ' — ' + esc(t('chat.aboutOrderLine')) : '') +
+          (staff && thread.user && thread.user.name
+            ? ' — ' + esc(thread.user.name) : '') +
+          (staff ? ' — ' + esc(thread.assigneeName
+            ? t('chat.assignee') + ' ' + thread.assigneeName
+            : t('chat.unassigned')) : '') + '</p></div>';
+      }
+      var tState = pickState({
+        error: Boolean(s.threadError) && !s.messages,
+        loading: s.threadLoading && !s.messages,
+      });
+      if (tState === 'loading') html += loadingCard('chat.loadingThread', false);
+      else if (tState === 'error') html += errorCard(s.threadError, 'chatThreadRetry');
+      else if (s.messages) {
+        if (s.offline) html += '<p class="preview-note">' + esc(t('chat.offlineKeep')) + '</p>';
+        if (thread && thread.status === 'resolved') {
+          html += '<p class="preview-note">' + esc(t('chat.resolved')) + '</p>';
+        }
+        html += '<div class="chat-messages">' + s.messages.map(function (m) {
+          var who = m.internal ? t('chat.internalNote')
+            : m.mine ? t('chat.you')
+            : ['support', 'admin', 'developer'].indexOf(m.senderRole) !== -1
+              ? t('chat.team') : t('chat.customer');
+          return '<div class="chat-bubble' + (m.mine ? ' mine' : '') +
+            (m.internal ? ' internal' : '') + '"><small>' + esc(who) + ' — ' +
+            esc(formatWhen(m.createdAt)) + '</small><p>' + esc(m.body) + '</p></div>';
+        }).join('') + s.pending.map(function (p) {
+          return '<div class="chat-bubble mine pending' +
+            (p.internal ? ' internal' : '') + '"><small>' + esc(t('chat.you')) +
+            ' — ' + esc(t(p.failed ? 'chat.failedMark' : 'chat.sending')) +
+            '</small><p>' + esc(p.body) + '</p>' +
+            (p.failed
+              ? '<button class="ghost-btn small" type="button" data-chat-retry="' +
+                esc(p.clientId) + '">' + esc(t('chat.retrySend')) + '</button>'
+              : '') + '</div>';
+        }).join('') + '</div>';
+      }
+      html += chatToolsHtml();
+      html += chatComposerHtml();
+    } else {
+      html += '<label class="field"><span>' + esc(t('chat.search')) + '</span>' +
+        '<input id="chatSearch" type="search" value="' + esc(s.query) +
+        '" placeholder="' + esc(t('chat.searchHint')) + '"></label>';
+      html += '<div class="fare-chips" role="group">' +
+        [['all', 'chat.filterAll'], ['waitingUs', 'chat.filterWaitingUs'],
+         ['waitingThem', 'chat.filterWaitingThem'], ['done', 'chat.filterDone']]
+        .map(function (f) {
+          return '<button type="button" class="chip' +
+            (s.filter === f[0] ? ' active' : '') + '" data-chat-filter="' + f[0] +
+            '" aria-pressed="' + (s.filter === f[0]) + '">' + esc(t(f[1])) + '</button>';
+        }).join('') + '</div>';
+      var state = pickState({
+        error: Boolean(s.error) && !s.rows,
+        loading: s.loading && !s.rows,
+        empty: Boolean(s.rows && !s.rows.length),
+      });
+      if (state === 'loading') html += loadingCard('chat.loading', s.slow);
+      else if (state === 'error') html += errorCard(s.error, 'chatRetry');
+      else if (state === 'empty') {
+        html += '<div class="state-card"><p><strong>' +
+          esc(t(staff ? 'chat.staffEmptyTitle' : 'chat.emptyTitle')) +
+          '</strong></p><p class="sub">' +
+          esc(t(staff ? 'chat.staffEmptySub' : 'chat.emptySub')) + '</p></div>';
+      } else if (s.rows) {
+        if (s.offline) html += '<p class="preview-note">' + esc(t('chat.offline')) + '</p>';
+        var visible = s.rows.filter(function (row) {
+          return (s.filter === 'all' || threadBucket(row) === s.filter) &&
+            chatSearchMatch(row, s.query);
+        });
+        html += visible.length
+          ? '<div class="orders-list">' + visible.map(function (row) {
+              return '<button type="button" class="order-card" data-chat-thread="' +
+                esc(row.id) + '"><span class="order-card-top"><strong>' +
+                esc(row.subject || '') + '</strong><span class="status-chip">' +
+                esc(t(threadStatusKey(row.status))) + '</span></span>' +
+                '<span class="order-card-sub">' + esc(row.lastMessage || '') + '</span>' +
+                '<span class="order-card-sub">' +
+                esc(staff && row.user && row.user.name ? row.user.name + ' — ' : '') +
+                esc(formatWhen(row.lastMessageAt || row.updatedAt)) +
+                (Number(row.unread || 0) > 0
+                  ? ' — ' + esc(t('chat.unread')) : '') +
+                '</span></button>';
+            }).join('') + '</div>'
+          : '<div class="state-card"><p>' + esc(t('chat.noSearch')) + '</p></div>';
+      }
+      if (!staff || s.orderId) {
+        html += '<section class="state-card support-card"><h2>' +
+          esc(t('chat.newMessage')) + '</h2><p class="sub">' +
+          esc(t('chat.newHint')) + '</p>' + chatComposerHtml() + '</section>';
+      }
+    }
+    chatRegion.innerHTML = html;
+    bindChat();
+  }
+  function syncChatInputs() {
+    var draft = chatRegion.querySelector('#chatDraft');
+    if (draft) chatState.draft = draft.value;
+    var internal = chatRegion.querySelector('#chatInternal');
+    if (internal) chatState.internal = internal.checked;
+    var transfer = chatRegion.querySelector('#chatTransferTo');
+    if (transfer) chatState.transferTo = transfer.value;
+    var escReason = chatRegion.querySelector('#chatEscalateReason');
+    if (escReason) chatState.escalateReason = escReason.value;
+    var pct = chatRegion.querySelector('#chatFeePercent');
+    if (pct) chatState.feePercent = pct.value;
+    var feeReason = chatRegion.querySelector('#chatFeeReason');
+    if (feeReason) chatState.feeReason = feeReason.value;
+    var note = chatRegion.querySelector('#chatManagerNote');
+    if (note) chatState.managerNote = note.value;
+  }
+  function bindChat() {
+    var refresh = chatRegion.querySelector('#chatRefresh');
+    if (refresh) refresh.addEventListener('click', function () {
+      if (chatState.threadId) loadChatThread(chatState.threadId, true);
+      loadChatList();
+    });
+    var retry = chatRegion.querySelector('#chatRetry');
+    if (retry) retry.addEventListener('click', loadChatList);
+    var threadRetry = chatRegion.querySelector('#chatThreadRetry');
+    if (threadRetry) threadRetry.addEventListener('click', function () {
+      loadChatThread(chatState.threadId, true);
+    });
+    var back = chatRegion.querySelector('#chatBack');
+    if (back) back.addEventListener('click', function () {
+      chatState.threadId = '';
+      chatState.thread = null;
+      chatState.messages = null;
+      chatState.pending = [];
+      chatState.internal = false;
+      stopChatPoll();
+      renderChat();
+      loadChatList();
+    });
+    var search = chatRegion.querySelector('#chatSearch');
+    if (search) search.addEventListener('input', function () {
+      chatState.query = search.value;
+      var pos = search.selectionStart;
+      renderChat();
+      var again = chatRegion.querySelector('#chatSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    });
+    chatRegion.querySelectorAll('[data-chat-filter]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        chatState.filter = el.getAttribute('data-chat-filter');
+        renderChat();
+      });
+    });
+    chatRegion.querySelectorAll('[data-chat-thread]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        chatState.pending = [];
+        chatState.messages = null;
+        chatState.thread = null;
+        loadChatThread(el.getAttribute('data-chat-thread'), true);
+        if (isStaff() && !chatState.staffUsers) loadStaffUsers();
+      });
+    });
+    var draft = chatRegion.querySelector('#chatDraft');
+    if (draft) draft.addEventListener('input', function () { chatState.draft = draft.value; });
+    var internal = chatRegion.querySelector('#chatInternal');
+    if (internal) internal.addEventListener('change', function () {
+      syncChatInputs();
+      renderChat();
+    });
+    var composer = chatRegion.querySelector('#chatComposer');
+    if (composer) composer.addEventListener('submit', function (event) {
+      event.preventDefault();
+      syncChatInputs();
+      sendChatMessage(null);
+    });
+    chatRegion.querySelectorAll('[data-chat-retry]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var pending = chatState.pending.filter(function (p) {
+          return p.clientId === el.getAttribute('data-chat-retry');
+        })[0];
+        if (pending) sendChatMessage(pending);
+      });
+    });
+    var newAfterClose = chatRegion.querySelector('#chatNewAfterClose');
+    if (newAfterClose) newAfterClose.addEventListener('click', function () {
+      chatState.threadId = '';
+      chatState.thread = null;
+      chatState.messages = null;
+      renderChat();
+    });
+    bindChatTools();
+  }
+  function loadStaffUsers() {
+    return api('/api/admin/power/overview?section=support').then(function (data) {
+      chatState.staffUsers = (data && data.users) || [];
+      if (!chatRegion.hidden && chatState.threadId) renderChat();
+    }).catch(function () { chatState.staffUsers = []; });
+  }
+  function chatAction(path, body, doneKey, failKey) {
+    if (chatState.busy) return;
+    syncChatInputs();
+    chatState.busy = 'tool';
+    chatState.notice = '';
+    renderChat();
+    api(path, { method: 'POST', body: body || {} }).then(function (data) {
+      chatState.busy = '';
+      chatState.notice = doneKey;
+      if (data && data.thread) chatState.thread = data.thread;
+      renderChat();
+      loadChatThread(chatState.threadId, false);
+      loadChatList();
+    }).catch(function () {
+      chatState.busy = '';
+      chatState.notice = failKey;
+      renderChat();
+    });
+  }
+  function bindChatTools() {
+    var id = chatState.threadId;
+    if (!id) return;
+    var base = '/api/support/threads/' + encodeURIComponent(id);
+    var claim = chatRegion.querySelector('#chatClaim');
+    if (claim) claim.addEventListener('click', function () {
+      chatAction(base + '/claim', {}, 'chat.claimed', 'chat.claimFailed');
+    });
+    var transfer = chatRegion.querySelector('#chatTransfer');
+    if (transfer) transfer.addEventListener('click', function () {
+      syncChatInputs();
+      if (!chatState.transferTo) {
+        chatState.notice = 'chat.transferPick';
+        renderChat();
+        return;
+      }
+      chatAction(base + '/transfer', { assigneeId: chatState.transferTo },
+        'chat.transferred', 'chat.transferFailed');
+    });
+    chatRegion.querySelectorAll('[data-chat-status]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        chatAction(base + '/status', { status: el.getAttribute('data-chat-status') },
+          'chat.statusSaved', 'chat.statusFailed');
+      });
+    });
+    var escalate = chatRegion.querySelector('#chatEscalate');
+    if (escalate) escalate.addEventListener('click', function () {
+      syncChatInputs();
+      if (String(chatState.escalateReason).trim().length < 3) {
+        chatState.notice = 'chat.needEscalateReason';
+        renderChat();
+        return;
+      }
+      chatAction(base + '/escalate', { reason: chatState.escalateReason.trim() },
+        'chat.escalated', 'chat.escalateFailed');
+    });
+    var previewBtn = chatRegion.querySelector('#chatFeePreviewBtn');
+    if (previewBtn) previewBtn.addEventListener('click', function () {
+      feePreview(chatState.thread.orderId, chatState, 'chat');
+    });
+    var applyBtn = chatRegion.querySelector('#chatFeeApply');
+    if (applyBtn) applyBtn.addEventListener('click', function () {
+      feeApply(chatState.thread.orderId, chatState, 'chat');
+    });
+  }
+  function feeBody(state) {
+    return {
+      mode: state.feeMode || 'percent',
+      percent: Number(state.feePercent),
+      amount: state.feeMode === 'reduce' ? Number(state.feeAmount) : undefined,
+    };
+  }
+  function feePreview(orderId, state, where) {
+    syncChatInputs();
+    if (where === 'admin') syncAdminInputs();
+    api('/api/admin/power/orders/' + encodeURIComponent(orderId) +
+      '/fee-adjustment/preview', { method: 'POST', body: feeBody(state) })
+      .then(function (data) {
+        state.feePreview = data && data.feeAdjustmentPreview;
+        state.notice = state.feePreview && !state.feePreview.allowed
+          ? 'chat.feeNotEligible' : '';
+        if (where === 'chat') renderChat(); else renderAdmin();
+      }).catch(function () {
+        state.notice = 'chat.feeFailed';
+        if (where === 'chat') renderChat(); else renderAdmin();
+      });
+  }
+  function feeApply(orderId, state, where) {
+    if (state.busy) return;
+    syncChatInputs();
+    if (where === 'admin') syncAdminInputs();
+    var render = where === 'chat' ? renderChat : renderAdmin;
+    if (String(state.feeReason || '').trim().length < 3) {
+      state.notice = 'chat.needFeeReason';
+      render();
+      return;
+    }
+    if (currentUser && currentUser.role === 'support' &&
+      String(state.managerNote || '').trim().length < 3) {
+      state.notice = 'chat.needManagerNote';
+      render();
+      return;
+    }
+    var body = feeBody(state);
+    body.reason = state.feeReason.trim();
+    body.managerNote = String(state.managerNote || '').trim();
+    if (state.feePreview) body.expectedCurrentFee = state.feePreview.currentFee;
+    var sig = JSON.stringify([orderId, body]);
+    if (!state.feeKey || state.feeSig !== sig) {
+      state.feeKey = newClientKey();
+      state.feeSig = sig;
+    }
+    body.idempotencyKey = state.feeKey;
+    state.busy = 'fee';
+    state.notice = '';
+    render();
+    api('/api/admin/power/orders/' + encodeURIComponent(orderId) + '/fee-adjustment',
+      { method: 'POST', body: body }).then(function () {
+        state.busy = '';
+        state.feePreview = null;
+        state.feeKey = '';
+        state.feeSig = '';
+        state.notice = 'chat.feeDone';
+        render();
+        if (where === 'admin' && adminState.captain) loadCaptainOrders();
+      }).catch(function () {
+        state.busy = '';
+        state.notice = 'chat.feeFailed';
+        render();
+      });
+  }
+  function sendChatMessage(retryPending) {
+    if (chatState.busy === 'send') return;
+    var pending = retryPending;
+    if (!pending) {
+      var text = String(chatState.draft || '').trim();
+      if (text.length < 2) {
+        chatState.notice = 'chat.needText';
+        renderChat();
+        return;
+      }
+      if (secretLike(text)) {
+        chatState.notice = 'chat.secretBlocked';
+        renderChat();
+        return;
+      }
+      pending = {
+        clientId: newClientKey(), body: text,
+        internal: Boolean(chatState.internal), failed: false,
+      };
+      chatState.pending.push(pending);
+      chatState.draft = '';
+    } else {
+      pending.failed = false;
+    }
+    chatState.busy = 'send';
+    chatState.notice = '';
+    renderChat();
+    var finish = function (threadId) {
+      chatState.busy = '';
+      chatState.pending = chatState.pending.filter(function (p) {
+        return p.clientId !== pending.clientId;
+      });
+      chatState.notice = pending.internal ? '' : 'chat.noInstantPromise';
+      if (threadId && threadId !== chatState.threadId) {
+        chatState.messages = null;
+        loadChatThread(threadId, true);
+      } else {
+        renderChat();
+        loadChatThread(chatState.threadId, false);
+      }
+      loadChatList();
+    };
+    var fail = function () {
+      /* Unknown outcome: reload first; if the same message already
+         landed, treat it as sent instead of duplicating it. */
+      var check = chatState.threadId
+        ? api('/api/support/threads/' + encodeURIComponent(chatState.threadId) + '?limit=100')
+        : Promise.reject(new Error('no-thread'));
+      check.then(function (data) {
+        var landed = ((data && data.messages) || []).some(function (m) {
+          return m.mine && m.body === pending.body &&
+            Boolean(m.internal) === pending.internal;
+        });
+        if (landed) {
+          chatState.messages = data.messages;
+          chatState.thread = data.thread;
+          finish(chatState.threadId);
+          return;
+        }
+        throw new Error('not-landed');
+      }).catch(function () {
+        chatState.busy = '';
+        pending.failed = true;
+        chatState.draft = pending.body;
+        chatState.notice = 'chat.sendFailed';
+        renderChat();
+      });
+    };
+    if (!navigator.onLine) { fail(); return; }
+    if (chatState.threadId) {
+      api('/api/support/threads/' + encodeURIComponent(chatState.threadId) + '/messages', {
+        method: 'POST',
+        body: { body: pending.body, internal: pending.internal },
+      }).then(function () { finish(chatState.threadId); }).catch(fail);
+    } else {
+      api('/api/support/threads', {
+        method: 'POST',
+        body: {
+          subject: t(chatState.orderId ? 'support.aboutOrder' : 'support.general'),
+          body: pending.body, category: 'general',
+          orderId: chatState.orderId || null,
+        },
+      }).then(function (data) {
+        finish(data && data.thread && data.thread.id);
+      }).catch(fail);
+    }
+  }
+
+  /* Admin/developer safe minimum: action search, orders, captain fees
+     and free-order grants, capability steps. Every decision is the
+     server's; financial history is reversed, never erased here. */
+  var adminState = {
+    loading: false, error: '', offline: false, slow: false, query: '',
+    section: '', orders: null, ordersQuery: '', captainQuery: '',
+    captains: null, captain: null, captainOrders: null,
+    feeMode: 'percent', feePercent: '25', feeAmount: '', feeReason: '',
+    managerNote: '', feePreview: null, feeKey: '', feeSig: '',
+    feeOrderId: '', grantCount: '5', grantReason: '', grantKey: '',
+    grantSig: '', exemptions: null, revokeReason: '',
+    catalog: null, grants: null, users: null, capSubjectType: 'user',
+    capUserQuery: '', capUserId: '', capRole: 'support', capKey: '',
+    capAction: 'grant', capReason: '', capDays: '30', busy: '', notice: '',
+  };
+  var ADMIN_ACTIONS = [
+    { id: 'orders', name: 'admin.actOrders', sub: 'admin.actOrdersSub',
+      words: 'admin.actOrdersWords' },
+    { id: 'hiring', name: 'admin.actHiring', sub: 'admin.actHiringSub',
+      words: 'admin.actHiringWords' },
+    { id: 'fees', name: 'admin.actFees', sub: 'admin.actFeesSub',
+      words: 'admin.actFeesWords' },
+    { id: 'caps', name: 'admin.actCaps', sub: 'admin.actCapsSub',
+      words: 'admin.actCapsWords' },
+    { id: 'support', name: 'admin.actSupport', sub: 'admin.actSupportSub',
+      words: 'admin.actSupportWords' },
+  ];
+  function adminActionMatch(action, query) {
+    var q = String(query || '').trim().toLowerCase();
+    if (!q) return true;
+    var hay = (t(action.name) + ' ' + t(action.sub) + ' ' + t(action.words)).toLowerCase();
+    return q.split(/\s+/).every(function (w) { return hay.indexOf(w) !== -1; });
+  }
+  function openAdmin() {
+    if (!currentUser && !sessionChecked) {
+      adminState.loading = true;
+      renderAdmin();
+      showView('admin');
+      loadSession().then(function (user) {
+        adminState.loading = false;
+        if (user) openAdmin();
+        else openAuth('admin');
+      });
+      return;
+    }
+    if (!currentUser) { openAuth('admin'); return; }
+    showView('admin');
+    renderAdmin();
+  }
+  function loadAdminOrders() {
+    adminState.loading = true;
+    adminState.error = '';
+    renderAdmin();
+    api('/api/admin/dashboard?section=orders&ordersLimit=30').then(function (data) {
+      adminState.loading = false;
+      adminState.orders = (data && data.orders) || [];
+      renderAdmin();
+    }).catch(function (err) {
+      adminState.loading = false;
+      adminState.offline = !navigator.onLine || (err && err.code === 'offline');
+      adminState.error = adminState.offline ? 'admin.offline' : 'admin.errorTitle';
+      renderAdmin();
+    });
+  }
+  function searchAdminUsers(query, role, done) {
+    var path = '/api/admin/power/overview?section=users&usersLimit=20' +
+      '&usersQuery=' + encodeURIComponent(query || '') +
+      (role ? '&usersRole=' + encodeURIComponent(role) : '');
+    api(path).then(function (data) {
+      done((data && data.users) || []);
+    }).catch(function () { done([]); });
+  }
+  function loadCaptainOrders() {
+    if (!adminState.captain) return;
+    adminState.loading = true;
+    renderAdmin();
+    api('/api/admin/power/captains/' + encodeURIComponent(adminState.captain.id) +
+      '/orders?limit=30').then(function (data) {
+        adminState.loading = false;
+        adminState.captainOrders = (data && data.orders) || [];
+        renderAdmin();
+      }).catch(function () {
+        adminState.loading = false;
+        adminState.error = 'admin.errorTitle';
+        renderAdmin();
+      });
+    api('/api/admin/power/overview?section=exemptions').then(function (data) {
+      adminState.exemptions = ((data && data.feeExemptions) || []).filter(function (g) {
+        return adminState.captain && g.user_id === adminState.captain.id;
+      });
+      renderAdmin();
+    }).catch(function () {});
+  }
+  function loadAdminCaps() {
+    adminState.loading = true;
+    renderAdmin();
+    api('/api/admin/power/overview?section=capabilities').then(function (data) {
+      adminState.loading = false;
+      adminState.catalog = (data && data.capabilities) || [];
+      adminState.grants = (data && data.grants) || [];
+      adminState.users = (data && data.users) || [];
+      renderAdmin();
+    }).catch(function () {
+      adminState.loading = false;
+      adminState.error = 'admin.errorTitle';
+      renderAdmin();
+    });
+  }
+  function renderAdmin() {
+    var s = adminState;
+    var html = '<div class="order-head"><div><h1>' + esc(t('admin.title')) + '</h1>' +
+      '<small>' + esc(t('admin.subtitle')) + '</small></div></div>';
+    if (!isStaff()) {
+      html += '<div class="state-card"><p><strong>' + esc(t('admin.forbidden')) +
+        '</strong></p></div>';
+      adminRegion.innerHTML = html;
+      return;
+    }
+    if (s.notice) html += '<p class="preview-note" role="status">' + esc(t(s.notice)) + '</p>';
+    if (!s.section) {
+      html += '<label class="field"><span>' + esc(t('admin.searchAction')) + '</span>' +
+        '<input id="adminSearch" type="search" value="' + esc(s.query) +
+        '" placeholder="' + esc(t('admin.searchHint')) + '"></label>';
+      var visible = ADMIN_ACTIONS.filter(function (a) {
+        return adminActionMatch(a, s.query);
+      });
+      html += visible.length
+        ? '<div class="services">' + visible.map(function (a) {
+            return '<button class="service" type="button" data-admin-action="' + a.id +
+              '"><span><strong>' + esc(t(a.name)) + '</strong><small>' +
+              esc(t(a.sub)) + '</small></span></button>';
+          }).join('') + '</div>'
+        : '<div class="state-card"><p>' + esc(t('admin.noAction')) + '</p></div>';
+    } else {
+      html += '<button class="ghost-btn small" type="button" id="adminBack">' +
+        esc(t('admin.backActions')) + '</button>';
+      var state = pickState({
+        error: Boolean(s.error) && !s.orders && !s.captainOrders && !s.catalog,
+        loading: s.loading && !s.orders && !s.captainOrders && !s.catalog,
+      });
+      if (state === 'loading') html += loadingCard('admin.loading', s.slow);
+      else if (state === 'error') html += errorCard(s.error, 'adminRetry');
+      else if (s.section === 'orders') html += adminOrdersHtml();
+      else if (s.section === 'fees') html += adminFeesHtml();
+      else if (s.section === 'caps') html += adminCapsHtml();
+    }
+    adminRegion.innerHTML = html;
+    bindAdmin();
+  }
+  function adminOrdersHtml() {
+    var s = adminState;
+    var html = '<h2>' + esc(t('admin.ordersTitle')) + '</h2>' +
+      '<label class="field"><span>' + esc(t('admin.ordersSearch')) + '</span>' +
+      '<input id="adminOrdersSearch" type="search" value="' + esc(s.ordersQuery) +
+      '"></label>';
+    if (!s.orders) return html;
+    var q = s.ordersQuery.trim().toLowerCase();
+    var rows = s.orders.filter(function (o) {
+      if (!q) return true;
+      return [o.id, serviceName(o.type), t(statusKey(o.status)),
+        o.pickupAddress, o.dropoffAddress].join(' ').toLowerCase().indexOf(q) !== -1;
+    });
+    if (!rows.length) {
+      return html + '<div class="state-card"><p>' + esc(t('admin.ordersEmpty')) + '</p></div>';
+    }
+    return html + '<div class="orders-list">' + rows.map(function (o) {
+      return '<div class="order-card"><span class="order-card-top"><strong>' +
+        esc(serviceName(o.type)) + '</strong><span class="status-chip">' +
+        esc(t(statusKey(o.status))) + '</span></span>' +
+        '<span class="order-card-sub">' + esc(o.pickupAddress || '') + '</span>' +
+        '<span class="order-card-sub">' + esc(t('orders.fare')) + ': ' +
+        esc(o.finalFare || o.proposedFare) + ' ' + esc(t('order.currency')) +
+        ' — ' + esc(formatWhen(o.updatedAt || o.createdAt)) + '</span></div>';
+    }).join('') + '</div>';
+  }
+  function adminFeesHtml() {
+    var s = adminState;
+    var html = '<h2>' + esc(t('admin.actFees')) + '</h2>' +
+      '<p class="hint-line">' + esc(t('admin.historyNote')) + '</p>' +
+      '<label class="field"><span>' + esc(t('admin.captainSearch')) + '</span>' +
+      '<input id="adminCaptainSearch" type="search" value="' + esc(s.captainQuery) +
+      '"></label><button class="ghost-btn" type="button" id="adminCaptainFind">' +
+      esc(t('admin.captainSearch')) + '</button>';
+    if (s.captains) {
+      html += s.captains.length
+        ? '<div class="orders-list">' + s.captains.map(function (u) {
+            return '<button type="button" class="order-card" data-admin-captain="' +
+              esc(u.id) + '"><strong>' + esc(u.name || '') + '</strong>' +
+              '<span class="order-card-sub">' + esc(u.phoneMasked || u.phone || '') +
+              '</span></button>';
+          }).join('') + '</div>'
+        : '<div class="state-card"><p>' + esc(t('admin.captainPick')) + '</p></div>';
+    }
+    if (!s.captain) return html;
+    html += '<div class="state-card"><p><strong>' + esc(s.captain.name || '') +
+      '</strong></p><p class="sub">' + esc(t('admin.captainOrders')) + '</p></div>';
+    if (s.captainOrders && !s.captainOrders.length) {
+      html += '<div class="state-card"><p>' + esc(t('admin.noCaptainOrders')) + '</p></div>';
+    }
+    if (s.captainOrders) {
+      html += s.captainOrders.map(function (o) {
+        var p = o.feeAdjustmentPreview || {};
+        var open = s.feeOrderId === o.id;
+        var card = '<div class="state-card"><div class="order-card-top"><strong>' +
+          esc(serviceName(o.type)) + ' — ' + esc(t(statusKey(o.status))) +
+          '</strong><span class="fare-big">' + esc(o.platformFee) + ' ' +
+          esc(t('order.currency')) + '</span></div>' +
+          '<p class="sub">' + esc(t('admin.feeNow')) + ': ' + esc(o.platformFee) +
+          ' — ' + esc(t('admin.feeOriginal')) + ': ' + esc(o.standardPlatformFee) +
+          ' — ' + esc(t('admin.feeReliefBefore')) + ': ' + esc(p.priorRelief || 0) +
+          '</p><p class="sub">' + esc(formatWhen(o.completedAt || o.createdAt)) + '</p>' +
+          '<button class="ghost-btn" type="button" data-fee-order="' + esc(o.id) + '">' +
+          esc(t('chat.feeDiscount')) + '</button>';
+        if (open && hasCap('fees.adjust')) {
+          card += '<div class="choice-grid">' +
+            [['percent', 'admin.feeModePercent'], ['reduce', 'admin.feeModeReduce'],
+             ['waive', 'admin.feeModeWaive']].map(function (m) {
+              return '<button type="button" class="choice' +
+                (s.feeMode === m[0] ? ' active' : '') + '" data-fee-mode="' + m[0] +
+                '"><strong>' + esc(t(m[1])) + '</strong></button>';
+            }).join('') + '</div>' +
+            (s.feeMode === 'percent'
+              ? '<label class="field"><span>' + esc(t('chat.feePercent')) + '</span>' +
+                '<input id="adminFeePercent" type="number" min="1" max="100" step="1" value="' +
+                esc(s.feePercent) + '"></label>'
+              : s.feeMode === 'reduce'
+                ? '<label class="field"><span>' + esc(t('admin.feeAmount')) + '</span>' +
+                  '<input id="adminFeeAmount" type="number" min="0" step="0.01" value="' +
+                  esc(s.feeAmount) + '"></label>'
+                : '') +
+            '<label class="field"><span>' + esc(t('chat.feeReason')) + '</span>' +
+            '<input id="adminFeeReason" maxlength="300" value="' + esc(s.feeReason) +
+            '"></label>' +
+            '<label class="field"><span>' + esc(t('chat.managerNote')) + '</span>' +
+            '<input id="adminManagerNote" maxlength="500" value="' +
+            esc(s.managerNote) + '"></label>' +
+            (s.feePreview
+              ? '<p class="preview-note">' + esc(t('chat.feePreviewLine')) + ': ' +
+                esc(s.feePreview.reduction) + ' ' + esc(t('order.currency')) +
+                ' — ' + esc(t('chat.feeAfterLine')) + ': ' +
+                esc(s.feePreview.nextFee) + ' ' + esc(t('order.currency')) + '</p>'
+              : '') +
+            '<div class="offer-actions">' +
+            '<button class="ghost-btn" type="button" id="adminFeePreviewBtn">' +
+            esc(t('chat.feePreview')) + '</button>' +
+            '<button class="big-btn" type="button" id="adminFeeApply"' +
+            (s.busy ? ' disabled' : '') + '>' + esc(t('chat.feeApply')) +
+            '</button></div>';
+        }
+        return card + '</div>';
+      }).join('');
+    }
+    if (hasCap('fees.exempt') && currentUser.role !== 'support') {
+      html += '<section class="state-card"><h2>' + esc(t('admin.grantFree')) + '</h2>' +
+        '<label class="field"><span>' + esc(t('admin.grantCount')) + '</span>' +
+        '<input id="adminGrantCount" type="number" min="1" max="100" step="1" value="' +
+        esc(s.grantCount) + '"></label>' +
+        '<label class="field"><span>' + esc(t('admin.grantReason')) + '</span>' +
+        '<input id="adminGrantReason" maxlength="300" value="' + esc(s.grantReason) +
+        '"></label><button class="big-btn" type="button" id="adminGrantApply"' +
+        (s.busy ? ' disabled' : '') + '>' + esc(t('admin.grantApply')) +
+        '</button></section>';
+    }
+    html += '<section><h2>' + esc(t('admin.freeList')) + '</h2>';
+    if (s.exemptions && s.exemptions.length) {
+      html += s.exemptions.map(function (g) {
+        var statusKey2 = g.status === 'active' ? 'admin.freeStatusActive'
+          : g.status === 'revoked' ? 'admin.freeStatusRevoked' : 'admin.freeStatusOther';
+        return '<div class="state-card"><p><strong>' + esc(g.orders_total) + ' — ' +
+          esc(t(statusKey2)) + '</strong></p><p class="sub">' +
+          esc(t('admin.freeRemaining')) + ': ' + esc(g.orders_remaining) +
+          ' — ' + esc(formatWhen(g.created_at)) + '</p>' +
+          (g.status === 'active' && hasCap('fees.exempt') &&
+            currentUser.role !== 'support'
+            ? '<label class="field"><span>' + esc(t('admin.revokeReason')) + '</span>' +
+              '<input data-revoke-reason="' + esc(g.id) + '" maxlength="300" value="' +
+              esc(s.revokeReason) + '"></label>' +
+              '<button class="ghost-btn" type="button" data-revoke-free="' + esc(g.id) +
+              '">' + esc(t('admin.revokeFree')) + '</button>'
+            : '') + '</div>';
+      }).join('');
+    } else if (s.exemptions) {
+      html += '<div class="state-card"><p>' + esc(t('admin.freeEmpty')) + '</p></div>';
+    }
+    return html + '</section>';
+  }
+  function adminCapsHtml() {
+    var s = adminState;
+    var mine = (currentUser && currentUser.capabilities) || [];
+    var html = '<h2>' + esc(t('admin.capsTitle')) + '</h2>';
+    if (!hasCap('capabilities.manage')) {
+      return html + '<p class="hint-line">' + esc(t('admin.capsNoManage')) + '</p>' +
+        '<section class="state-card"><h2>' + esc(t('admin.capsMine')) + '</h2>' +
+        '<p class="sub">' + esc(t('admin.capsMineHint')) + '</p>' +
+        mine.map(function (key) {
+          return '<p class="sub">' + esc(capLabel(key)) + '</p>';
+        }).join('') + '</section>';
+    }
+    html += '<h2>' + esc(t('admin.capsStep1')) + '</h2><div class="choice-grid">' +
+      [['user', 'admin.capsPerson'], ['role', 'admin.capsRole']].map(function (m) {
+        return '<button type="button" class="choice' +
+          (s.capSubjectType === m[0] ? ' active' : '') + '" data-cap-subject="' + m[0] +
+          '"><strong>' + esc(t(m[1])) + '</strong></button>';
+      }).join('') + '</div>';
+    if (s.capSubjectType === 'user') {
+      html += '<label class="field"><span>' + esc(t('admin.capsSearchPerson')) +
+        '</span><input id="adminCapUserSearch" type="search" value="' +
+        esc(s.capUserQuery) + '"></label>' +
+        '<button class="ghost-btn" type="button" id="adminCapUserFind">' +
+        esc(t('admin.capsSearchPerson')) + '</button>' +
+        ((s.users || []).map(function (u) {
+          return '<button type="button" class="order-card" data-cap-user="' + esc(u.id) +
+            '"><strong>' + esc(u.name || '') + '</strong>' +
+            '<span class="order-card-sub">' + esc(roleLabel(u)) +
+            (s.capUserId === u.id ? ' — ' + esc(t('chat.sentMark')) : '') +
+            '</span></button>';
+        }).join(''));
+    } else {
+      html += '<div class="choice-grid">' +
+        [['support', 'account.roleSupport'], ['admin', 'account.roleAdmin'],
+         ['developer', 'account.roleDeveloper']].map(function (r) {
+          return '<button type="button" class="choice' +
+            (s.capRole === r[0] ? ' active' : '') + '" data-cap-role="' + r[0] +
+            '"><strong>' + esc(t(r[1])) + '</strong></button>';
+        }).join('') + '</div>';
+    }
+    html += '<h2>' + esc(t('admin.capsStep2')) + '</h2><div class="orders-list">' +
+      (s.catalog || []).map(function (c) {
+        return '<button type="button" class="order-card" data-cap-key="' + esc(c.key) +
+          '"><strong>' + esc(capLabel(c.key)) + '</strong>' +
+          (s.capKey === c.key
+            ? '<span class="order-card-sub">' + esc(t('chat.sentMark')) + '</span>' : '') +
+          '</button>';
+      }).join('') + '</div>';
+    html += '<h2>' + esc(t('admin.capsStep3')) + '</h2><div class="choice-grid">' +
+      [['grant', 'admin.capsGrant'], ['revoke', 'admin.capsRevoke'],
+       ['deny', 'admin.capsDeny']].map(function (m) {
+        return '<button type="button" class="choice' +
+          (s.capAction === m[0] ? ' active' : '') + '" data-cap-action="' + m[0] +
+          '"><strong>' + esc(t(m[1])) + '</strong></button>';
+      }).join('') + '</div>' +
+      '<p class="choice-label">' + esc(t('admin.capsDays')) + '</p>' +
+      '<div class="choice-grid">' +
+      [['7', 'admin.capsDays7'], ['30', 'admin.capsDays30'],
+       ['90', 'admin.capsDays90']].map(function (m) {
+        return '<button type="button" class="choice' +
+          (s.capDays === m[0] ? ' active' : '') + '" data-cap-days="' + m[0] +
+          '"><strong>' + esc(t(m[1])) + '</strong></button>';
+      }).join('') + '</div>' +
+      '<label class="field"><span>' + esc(t('admin.capsReason')) + '</span>' +
+      '<input id="adminCapReason" maxlength="300" value="' + esc(s.capReason) +
+      '"></label><button class="big-btn" type="button" id="adminCapApply"' +
+      (s.busy ? ' disabled' : '') + '>' + esc(t('admin.capsConfirm')) + '</button>';
+    return html;
+  }
+  function syncAdminInputs() {
+    var elVal = function (id) {
+      var el = adminRegion.querySelector(id);
+      return el ? el.value : null;
+    };
+    var v;
+    v = elVal('#adminCaptainSearch'); if (v !== null) adminState.captainQuery = v;
+    v = elVal('#adminFeePercent'); if (v !== null) adminState.feePercent = v;
+    v = elVal('#adminFeeAmount'); if (v !== null) adminState.feeAmount = v;
+    v = elVal('#adminFeeReason'); if (v !== null) adminState.feeReason = v;
+    v = elVal('#adminManagerNote'); if (v !== null) adminState.managerNote = v;
+    v = elVal('#adminGrantCount'); if (v !== null) adminState.grantCount = v;
+    v = elVal('#adminGrantReason'); if (v !== null) adminState.grantReason = v;
+    v = elVal('#adminCapUserSearch'); if (v !== null) adminState.capUserQuery = v;
+    v = elVal('#adminCapReason'); if (v !== null) adminState.capReason = v;
+    var revoke = adminRegion.querySelector('[data-revoke-reason]');
+    if (revoke) adminState.revokeReason = revoke.value;
+  }
+  function bindAdmin() {
+    var search = adminRegion.querySelector('#adminSearch');
+    if (search) search.addEventListener('input', function () {
+      adminState.query = search.value;
+      var pos = search.selectionStart;
+      renderAdmin();
+      var again = adminRegion.querySelector('#adminSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    });
+    adminRegion.querySelectorAll('[data-admin-action]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var id = el.getAttribute('data-admin-action');
+        adminState.notice = '';
+        adminState.error = '';
+        if (id === 'hiring') { openHiring(); return; }
+        if (id === 'support') { openChat(''); return; }
+        adminState.section = id;
+        renderAdmin();
+        if (id === 'orders') loadAdminOrders();
+        if (id === 'caps') loadAdminCaps();
+      });
+    });
+    var back = adminRegion.querySelector('#adminBack');
+    if (back) back.addEventListener('click', function () {
+      syncAdminInputs();
+      adminState.section = '';
+      adminState.error = '';
+      renderAdmin();
+    });
+    var retry = adminRegion.querySelector('#adminRetry');
+    if (retry) retry.addEventListener('click', function () {
+      if (adminState.section === 'orders') loadAdminOrders();
+      else if (adminState.section === 'caps') loadAdminCaps();
+      else renderAdmin();
+    });
+    var ordersSearch = adminRegion.querySelector('#adminOrdersSearch');
+    if (ordersSearch) ordersSearch.addEventListener('input', function () {
+      adminState.ordersQuery = ordersSearch.value;
+      var pos = ordersSearch.selectionStart;
+      renderAdmin();
+      var again = adminRegion.querySelector('#adminOrdersSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    });
+    var captainFind = adminRegion.querySelector('#adminCaptainFind');
+    if (captainFind) captainFind.addEventListener('click', function () {
+      syncAdminInputs();
+      adminState.loading = true;
+      renderAdmin();
+      searchAdminUsers(adminState.captainQuery, 'captain', function (users) {
+        adminState.loading = false;
+        adminState.captains = users;
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-admin-captain]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var id = el.getAttribute('data-admin-captain');
+        adminState.captain = (adminState.captains || []).filter(function (u) {
+          return u.id === id;
+        })[0] || { id: id };
+        adminState.captainOrders = null;
+        adminState.exemptions = null;
+        loadCaptainOrders();
+      });
+    });
+    adminRegion.querySelectorAll('[data-fee-order]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        var id = el.getAttribute('data-fee-order');
+        adminState.feeOrderId = adminState.feeOrderId === id ? '' : id;
+        adminState.feePreview = null;
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-fee-mode]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.feeMode = el.getAttribute('data-fee-mode');
+        adminState.feePreview = null;
+        renderAdmin();
+      });
+    });
+    var feePreviewBtn = adminRegion.querySelector('#adminFeePreviewBtn');
+    if (feePreviewBtn) feePreviewBtn.addEventListener('click', function () {
+      feePreview(adminState.feeOrderId, adminState, 'admin');
+    });
+    var feeApplyBtn = adminRegion.querySelector('#adminFeeApply');
+    if (feeApplyBtn) feeApplyBtn.addEventListener('click', function () {
+      feeApply(adminState.feeOrderId, adminState, 'admin');
+    });
+    var grantBtn = adminRegion.querySelector('#adminGrantApply');
+    if (grantBtn) grantBtn.addEventListener('click', function () {
+      syncAdminInputs();
+      if (String(adminState.grantReason).trim().length < 3 ||
+        !(Number(adminState.grantCount) >= 1)) {
+        adminState.notice = 'admin.grantFailed';
+        renderAdmin();
+        return;
+      }
+      var body = {
+        userId: adminState.captain.id, kind: 'orders',
+        orders: Number(adminState.grantCount),
+        reason: adminState.grantReason.trim(),
+      };
+      var sig = JSON.stringify(body);
+      if (!adminState.grantKey || adminState.grantSig !== sig) {
+        adminState.grantKey = newClientKey();
+        adminState.grantSig = sig;
+      }
+      body.idempotencyKey = adminState.grantKey;
+      adminState.busy = 'grant';
+      renderAdmin();
+      api('/api/admin/power/fee-exemptions', { method: 'POST', body: body })
+        .then(function () {
+          adminState.busy = '';
+          adminState.grantKey = '';
+          adminState.grantSig = '';
+          adminState.notice = 'admin.grantDone';
+          renderAdmin();
+          loadCaptainOrders();
+        }).catch(function () {
+          adminState.busy = '';
+          adminState.notice = 'admin.grantFailed';
+          renderAdmin();
+        });
+    });
+    adminRegion.querySelectorAll('[data-revoke-free]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        if (String(adminState.revokeReason).trim().length < 3) {
+          adminState.notice = 'admin.revokeFailed';
+          renderAdmin();
+          return;
+        }
+        adminState.busy = 'revoke';
+        renderAdmin();
+        api('/api/admin/power/fee-exemptions/' +
+          encodeURIComponent(el.getAttribute('data-revoke-free')) + '/revoke', {
+            method: 'POST', body: { reason: adminState.revokeReason.trim() },
+          }).then(function () {
+            adminState.busy = '';
+            adminState.notice = 'admin.revokeDone';
+            renderAdmin();
+            loadCaptainOrders();
+          }).catch(function () {
+            adminState.busy = '';
+            adminState.notice = 'admin.revokeFailed';
+            renderAdmin();
+          });
+      });
+    });
+    adminRegion.querySelectorAll('[data-cap-subject]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.capSubjectType = el.getAttribute('data-cap-subject');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-cap-role]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.capRole = el.getAttribute('data-cap-role');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-cap-key]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.capKey = el.getAttribute('data-cap-key');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-cap-action]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.capAction = el.getAttribute('data-cap-action');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-cap-days]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.capDays = el.getAttribute('data-cap-days');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-cap-user]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.capUserId = el.getAttribute('data-cap-user');
+        renderAdmin();
+      });
+    });
+    var capFind = adminRegion.querySelector('#adminCapUserFind');
+    if (capFind) capFind.addEventListener('click', function () {
+      syncAdminInputs();
+      searchAdminUsers(adminState.capUserQuery, '', function (users) {
+        adminState.users = users;
+        renderAdmin();
+      });
+    });
+    var capApply = adminRegion.querySelector('#adminCapApply');
+    if (capApply) capApply.addEventListener('click', function () {
+      syncAdminInputs();
+      var subjectId = adminState.capSubjectType === 'role'
+        ? adminState.capRole : adminState.capUserId;
+      if (!subjectId || !adminState.capKey ||
+        String(adminState.capReason).trim().length < 3) {
+        adminState.notice = 'admin.capsNeedPick';
+        renderAdmin();
+        return;
+      }
+      adminState.busy = 'cap';
+      renderAdmin();
+      api('/api/admin/power/capabilities', {
+        method: 'POST',
+        body: {
+          subjectType: adminState.capSubjectType, subjectId: subjectId,
+          capability: adminState.capKey, action: adminState.capAction,
+          reason: adminState.capReason.trim(),
+          expiresAt: adminState.capAction === 'revoke' ? null
+            : new Date(Date.now() + Number(adminState.capDays) * 86400000).toISOString(),
+        },
+      }).then(function () {
+        adminState.busy = '';
+        adminState.notice = 'admin.capsDone';
+        renderAdmin();
+        loadSession();
+      }).catch(function () {
+        adminState.busy = '';
+        adminState.notice = 'admin.capsFailed';
+        renderAdmin();
+      });
+    });
+  }
+
   window.INGOBIA_V2.openAuth = openAuth;
   window.INGOBIA_V2.openOrders = openOrders;
   window.INGOBIA_V2.openStatus = openStatus;
@@ -2333,6 +3587,11 @@
   window.INGOBIA_V2.openHiring = openHiring;
   window.INGOBIA_V2.missingCaptainDocs = missingCaptainDocs;
   window.INGOBIA_V2.hiringSearchMatch = hiringSearchMatch;
+  window.INGOBIA_V2.openChat = openChat;
+  window.INGOBIA_V2.openAdmin = openAdmin;
+  window.INGOBIA_V2.chatSearchMatch = chatSearchMatch;
+  window.INGOBIA_V2.adminActionMatch = adminActionMatch;
+  window.INGOBIA_V2.secretLike = secretLike;
 
   load();
   var params = new URLSearchParams(location.search);
@@ -2356,13 +3615,19 @@
         openCaptain();
       } else if (wantedView === 'hiring') {
         openHiring();
+      } else if (wantedView === 'chat' || wantedView === 'support') {
+        openChat('');
+      } else if (wantedView === 'admin') {
+        openAdmin();
       } else if (wantedView === 'auth' || wantedView === 'account') {
         openAccount();
       }
     });
   });
   window.addEventListener('online', function () {
-    if (!ordersRegion.hidden && statusState.id) loadStatus(false);
+    if (!chatRegion.hidden && chatState.threadId) loadChatThread(chatState.threadId, false);
+    else if (!chatRegion.hidden) loadChatList();
+    else if (!ordersRegion.hidden && statusState.id) loadStatus(false);
     else if (!ordersRegion.hidden) loadOrders(false);
   });
   document.addEventListener('visibilitychange', function () {
