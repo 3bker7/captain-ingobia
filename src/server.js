@@ -75,9 +75,9 @@ function pageSlice(rows, limit, keyOf) {
 // lives behind its own section and is keyset-paginated there. The
 // unscoped request remains the legacy full payload for old clients.
 const ADMIN_DASHBOARD_SECTIONS = ['home', 'overview', 'users', 'orders',
-  'complaints', 'documents', 'purchases', 'coupons', 'fee-tiers', 'fraud',
-  'trust', 'safety', 'providers', 'provider-events', 'phone-challenges',
-  'notification-deliveries', 'audit', 'ledger'];
+  'complaints', 'documents', 'captain-applications', 'purchases', 'coupons',
+  'fee-tiers', 'fraud', 'trust', 'safety', 'providers', 'provider-events',
+  'phone-challenges', 'notification-deliveries', 'audit', 'ledger'];
 const ADMIN_STATS_CACHE_TTL_MS = 5000;
 // Readiness is a schema contract, not liveness: every table in the current
 // schema, the columns later migrations/runtime code depend on, and the
@@ -3691,6 +3691,7 @@ function createApp(options = {}) {
   // point purchases, fee tiers) hold even if a grant is attempted.
   const DASHBOARD_SECTION_CAPS = {
     complaints: 'complaints.view', documents: 'documents.view',
+    'captain-applications': 'verification.review',
     purchases: 'points.manage', coupons: 'coupons.view',
     'fee-tiers': 'fees.view', fraud: 'trust.manage', trust: 'trust.manage',
     safety: 'trust.manage', providers: 'settings.view',
@@ -3707,6 +3708,9 @@ function createApp(options = {}) {
     }
     if (section === 'documents' && user.role === 'support') {
       throw httpError(403, 'مستندات الكباتن للإدارة والمطور فقط، وخدمة العملاء لا ترى صورها', 'document_support_forbidden');
+    }
+    if (section === 'captain-applications' && user.role === 'support') {
+      throw httpError(403, 'طلبات توظيف الكباتن للإدارة والمطور فقط', 'captain_applications_support_forbidden');
     }
     if (user.role === 'support' && ['purchases', 'fee-tiers'].includes(section)) forbidden();
     const needed = DASHBOARD_SECTION_CAPS[section];
@@ -3726,6 +3730,54 @@ function createApp(options = {}) {
         pagination: { [key]: sliced.pagination } };
     };
 
+    if (section === 'captain-applications') {
+      // Dedicated hiring queue (P1-2): pending captains oldest-first,
+      // each with ALL of their own document metadata. Assembling this
+      // screen from the generic newest-30 users/documents pages hid any
+      // applicant older than those pages and falsely marked their
+      // documents missing. Metadata only here; image bytes stay behind
+      // the audited documents.view route, and metadata itself is only
+      // included for documents.view holders.
+      const page = pageParams(url, { arity: 2 });
+      const rows = all(`SELECT * FROM users
+        WHERE verification_status='pending' AND ${CAPTAIN_ACCOUNT_SQL}
+        ${page.cursor ? 'AND (created_at>? OR (created_at=? AND id>?))' : ''}
+        ORDER BY created_at ASC, id ASC LIMIT ?`,
+        ...(page.cursor ? [page.cursor[0], page.cursor[0], page.cursor[1]] : []),
+        page.limit + 1);
+      const sliced = pageSlice(rows, page.limit, (row) => [row.created_at, row.id]);
+      const canViewDocuments = caps.has('documents.view');
+      const captainApplications = sliced.page.map((row) => {
+        const docState = captainDocumentState(row);
+        return {
+          id: row.id, name: row.name, role: row.role, baseRole: baseRole(row),
+          grantedRoles: switchableRoles(row), status: row.status,
+          verificationStatus: row.verification_status,
+          verificationNote: row.verification_note || null,
+          verificationDocumentReference: row.verification_document_reference || null,
+          gender: row.gender || null, vehicleType: row.vehicle_type,
+          vehiclePlate: row.vehicle_plate,
+          phone: String(row.phone || '').startsWith('google:') ? '' : row.phone,
+          createdAt: row.created_at,
+          documents: canViewDocuments
+            ? all(`SELECT id,captain_id,document_type,file_name,mime_type,size_bytes,sha256,status,
+                 review_note,reviewed_by,reviewed_at,expires_at,superseded_at,image_width,
+                 image_height,image_destroyed_at,image_destroyed_reason,created_at,updated_at,
+                 EXISTS (SELECT 1 FROM captain_documents other WHERE other.sha256=captain_documents.sha256
+                   AND other.captain_id<>captain_documents.captain_id
+                   AND other.status NOT IN ('superseded','expired')) AS duplicate_across_accounts
+               FROM captain_documents WHERE captain_id=? ORDER BY created_at DESC,id DESC`, row.id)
+              .map(captainDocumentView)
+            : [],
+          documentsHidden: !canViewDocuments,
+          missingDocuments: docState.missing,
+          documentStatuses: docState.statuses,
+          documentsComplete: docState.complete,
+        };
+      });
+      return { section, stats: {}, captainApplications,
+        pagination: { captainApplications: sliced.pagination } };
+    }
     if (section === 'complaints') {
       const page = pageParams(url, { arity: 3 });
       const priority = "CASE WHEN status IN ('open','reviewing') THEN 0 ELSE 1 END";
