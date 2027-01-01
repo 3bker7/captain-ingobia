@@ -145,3 +145,15 @@ test('hiring screen loads the dedicated queue, not generic pages', () => {
   assert.match(app, /section=captain-applications/);
   assert.doesNotMatch(app, /loadAdminListSections\(\['users', 'documents'\]/);
 });
+
+test('UI section name exists in Node and Worker allowlists', () => {
+  const fs = require('node:fs');
+  const app = fs.readFileSync('public/app.js', 'utf8');
+  const section = app.match(/section=([a-z-]+)&limit=30/)[1];
+  assert.equal(section, 'captain-applications');
+  for (const file of ['src/server.js', 'worker/src/index.js']) {
+    const src = fs.readFileSync(file, 'utf8');
+    assert.match(src, new RegExp(`ADMIN_DASHBOARD_SECTIONS = \\[[^\\]]*'${section}'`));
+  }
+  assert.doesNotMatch(app, /راجع بيانات كل متقدم وصوره/);
+});

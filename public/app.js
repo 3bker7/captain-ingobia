@@ -7583,14 +7583,13 @@ function captainApplicationsView() {
     </article>`;
   };
   return `<section class="page-title orders-title"><div><h1>طلبات توظيف كابتن${helpBtn('طلبات توظيف كابتن')}</h1>
-      <small>${loaded ? `${applicants.length} طلب مستني المراجعة، الأقدم الأول${state.captainApplicationsPagination?.hasMore ? '، وفي طلبات تانية تحت' : ''}` : 'بنجهز طلبات التوظيف'}</small></div>
+      <small>${loaded ? `${applicants.length} طلب مستني المراجعة، الأقدم الأول${state.captainApplicationsPagination?.hasMore ? '، وفي طلبات تانية تحت' : ''}` : 'بنجهزها…'}</small></div>
       <button type="button" class="btn light refresh-btn ${state.captainApplicationsLoading ? 'is-refreshing' : ''}" data-action="captain-applications-retry" ${state.captainApplicationsLoading ? 'disabled aria-busy="true"' : ''}>${icon('refresh')}<span>${state.captainApplicationsLoading ? 'بنحدّث…' : 'تحديث'}</span></button>
     </section>
-    <p class="one-line">راجع بيانات كل متقدم وصوره، وبعدين اعتمده أو اطلب تعديل أو ارفض. القرار بيوصل للكابتن وبيتسجل.</p>
-    ${state.captainApplicationsError ? `<div class="notice-card compact" role="alert"><b>طلبات التوظيف ما اتحدّثتش</b><p>${esc(state.captainApplicationsError)}</p><button type="button" class="btn light small-btn" data-action="captain-applications-retry">حاول تاني</button></div>` : ''}
+    ${state.captainApplicationsError ? `<div class="notice-card compact" role="alert"><b>ما اتحدّثتش، حاول تاني</b><button type="button" class="btn light small-btn" data-action="captain-applications-retry">حاول تاني</button></div>` : ''}
     ${!loaded && state.captainApplicationsLoading ? skeletonCards(3, 'بنحمّل طلبات توظيف الكباتن')
       : applicants.length ? applicants.map(applicantCard).join('')
-      : loaded ? emptyState('user', 'مفيش طلبات توظيف مستنية المراجعة', 'أول ما كابتن جديد يقدم، طلبه هيظهر هنا ببياناته ومستنداته.')
+      : loaded ? emptyState('user', 'مفيش طلبات مستنية', 'طلب الكابتن الجديد هيظهر هنا.')
       : ''}
     ${loadMoreButton('captain-applications', Boolean(state.captainApplicationsPagination?.hasMore), 'عرض طلبات توظيف تانية')}`;
 }
