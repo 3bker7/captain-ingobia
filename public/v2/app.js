@@ -4585,7 +4585,28 @@
     complaintNotes: {}, complaintOutcomes: {},
     switches: null, switchReason: '',
     auditRows: null, auditQuery: '',
+    exportBusy: '', exportNotice: '',
   };
+  /* Admin CSV downloads reuse the existing server exports as-is: each
+     dataset needs its own capability, the server escapes spreadsheet
+     formulas, caps rows and declares completeness in headers. This
+     screen only shows datasets the signed-in account may download. */
+  var EXPORT_DATASETS = [
+    { id: 'accounting', cap: 'accounting.export', label: 'admin.exportAccounting',
+      path: '/api/admin/power/accounting/export.csv',
+      file: 'ingobia-accounting.csv', cursor: true },
+    { id: 'orders', cap: 'exports.orders', label: 'admin.exportOrders',
+      path: '/api/admin/export/orders.csv', file: 'ingobia-orders.csv' },
+    { id: 'users', cap: 'exports.users', label: 'admin.exportUsers',
+      path: '/api/admin/export/users.csv', file: 'ingobia-users.csv' },
+    { id: 'ledger', cap: 'exports.ledger', label: 'admin.exportLedger',
+      path: '/api/admin/export/ledger.csv', file: 'ingobia-ledger.csv',
+      cursor: true },
+    { id: 'complaints', cap: 'exports.complaints',
+      label: 'admin.exportComplaints',
+      path: '/api/admin/export/complaints.csv',
+      file: 'ingobia-complaints.csv' },
+  ];
   var ADMIN_ACTIONS = [
     { id: 'orders', name: 'admin.actOrders', sub: 'admin.actOrdersSub',
       words: 'admin.actOrdersWords' },
@@ -4603,6 +4624,8 @@
       words: 'admin.actCouponsWords' },
     { id: 'accounting', name: 'admin.actAccounting',
       sub: 'admin.actAccountingSub', words: 'admin.actAccountingWords' },
+    { id: 'exports', name: 'admin.actExports',
+      sub: 'admin.actExportsSub', words: 'admin.actExportsWords' },
     { id: 'complaints', name: 'admin.actComplaints',
       sub: 'admin.actComplaintsSub', words: 'admin.actComplaintsWords' },
     { id: 'switches', name: 'admin.actSwitches',
@@ -4617,6 +4640,9 @@
     }
     if (a.id === 'switches') {
       return currentUser.role === 'developer' && hasCap('system.manage');
+    }
+    if (a.id === 'exports') {
+      return EXPORT_DATASETS.some(function (d) { return hasCap(d.cap); });
     }
     return true;
   }
@@ -4786,6 +4812,7 @@
       else if (s.section === 'users') html += adminUsersHtml();
       else if (s.section === 'coupons') html += adminCouponsHtml();
       else if (s.section === 'accounting') html += adminAccountingHtml();
+      else if (s.section === 'exports') html += adminExportsHtml();
       else if (s.section === 'complaints') html += adminComplaintsHtml();
       else if (s.section === 'switches') html += adminSwitchesHtml();
       else if (s.section === 'audit') html += adminAuditHtml();
@@ -5241,6 +5268,118 @@
     }
     return html;
   }
+  function adminExportsHtml() {
+    var s = adminState;
+    var allowed = EXPORT_DATASETS.filter(function (d) { return hasCap(d.cap); });
+    var html = '<h2>' + esc(t('admin.exportsTitle')) + '</h2>' +
+      '<details class="faq"><summary>' + esc(t('admin.exportsHelpQ')) +
+      '</summary><p>' + esc(t('admin.exportsHelpA')) + '</p><p>' +
+      esc(t('admin.exportsHelpB')) + '</p></details>';
+    if (s.exportNotice) {
+      html += '<p class="preview-note" role="status">' +
+        esc(t(s.exportNotice)) + '</p>';
+    }
+    if (!allowed.length) {
+      return html + '<div class="state-card"><p>' +
+        esc(t('admin.exportsNone')) + '</p></div>';
+    }
+    return html + '<div class="services">' + allowed.map(function (d) {
+      var busy = s.exportBusy === d.id;
+      return '<button class="service" type="button" data-admin-export="' +
+        d.id + '"' + (s.exportBusy ? ' disabled' : '') + '><span><strong>' +
+        esc(t(busy ? 'admin.exportBusy' : d.label)) +
+        '</strong></span></button>';
+    }).join('') + '</div>';
+  }
+  function downloadAdminCsv(dataset) {
+    var s = adminState;
+    if (s.exportBusy || !hasCap(dataset.cap)) return;
+    if (!navigator.onLine) {
+      s.exportNotice = 'admin.exportFailed';
+      renderAdmin();
+      return;
+    }
+    s.exportBusy = dataset.id;
+    s.exportNotice = '';
+    renderAdmin();
+    var chunks = [];
+    var rows = 0;
+    var truncated = false;
+    var finish = function (notice) {
+      s.exportBusy = '';
+      s.exportNotice = notice;
+      renderAdmin();
+    };
+    var save = function () {
+      var url = URL.createObjectURL(new Blob(
+        ['\ufeff' + chunks.join('\n')], { type: 'text/csv;charset=utf-8' }));
+      var link = document.createElement('a');
+      link.href = url;
+      link.download = dataset.file;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+      finish(truncated ? 'admin.exportTruncated'
+        : rows === 0 ? 'admin.exportEmpty' : 'admin.exportDone');
+    };
+    var page = function (cursor, pageNo) {
+      var path = dataset.path;
+      if (dataset.cursor) {
+        path += '?limit=5000' + (cursor
+          ? '&cursor=' + encodeURIComponent(cursor) : '');
+      }
+      var controller = typeof AbortController === 'function'
+        ? new AbortController() : null;
+      var timer = controller
+        ? setTimeout(function () { controller.abort(); }, 60000) : null;
+      fetch(path, {
+        credentials: 'include',
+        headers: { accept: 'text/csv' },
+        signal: controller ? controller.signal : undefined,
+      }).then(function (res) {
+        return res.text().then(function (text) {
+          return { res: res, text: text };
+        });
+      }).then(function (result) {
+        if (timer) clearTimeout(timer);
+        var res = result.res;
+        if (!res.ok) {
+          if (res.status === 401) { s.exportBusy = ''; openAuth('admin'); return; }
+          finish(res.status === 403 ? 'admin.exportForbidden'
+            : res.status === 429 ? 'admin.exportRate' : 'admin.exportFailed');
+          return;
+        }
+        var type = res.headers.get('content-type') || '';
+        if (type.indexOf('text/csv') === -1) {
+          finish('admin.exportFailed');
+          return;
+        }
+        var text = result.text.replace(/^\ufeff/, '');
+        if (pageNo > 0) text = text.replace(/^.*\r?\n/, '');
+        if (text) chunks.push(text.replace(/\r?\n$/, ''));
+        var count = Number(res.headers.get('x-export-row-count') ||
+          res.headers.get('x-accounting-export-row-count') || 0);
+        if (isFinite(count)) rows += count;
+        if (dataset.cursor) {
+          var complete = res.headers.get(
+            'x-accounting-export-is-complete') === 'true';
+          var next = res.headers.get('x-accounting-export-next-cursor');
+          if (!complete && next && pageNo < 199) { page(next, pageNo + 1); return; }
+          /* Never present a partial file as complete. */
+          truncated = !complete;
+        } else {
+          truncated = res.headers.get('x-export-truncated') === 'true' ||
+            res.headers.get('x-export-is-complete') === 'false';
+        }
+        save();
+      }).catch(function () {
+        if (timer) clearTimeout(timer);
+        finish('admin.exportFailed');
+      });
+    };
+    page(null, 0);
+  }
   function complaintStatusKey(status) {
     return status === 'open' ? 'admin.complaintOpen'
       : status === 'reviewing' ? 'admin.complaintReviewing'
@@ -5443,7 +5582,7 @@
         renderAdmin();
         if (id === 'orders') loadAdminOrders();
         else if (id === 'caps') loadAdminCaps();
-        else if (id === 'fees') renderAdmin();
+        else if (id === 'fees' || id === 'exports') renderAdmin();
         else loadAdminSection(id);
       });
     });
@@ -5458,8 +5597,19 @@
     if (retry) retry.addEventListener('click', function () {
       if (adminState.section === 'orders') loadAdminOrders();
       else if (adminState.section === 'caps') loadAdminCaps();
+      else if (adminState.section === 'exports' ||
+        adminState.section === 'fees') renderAdmin();
       else if (adminState.section) loadAdminSection(adminState.section);
       else renderAdmin();
+    });
+    adminRegion.querySelectorAll('[data-admin-export]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var id = el.getAttribute('data-admin-export');
+        var dataset = EXPORT_DATASETS.filter(function (d) {
+          return d.id === id;
+        })[0];
+        if (dataset) downloadAdminCsv(dataset);
+      });
     });
     var ordersSearch = adminRegion.querySelector('#adminOrdersSearch');
     if (ordersSearch) ordersSearch.addEventListener('input', function () {
