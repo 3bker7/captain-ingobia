@@ -9,6 +9,9 @@ ADMIN_EMAIL = "a7med3bker@gmail.com"
 APP_VERSION = "1.3"
 ENVIRONMENT = "production"
 FCM_PROJECT_ID = "captain-ingobia"
+# Captain document uploads: private DB storage only, no public link;
+# admin/developer capability view + audit. See docs/PROBLEMS-AND-SOLUTIONS.md.
+CAPTAIN_DOCUMENT_UPLOADS_ENABLED = "1"
 # FCM_SERVICE_ACCOUNT_EMAIL and FCM_SERVICE_ACCOUNT_PRIVATE_KEY must be Worker secrets, never committed here.
 # ADMIN_PASSWORD must be set as a Worker secret, never committed here.
 

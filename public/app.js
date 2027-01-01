@@ -4506,11 +4506,11 @@ function rankingsView() {
 // Older vehicle/licence uploads stay available as optional fields so an
 // already-uploaded document is never stranded, but they no longer block.
 const CAPTAIN_REQUIRED_DOCUMENTS = [
-  ['national_id_front', 'وش البطاقة الشخصية', 'صوّر وش البطاقة، وخلي الاسم والصورة واضحين'],
-  ['national_id_back', 'ضهر البطاقة الشخصية', 'صوّر ضهر البطاقة كله من غير ما تقص حاجة'],
-  ['selfie_front', 'صورة وشك من قدام', 'بص للكاميرا على طول، وخلي وشك كله باين'],
-  ['selfie_left', 'صورة وشك من الشمال', 'لف وشك شمال شوية وصوّر نفسك'],
-  ['selfie_right', 'صورة وشك من اليمين', 'لف وشك يمين شوية وصوّر نفسك'],
+  ['national_id_front', 'بطاقة أمام', 'صوّر وش البطاقة، وخلي الاسم والصورة واضحين'],
+  ['national_id_back', 'بطاقة خلف', 'صوّر ضهر البطاقة كله من غير ما تقص حاجة'],
+  ['selfie_front', 'سيلفي أمام', 'بص للكاميرا على طول، وخلي وشك كله باين'],
+  ['selfie_left', 'سيلفي شمال', 'لف وشك شمال شوية وصوّر نفسك'],
+  ['selfie_right', 'سيلفي يمين', 'لف وشك يمين شوية وصوّر نفسك'],
   ['driving_license', 'رخصة القيادة ', 'صورة واضحة وسارية'],
   ['vehicle_license', 'رخصة الوسيلة ', 'صورة واضحة وسارية'],
   ['vehicle_photo', 'صورة الوسيلة ', 'صورة واضحة لوسيلتك من بره'],
@@ -4518,7 +4518,7 @@ const CAPTAIN_REQUIRED_DOCUMENTS = [
 const CAPTAIN_OPTIONAL_DOCUMENTS = [
   ['driver_operation_card', 'كارت تشغيل السائق (اختياري حاليًا)', 'ارفعها لو معاك، ومش هتوقف اعتماد حسابك'],
   ['vehicle_operation_permit', 'تصريح تشغيل المركبة (اختياري حاليًا)', 'ارفعها لو معاك، ومش هتوقف اعتماد حسابك'],
-  ['profile_photo', 'صورة حسابك (اختياري)', 'دي الصورة اللي ممكن تظهر للناس، لو اخترت كده من تحت'],
+  ['profile_photo', 'صورة شخصية (اختياري)', 'دي الصورة اللي ممكن تظهر للناس، لو اخترت كده من تحت'],
 ];
 const CAPTAIN_ALL_DOCUMENT_TYPES = [...CAPTAIN_REQUIRED_DOCUMENTS, ...CAPTAIN_OPTIONAL_DOCUMENTS]
   .map(([type]) => type);
@@ -4686,7 +4686,7 @@ function captainPresentationCard() {
   return `<section class="form-card captain-presentation">
     <h2>صورتك اللي الناس تشوفها${helpBtn('صورتك اللي الناس تشوفها')}</h2>
     <p class="one-line">العميل بيشوفك في العرض وفي ملفك. اختار صورتك الحقيقية تظهر، ولا تفضل مخفية ويظهر الأفاتار مكانها.</p>
-    ${hasPhoto ? '' : '<p class="one-line">لسه ما رفعتش صورة حسابك. ارفعها من «صورة حسابك (اختياري)» فوق، وبعدين اختار تظهر ولا لأ.</p>'}
+    ${hasPhoto ? '' : '<p class="one-line">لسه ما رفعتش صورة حسابك. ارفعها من «صورة شخصية (اختياري)» فوق، وبعدين اختار تظهر ولا لأ.</p>'}
     <form id="profile-presentation-form">
       <span class="field-label">صورتك الحقيقية</span>
       <div class="presentation-choice" role="radiogroup" aria-label="صورتك الحقيقية تظهر للناس ولا تفضل مخفية">
@@ -4739,11 +4739,6 @@ function customerProfileCard() {
 }
 function captainDocumentFields() {
   const byType = {}; for (const doc of state.captainDocuments) if (doc.status !== 'superseded' && !byType[doc.documentType]) byType[doc.documentType] = doc;
-  if (!state.captainDocumentUploadsEnabled) {
-    return `<label for="document-reference">رقم البطاقة الشخصية</label>
-      <input id="document-reference" name="documentReference" required maxlength="120" value="${esc(state.user.verificationDocumentReference || '')}" placeholder="رقم البطاقة">
-      <p class="one-line">اكتب رقم البطاقة دلوقتي، والإدارة هتراجع بياناتك قبل اعتماد الحساب. الصور المطلوبة: وش وضهر البطاقة، وصورة وشك من قدام والشمال واليمين.</p>`;
-  }
   const documentField = ([value, label, hint], optional = false) => {
     const doc = byType[value];
     const needsUpload = !optional && (!doc || ['rejected', 'expired'].includes(doc.status));
@@ -4752,12 +4747,13 @@ function captainDocumentFields() {
       : 'لسه ما اترفعش';
     return `<div class="document-upload"><label for="document-${value}"><span><b>${label}</b><small>${hint}</small><small>صورة واضحة JPG أو PNG أو WebP، لا تقل عن 300×200 ولا تزيد عن 2 ميجا${optional ? ' · اختياري ولا يوقف اعتماد حسابك' : ''}</small><small class="document-upload-status" data-document-upload-status="${value}" aria-live="polite">${esc(statusText)}</small></span>
       <input id="document-${value}" type="file" name="document_${value}" accept="image/jpeg,image/png,image/webp" ${needsUpload ? 'required' : ''}></label>
+      <img class="document-upload-preview" data-document-preview="${value}" alt="معاينة ${label}" hidden>
       ${doc ? `<button type="button" class="btn danger small-btn" data-action="delete-captain-document" data-id="${esc(doc.id)}">حذف الصورة</button>` : ''}</div>`;
   };
   return `<p class="one-line">صور البطاقة ووشك دي للإدارة بس عشان تتأكد إنك صاحب الحساب، ومش بتظهر للعملاء. لو انتهى مستند مطلوب، الطلبات الجديدة هتتوقف لحد ما تجدده ويُعتمد، والطلب الجاري فعلًا بيكمل لحد التسليم أو الوصول.</p><span class="field-label">مستندات التحقق المطلوبة${helpBtn('مستندات التحقق المطلوبة')}</span>
     <div class="document-grid">${CAPTAIN_REQUIRED_DOCUMENTS.map((type) => documentField(type)).join('')}</div>
     <span class="field-label">صور اختيارية</span>
-    <p class="one-line">رفعها اختياري ولا يوقف اعتماد حسابك. صورة حسابك هي اللي ممكن تظهر للناس لو اخترت كده تحت.</p>
+    <p class="one-line">رفعها اختياري ولا يوقف اعتماد حسابك. صورتك الشخصية هي اللي ممكن تظهر للناس لو اخترت كده تحت.</p>
     <div class="document-grid">${CAPTAIN_OPTIONAL_DOCUMENTS.map((type) => documentField(type, true)).join('')}</div>
     <input type="hidden" name="documentReference" value="${esc(state.user.verificationDocumentReference || '')}">`;
 }
@@ -4789,7 +4785,7 @@ function documentStatusLabel(status) {
   return ({ pending: 'قيد المراجعة', approved: 'مقبول', rejected: 'مرفوض', superseded: 'مستبدل', expired: 'منتهي الصلاحية' }[status] || 'بنتأكد من حالة المستند…');
 }
 function captainDocumentTypeLabel(type) {
-  return ({ national_id_front: 'وش البطاقة الشخصية', national_id_back: 'ضهر البطاقة الشخصية', selfie_front: 'صورة وش الكابتن من قدام', selfie_left: 'صورة وش الكابتن من الشمال', selfie_right: 'صورة وش الكابتن من اليمين', driving_license: 'رخصة القيادة', vehicle_license: 'رخصة الوسيلة', vehicle_photo: 'صورة الوسيلة', driver_operation_card: 'كارت تشغيل السائق (اختياري)', vehicle_operation_permit: 'تصريح تشغيل المركبة (اختياري)', profile_photo: 'صورة حساب الكابتن', national_id: 'البطاقة الشخصية' }[type] || 'مستند تحقق');
+  return ({ national_id_front: 'بطاقة أمام', national_id_back: 'بطاقة خلف', selfie_front: 'سيلفي أمام', selfie_left: 'سيلفي شمال', selfie_right: 'سيلفي يمين', driving_license: 'رخصة القيادة', vehicle_license: 'رخصة الوسيلة', vehicle_photo: 'صورة الوسيلة', driver_operation_card: 'كارت تشغيل السائق (اختياري)', vehicle_operation_permit: 'تصريح تشغيل المركبة (اختياري)', profile_photo: 'صورة شخصية', national_id: 'البطاقة الشخصية' }[type] || 'مستند تحقق');
 }
 function complaintStatusLabel(status) {
   return ({ open: 'مفتوحة', reviewing: 'قيد المراجعة', proven: 'مثبتة', rejected: 'مرفوضة', resolved: 'اتحلت' }[status] || 'بنتأكد من الحالة');
@@ -7590,11 +7586,11 @@ function captainApplicationsView() {
         </div>`).join('')
         : u.documentsHidden ? '<p class="one-line">صور المستندات مش متاحة لصلاحيات حسابك، وحالة كل مستند مطلوب باينة تحت.</p>'
         : '<p class="one-line">لسه ما رفعش صور مستندات.</p>'}
-      ${missing.length ? `<p class="one-line">لسه مش مقبول من المطلوب: ${missing.map(([type, label]) => `${esc(label)} (${esc(u.documentStatuses?.[type] === 'approved' || !u.documentStatuses?.[type] ? 'مش مرفوع' : documentStatusLabel(u.documentStatuses[type]))})`).join('، ')}. الاعتماد بيفتح بعد قبولها كلها.</p>`
-        : '<p class="one-line">كل المستندات المطلوبة مقبولة، وتقدر تعتمد الكابتن.</p>'}
+      ${missing.length ? `<p class="one-line">لسه مش مقبول من المطلوب: ${missing.map(([type, label]) => `${esc(label)} (${esc(u.documentStatuses?.[type] === 'approved' || !u.documentStatuses?.[type] ? 'مش مرفوع' : documentStatusLabel(u.documentStatuses[type]))})`).join('، ')}. زر قبول وتعيين هيفتح بعد قبولها كلها.</p>`
+        : '<p class="one-line">كل المستندات المطلوبة مقبولة، وتقدر تدوس قبول وتعيين.</p>'}
       <div class="actions wrap-actions applicant-actions">
         ${isSelf ? '<p class="one-line">ده حسابك، والقرار لازم ييجي من مدير أو مطور تاني.</p>'
-          : canReviewVerification ? `${u.documentsComplete ? `<button type="button" class="btn small-btn" data-action="admin-verify" data-user="${esc(u.id)}" data-name="${esc(u.name || '')}">اعتمد الكابتن</button>` : ''}
+          : canReviewVerification ? `<button type="button" class="btn small-btn" data-action="admin-verify" data-user="${esc(u.id)}" data-name="${esc(u.name || '')}" ${u.documentsComplete ? '' : 'disabled aria-disabled="true" title="بعد قبول المستندات"'}>قبول وتعيين</button>
         <button type="button" class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${esc(u.id)}">اطلب مستندات / تعديل</button>
         <button type="button" class="btn danger small-btn" data-action="admin-reject-verification" data-user="${esc(u.id)}">ارفض التحقق</button>`
           : '<p class="one-line">قرار القبول والرفض مش متاح لصلاحيات حسابك.</p>'}
@@ -7668,7 +7664,7 @@ function legacyAdminView() {
     ${!loaded('users') ? '' : `<section class="form-card"><h2>المستخدمين</h2><div class="table-scroll"><table>
       <thead><tr><th>الاسم</th><th>الدور</th><th>النوع</th><th>الهاتف</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>
       ${(d.users || []).map((u) => `<tr><td data-label="الاسم">${esc(u.name)}</td><td data-label="الدور">${esc(ROLE_LABELS[u.role] || 'حساب')}${u.multiRoleEnabled ? `<small>أساسي: ${esc(ROLE_LABELS[u.baseRole] || 'حساب')}</small>` : ''}</td><td data-label="النوع">${u.gender === 'female' ? 'أنثى' : u.gender === 'male' ? 'ذكر' : 'غير مسجل'}</td><td data-label="الهاتف"><span dir="ltr">${esc(u.phone || '—')}</span></td><td data-label="الحالة">${esc(powerUserStatusLabel(u))} / ${esc(verificationLabel(u.verificationStatus))}${u.verificationDocumentReference ? `<small>مستند: ${esc(u.verificationDocumentReference)}</small>` : ''}${u.verificationNote ? `<small>${esc(u.verificationNote)}</small>` : ''}${u.orderSuspension ? `<small>إيقاف طلبات حتى ${esc(u.orderSuspension.until)} — ${esc(u.orderSuspension.reason || '')}</small>` : ''}${u.trust ? `<small>الثقة: ${u.trust.score === null ? 'جديد' : `${u.trust.score}/100`} · ${esc(u.trust.label)}${u.trust.probation?.active ? ` · متابعة حتى ${esc(u.trust.probation.until)} (${esc(trustRestrictionLabel(u.trust.probation.restriction))})` : ''}</small>` : ''}</td><td data-label="إجراء">
-        ${(isAdmin || isDeveloper) && (u.role === 'captain' || u.grantedRoles?.includes('captain')) && u.verificationStatus === 'pending' ? `<span class="actions"><button class="btn light small-btn" data-action="admin-verify" data-user="${esc(u.id)}" data-name="${esc(u.name || '')}">اعتمد</button><button class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${esc(u.id)}">اطلب تعديل</button><button class="btn danger small-btn" data-action="admin-reject-verification" data-user="${esc(u.id)}">ارفض التحقق</button></span>` : ''}
+        ${(isAdmin || isDeveloper) && (u.role === 'captain' || u.grantedRoles?.includes('captain')) && u.verificationStatus === 'pending' ? `<span class="actions"><button class="btn light small-btn" data-action="admin-verify" data-user="${esc(u.id)}" data-name="${esc(u.name || '')}">قبول وتعيين</button><button class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${esc(u.id)}">اطلب تعديل</button><button class="btn danger small-btn" data-action="admin-reject-verification" data-user="${esc(u.id)}">ارفض التحقق</button></span>` : ''}
         ${isAdmin && u.orderSuspension ? `<button class="btn light small-btn" data-action="admin-lift-order-suspension" data-user="${esc(u.id)}">رفع إيقاف الطلبات</button>` : ''}
         ${isAdmin && u.trust?.probation?.active ? `<button class="btn light small-btn" data-action="admin-lift-trust-probation" data-user="${esc(u.id)}">رفع متابعة الثقة</button>` : ''}
         ${(isAdmin || isDeveloper) && !PRIVILEGED_ROLES.includes(u.baseRole) && !u.grantedRoles?.some((role) => PRIVILEGED_ROLES.includes(role)) ? `<button class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${esc(u.id)}">${u.status === 'active' ? 'إيقاف' : 'تفعيل'}</button>` : ''}
@@ -8319,6 +8315,18 @@ document.addEventListener('input', (event) => {
 });
 document.addEventListener('change', (event) => {
   if (event.target?.form) rememberUnsavedField(event.target);
+  const fileField = event.target;
+  if (fileField?.matches?.('input[type="file"][name^="document_"]')) {
+    const type = fileField.name.slice('document_'.length);
+    const preview = fileField.closest('.document-upload')?.querySelector(`[data-document-preview="${type}"]`);
+    const status = fileField.closest('.document-upload')?.querySelector(`[data-document-upload-status="${type}"]`);
+    const file = fileField.files?.[0];
+    if (preview) {
+      preview.hidden = !file;
+      if (file) preview.src = URL.createObjectURL(file);
+    }
+    if (status && file) status.textContent = 'اخترت صورة، احفظ عشان تترفع.';
+  }
   const field = event.target;
   if (field?.classList?.contains('field-invalid')
     && (!field.checkValidity || field.checkValidity())) clearFieldError(field);
@@ -9692,8 +9700,8 @@ document.addEventListener('click', async (event) => {
     }
     if (action === 'admin-verify') {
       const captainName = button.dataset.name || 'الكابتن ده';
-      if (!confirm(`اعتماد ${captainName} ككابتن؟ هيقدر يستقبل طلبات والقرار هيتسجل باسمك.`)) return;
-      await api(`/api/admin/users/${button.dataset.user}/verify`, { method: 'POST', body: {} }); await refresh('اعتمدنا الكابتن');
+      if (!confirm(`قبول وتعيين ${captainName} ككابتن؟ هيقدر يستقبل طلبات والقرار هيتسجل باسمك.`)) return;
+      await api(`/api/admin/users/${button.dataset.user}/verify`, { method: 'POST', body: {} }); await refresh('قبلنا وعيّنا الكابتن');
     }
     if (action === 'admin-suspend') {
       const reason = prompt('سبب إيقاف الحساب (هيوصل للمستخدم ويتسجل)');
@@ -10344,8 +10352,18 @@ document.addEventListener('submit', async (event) => {
       const { name, phone, gender, vehicleType, vehiclePlate, documentReference } = data;
       const updated = await api('/api/me/profile', { method: 'POST', body: { name, phone, gender } });
       state.user = updated.user;
-      if (state.captainDocumentUploadsEnabled) {
+      {
         const documentTypes = CAPTAIN_ALL_DOCUMENT_TYPES;
+        const missingRequired = CAPTAIN_REQUIRED_DOCUMENTS
+          .filter(([type]) => {
+            const existing = state.captainDocuments.find((doc) => doc.documentType === type && doc.status !== 'superseded');
+            const chosen = form.querySelector(`[name="document_${type}"]`)?.files?.[0];
+            return !chosen && (!existing || ['rejected', 'expired'].includes(existing.status));
+          })
+          .map(([, label]) => label);
+        if (missingRequired.length) {
+          throw new Error(`لسه ناقص: ${missingRequired.join('، ')}`);
+        }
         const selected = documentTypes
           .map((type) => ({ type, input: form.querySelector(`[name="document_${type}"]`), file: form.querySelector(`[name="document_${type}"]`)?.files?.[0] }))
           .filter((item) => item.file);
