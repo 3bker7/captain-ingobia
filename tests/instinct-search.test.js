@@ -71,7 +71,7 @@ test('Instinct search: every role search uses normalization + chips, customer st
   assert.match(filtered, /const query = staff \? state\.supportQuery : ''/);
   // Admin palette remains admin/developer + section-capability gated.
   assert.match(app, /function canUseAdminCommandPalette\(\) \{\s*return \['admin', 'developer'\]/);
-  assert.match(app, /return actions\.filter\(\(action\) => canPowerSection\(action\.section\)\)/);
+  assert.match(app, /return actions\.filter\(\(action\) => action\.view \|\| canPowerSection\(action\.section\)\)/);
 });
 
 test('Instinct search: stale async search is cancelled, not just ignored', () => {

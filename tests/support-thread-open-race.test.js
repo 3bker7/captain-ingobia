@@ -194,6 +194,9 @@ test('openSupportThread race: stale error does not overwrite the current thread'
   env.pending.get('/api/support/threads/B').resolve(jsonResponse(threadPayload('B')));
   assert.equal(await openB, true);
   env.pending.get('/api/support/threads/A').resolve(jsonResponse({ error: 'x' }, 500));
+  // Transient-5xx safe retry (design v2): one quiet retry, also fails.
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  env.pending.get('/api/support/threads/A').resolve(jsonResponse({ error: 'x' }, 500));
   assert.equal(await openA, false);
   assert.equal(env.state.supportThread.id, 'B');
   assert.equal(env.state.supportError, '', 'stale failure must not surface');

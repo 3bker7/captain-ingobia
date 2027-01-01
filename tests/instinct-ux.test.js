@@ -64,7 +64,7 @@ test('instinct UX ideas: ride fast path, free accept, one support box, local adm
   assert.ok(support.indexOf('support-quick-chips') < support.indexOf('support-more'));
   assert.match(support, /اختصار اختياري يملأ الصندوق، ومش بيبعت لوحده/);
   // Admin search is local, memory-only, and cleared with identity/session.
-  assert.match(app, /البحث بيتم على جهازك من اختصارات موجودة، ومش بيتحفظ ولا بيتبعت لتحليلات/);
+  assert.match(app, /اكتب كلمة، ودوس على النتيجة/);
   assert.match(app, /if \(identityChanged\) clearRoleScopedCache\(\);/); assert.match(app, /function clearRoleScopedCache\(\) \{[\s\S]*?state\.adminActionQuery = '';/);
   assert.match(app, /state\.supportNewDraft = emptySupportNewDraft\(\); state\.adminActionQuery = '';/);
   assert.doesNotMatch(app, /safeStorage(?:Set|Get)\([^)]*adminActionQuery|localStorage\.[a-z]+\([^)]*adminActionQuery/);

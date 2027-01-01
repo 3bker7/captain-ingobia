@@ -48,7 +48,7 @@ test('typography: Arabic text wraps, never clipped by nowrap/ellipsis', () => {
   // keep nowrap; every Arabic label row wraps in full.
   const nowrap = [...css.matchAll(/([^{}]+)\{[^{}]*white-space:\s*nowrap/g)]
     .map((m) => m[1].trim().split('\n').pop().trim());
-  assert.deepEqual(nowrap.sort(), ['.admin-command-head kbd', '.sr-only']);
+  assert.deepEqual(nowrap.sort(), ['.admin-command-head kbd', '.badge', '.role-switch-btn b', '.role-switch-btn small', '.sr-only']);
   for (const selector of ['.location-strip b', '.place-list small', '.sticky-total b',
     '.support-thread-main b', '.power-user-main b', '.active-search-chip span:first-child']) {
     assert.ok(css.includes(selector), `missing wrap rule for ${selector}`);

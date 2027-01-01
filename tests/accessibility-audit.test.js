@@ -120,7 +120,7 @@ test('a11y touch targets: nothing interactive below 24px, primary surfaces at le
   assert.match(css, /\.check-row[^{]*\{[^}]*min-height:44px/);
   assert.match(css, /details>summary\{min-height:44px\}/);
   assert.match(css, /\.inline-link\{min-height:44px/);
-  assert.match(css, /\.icon-btn\{width:44px;height:44px\}/);
+  assert.match(css, /\.icon-btn\{[^}]*width:44px;height:44px/);
   assert.match(css, /\.capability-switch\{width:60px;height:48px\}/);
   assert.match(css, /\.search-clear\{[^}]*width:44px;height:44px/);
   // No interactive selector may declare a sub-24px box. Decorative
@@ -160,7 +160,7 @@ test('a11y 320px and 200% zoom: reflow contracts, no clipping, zoom never blocke
   // nowrap left is the screen-reader-only helper and the keyboard hint.
   const nowrap = [...css.matchAll(/([^{}]+)\{[^}]*white-space:nowrap[^}]*\}/g)]
     .map((match) => match[1].trim().split('\n').pop().trim());
-  assert.deepEqual(nowrap.sort(), ['.admin-command-head kbd', '.sr-only'].sort());
+  assert.deepEqual(nowrap.sort(), ['.admin-command-head kbd', '.badge', '.role-switch-btn b', '.role-switch-btn small', '.sr-only'].sort());
   assert.doesNotMatch(css, /text-overflow:ellipsis/);
   // Type scales in rem with a .75rem floor so 200% text zoom has room.
   assert.doesNotMatch(css, /font-size:\d+px/);

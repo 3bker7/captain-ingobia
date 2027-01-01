@@ -534,6 +534,7 @@ const state = {
   deliveryCodes: {}, invoiceLoadingIds: [], offerSelectionBusyOrderId: '', cancelPanelOrderId: '', cancelCategory: 'other', cancelReason: '', cancelBusy: false,
   disputePanelOrderId: '', disputeReason: '', disputeBusy: false, myCoupons: null, myReferral: null, couponRedeemAttempt: null, pointPurchaseAttempt: null, pointPurchaseUncertain: false, pointPurchaseChecking: false, pointPurchaseCheckedMissing: false, savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: null, rankingsLoading: false, rankingsError: '', admin: null, adminLoadedSections: [], adminListLoading: '', places: [], placesAttribution: '', placesQuery: '', placesLoading: false, placesMessage: '', geoStatus: {}, addressPin: null,
   captainProfileId: '', captainProfile: null, captainProfileLoading: false, captainProfileError: '', captainProfileReturn: 'rankings',
+  captainApplications: null, captainApplicationsPagination: null,
   captainApplicationsLoading: false, captainApplicationsError: '',
   createStep: canResumeCreate ? createResume.step : 1, reorderReview: false, draft: { ...emptyDraft(), ...(savedDraft || {}), ...({ purchase: { type: 'purchase' }, ride: { type: 'ride', purchaseEstimate: '0' } }[new URLSearchParams(location.search).get('service')] || {}) },
   pendingCreate: canResumeCreate ? createResume.pendingCreate : false, locationEdit: false, location: savedLocation,
@@ -647,6 +648,7 @@ function clearRoleScopedCache() {
   state.rankings = null; state.rankingsError = ''; state.rankingsLoading = false;
   state.captainProfileId = ''; state.captainProfile = null; state.captainProfileLoading = false;
   state.captainProfileError = ''; state.captainProfileReturn = 'rankings';
+  state.captainApplications = null; state.captainApplicationsPagination = null;
   state.captainApplicationsLoading = false; state.captainApplicationsError = '';
   state.homeQuery = ''; state.geoStatus = {}; state.addressPin = null;
   state.orderCreateAttempt = null; state.cancelPanelOrderId = ''; state.cancelCategory = 'other';
@@ -888,7 +890,7 @@ function friendlyErrorMessage(error, fallback = 'حصلت مشكلة. جرّب �
 function failureOutcomeNote(error) {
   const status = Number(error?.status || 0);
   if (status >= 400 && status < 500) return 'العملية ما اتنفذتش.';
-  return 'مش متأكدين العملية وصلت ولا لأ؛ حدّث أو راجع الحالة قبل ما تعيدها عشان ما تتكررش.';
+  return 'مش متأكدين العملية وصلت ولا لأ؛ راجع الحالة قبل ما تعيدها عشان ما تتكررش.';
 }
 function perfMark(name) { try { performance.mark(`ingobia:${name}`); } catch { /* timing only */ } }
 function toast(message, kind = 'info') {
@@ -904,7 +906,14 @@ function toast(message, kind = 'info') {
   el.className = `show toast-${safeKind}`;
   el.textContent = safeUserMessage(message, 'حصلت مشكلة. جرّب تاني.');
   el.insertAdjacentHTML?.('afterbegin', icon(safeKind === 'success' ? 'check' : safeKind === 'error' ? 'alert' : 'bell'));
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('show'), 4200);
+  const closeBtn = document.createElement?.('button');
+  if (closeBtn) {
+    closeBtn.type = 'button'; closeBtn.className = 'toast-close'; closeBtn.dataset.action = 'toast-close';
+    closeBtn.setAttribute?.('aria-label', 'إغلاق التنبيه'); closeBtn.textContent = '×';
+    closeBtn.addEventListener?.('click', () => { clearTimeout(toast.timer); el.classList.remove('show'); });
+    el.appendChild?.(closeBtn);
+  }
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('show'), safeKind === 'error' ? 6000 : 3500);
 }
 // Stable live region outside #app: order cards are recreated on poll,
 // so a role=status card inserted with its text is not a reliable
@@ -1270,6 +1279,13 @@ async function api(path, options = {}) {
   try {
     return await apiOnce(path, options);
   } catch (error) {
+    // One quiet retry for safe requests on transient 5xx (owner 2027-01-01).
+    const safeRetry = (!options.method || options.method === 'GET' || path === '/api/me/active-role')
+      && (error?.status >= 500 || error?.code === 'service_unavailable');
+    if (safeRetry && !options.noTransientRetry) {
+      await delay(700);
+      return api(path, { ...options, noTransientRetry: true });
+    }
     // A request sent before a role switch / token rotation carries the
     // revoked token and 401s through no fault of the new session:
     // retry once with the current token instead of refreshing (which
@@ -2521,6 +2537,14 @@ async function loadMore(kind) {
           [key]: [...asArray(state.admin[key]), ...asArray(data[key]).filter((row) => !seen.has(row.id))],
           pagination: { ...state.admin.pagination, [key]: data.pagination?.[key] || null } };
       }
+    } else if (kind === 'captain-applications' && state.captainApplicationsPagination?.nextCursor) {
+      const cursor = state.captainApplicationsPagination.nextCursor;
+      const data = await api(`/api/admin/dashboard?section=captain-applications&limit=30&cursor=${encodeURIComponent(cursor)}`);
+      if (!isCurrentRoleContext(roleContext)) return;
+      const seen = new Set(asArray(state.captainApplications).map((row) => row.id));
+      state.captainApplications = [...asArray(state.captainApplications),
+        ...asArray(data.captainApplications).filter((row) => !seen.has(row.id))];
+      state.captainApplicationsPagination = data.pagination?.captainApplications || null;
     } else if (kind === 'support' && state.supportCursor) {
       const data = await api(`/api/support/threads?limit=50&cursor=${encodeURIComponent(state.supportCursor)}`);
       if (!isCurrentRoleContext(roleContext)) return;
@@ -2586,6 +2610,7 @@ async function refresh(message) {
   const loadedAdminLists = state.adminLoadedSections.filter((section) =>
     ADMIN_LIST_SECTION_KEYS[section] || section === 'providers');
   if (loadedAdminLists.length) await loadAdminListSections(loadedAdminLists, { force: true }).catch(() => {});
+  if (state.captainApplications !== null) await loadCaptainApplications({ force: true }).catch(() => {});
   render(false);
   if (state.view === 'rankings') {
     whenIdle(() => loadRankings().then(() => render(false)).catch(() => {}), 2500);
@@ -4806,7 +4831,7 @@ function roleSwitcherCard() {
   const granted = state.user?.grantedRoles || [];
   if (!state.user?.multiRoleEnabled || granted.length < 2) return '';
   return `<section class="form-card role-switcher" aria-label="تبديل وضع الحساب">
-    <div class="completion-head"><div><h2>وضع الحساب</h2><p>أنت دلوقتي في وضع <b>${ROLE_LABELS[state.user.role] || 'حساب'}</b>. بدّل من نفس حسابك من غير تسجيل خروج.</p></div>
+    <div class="completion-head"><div><h2>وضع الحساب</h2><p>بدّل وضعك من نفس الحساب، من غير تسجيل خروج.</p></div>
     <span class="badge">${ROLE_LABELS[state.user.role] || 'حساب'}</span></div>
     <div class="role-switch-grid" role="group" aria-label="اختر الوضع">
       ${granted.map((role) => `<button type="button" class="role-switch-btn ${state.user.role === role ? 'active' : ''}" data-action="switch-role" data-role="${role}" aria-pressed="${state.user.role === role}" aria-label="${state.user.role === role ? `الوضع الحالي: ${ROLE_LABELS[role] || 'حساب'}` : `انتقل إلى ${ROLE_LABELS[role] || 'حساب'}`}" ${state.user.role === role ? 'disabled aria-current="true"' : ''}><b>${ROLE_LABELS[role] || 'حساب'}</b><small>${state.user.role === role ? 'الوضع الحالي' : `انتقل إلى ${ROLE_LABELS[role] || 'حساب'}`}</small></button>`).join('')}
@@ -7355,6 +7380,7 @@ function canUseAdminCommandPalette() {
 function adminActionDefinitions() {
   if (!canUseAdminCommandPalette()) return [];
   const actions = [
+    { id:'captain-applications', icon:'user', label:'طلبات توظيف كابتن', help:'راجع المتقدمين وفعّلهم', keywords:'تفعيل توظيف انضمام اعتماد قبول كابتن متقدمين طلبات شغل تعيين', view:'captainApplications' },
     { id:'captain-fees', icon:'wallet', label:'رسوم الكابتن', help:'شوف وعدّل رسوم وإعفاءات كابتن', keywords:'رسوم كابتن عموله عمولة خصم اعفاء إعفاء حذف الغاء إلغاء تعديل', section:'exemptions', anchor:'captain-fees-top' },
     { id:'grant-exemption', icon:'gift', label:'إعفاء أو خصم لكابتن', help:'ادي كابتن إعفاء طلبات أو نسبة أو مبلغ', keywords:'اعفاء إعفاء خصم مجاني رسوم كابتن هديه مكافاه', section:'exemptions', anchor:'captain-fee-grant', mode:'grant' },
     { id:'cancel-exemption', icon:'alert', label:'إلغاء أو تعديل إعفاء', help:'وقف إعفاء شغال من غير حذف السجل', keywords:'حذف الغاء إلغاء تعديل اعفاء إعفاء وقف رسوم', section:'exemptions', anchor:'captain-fee-current', mode:'current' },
@@ -7372,7 +7398,7 @@ function adminActionDefinitions() {
   ];
   // A shortcut is only a route to an existing screen. Existing section and
   // capability checks still decide visibility; the palette grants nothing.
-  return actions.filter((action) => canPowerSection(action.section));
+  return actions.filter((action) => action.view || canPowerSection(action.section));
 }
 function adminActionSearchScore(action, query) {
   if (!query) return 0;
@@ -7396,18 +7422,18 @@ function adminActionSearchResultsHtml() {
   const chips = activeSearchChipsHtml([['adminActionQuery', 'بحث', state.adminActionQuery]]);
   if (!actions.length) return chips + (state.adminActionQuery.trim()
     ? searchNoResultsHtml(state.adminActionQuery,
-      'مش لاقي الإجراء ده. جرّب كلمة أبسط: رسوم، حظر، كوبون، صلاحية، أو امسح البحث.')
+      'جرّب: تفعيل، رسوم، حظر، كوبون.')
     : '<div class="empty-card" role="status"><b>مفيش إجراءات متاحة لصلاحياتك</b><small>الإجراءات اللي تقدر تعملها هتظهر هنا؛ ولو ده غلط كلّم المطور.</small></div>');
-  return `${chips}<p class="search-result-count" role="status">ظاهر ${Math.min(actions.length, query ? 12 : 6)} من ${actions.length} إجراء${query ? ' مطابق' : ''} · مرتبة حسب مطابقتها لبحثك</p><div class="admin-action-results" role="group" aria-label="اختصارات الإدارة">${actions.slice(0, query ? 12 : 6).map((action, index) => `<button type="button" class="admin-action-card" style="--command-index:${index}" data-action="admin-action-open" data-id="${action.id}">
+  return `${chips}<p class="search-result-count" role="status">${actions.length} نتيجة</p><div class="admin-action-results" role="group" aria-label="اختصارات الإدارة">${actions.slice(0, query ? 12 : 6).map((action, index) => `<button type="button" class="admin-action-card" style="--command-index:${index}" data-action="admin-action-open" data-id="${action.id}">
     <span class="admin-command-icon">${icon(action.icon || 'settings')}</span><span class="admin-command-copy"><b>${esc(action.label)}</b><small>${esc(action.help)}</small></span><span class="admin-command-arrow" aria-hidden="true">‹</span>
   </button>`).join('')}</div>`;
 }
 function adminActionSearchHtml() {
   if (!canUseAdminCommandPalette()) return '';
   return `<section class="form-card admin-action-search admin-command-palette" aria-label="لوحة أوامر الإدارة والمطور">
-    <div class="admin-command-head"><label for="admin-action-search">عايز تعمل إيه؟</label><kbd aria-label="اختصار لوحة المفاتيح">Ctrl K</kbd></div>
-    <div class="search-field">${icon('search', 'admin-search-icon')}<input id="admin-action-search" type="search" placeholder="اكتب: رسوم كابتن، إلغاء إعفاء، حظر، كوبون…" value="${esc(state.adminActionQuery)}" autocomplete="off" aria-controls="admin-action-results" aria-describedby="admin-command-help"></div>
-    <small id="admin-command-help" class="admin-command-help">اكتب كلمة واحدة أو أكتر، وبعدين Enter لأول نتيجة أو الأسهم للتنقل. البحث بيتم على جهازك من اختصارات موجودة، ومش بيتحفظ ولا بيتبعت لتحليلات.</small>
+    <div class="admin-command-head"><label for="admin-action-search">عايز تعمل إيه؟</label></div>
+    <div class="search-field">${icon('search', 'admin-search-icon')}<input id="admin-action-search" type="search" placeholder="تفعيل كابتن، رسوم، حظر، كوبون…" value="${esc(state.adminActionQuery)}" autocomplete="off" aria-controls="admin-action-results" aria-describedby="admin-command-help"></div>
+    <small id="admin-command-help" class="admin-command-help">اكتب كلمة، ودوس على النتيجة.</small>
     <div id="admin-action-results" aria-live="polite">${adminActionSearchResultsHtml()}</div>
   </section>`;
 }
@@ -7445,6 +7471,33 @@ function captainFeeButtonsHtml(user) {
     ${canPowerSection('accounting') ? `<button type="button" class="btn light small-btn" data-action="captain-statement" data-id="${esc(user.id)}">كشف الحساب</button>` : ''}
   </span>`;
 }
+async function loadCaptainApplications({ force = false } = {}) {
+  if (!['admin', 'developer'].includes(state.user?.role) || state.captainApplicationsLoading) return;
+  if (!force && state.captainApplications !== null) return;
+  const roleContext = currentRoleContext();
+  state.captainApplicationsLoading = true;
+  state.captainApplicationsError = '';
+  if (state.view === 'captainApplications') render(false);
+  try {
+    // Dedicated server queue: pending captains oldest-first, each with
+    // all of their own documents. Never the generic users/documents
+    // pages, which hid older applicants and their documents.
+    const data = await api('/api/admin/dashboard?section=captain-applications&limit=30');
+    if (!isCurrentRoleContext(roleContext)) return;
+    state.captainApplications = asArray(data.captainApplications);
+    state.captainApplicationsPagination = data.pagination?.captainApplications || null;
+  } catch (error) {
+    if (isCurrentRoleContext(roleContext)) {
+      state.captainApplicationsError = friendlyErrorMessage(error, 'مش قادرين نجيب طلبات التوظيف دلوقتي.');
+    }
+  } finally {
+    if (isCurrentRoleContext(roleContext)) {
+      state.captainApplicationsLoading = false;
+      if (state.view === 'captainApplications') render(false);
+    }
+  }
+}
+
 function adminView() {
   if (!state.user) return authView();
   const allowed = POWER_SECTIONS.filter(([key]) => canPowerSection(key));
@@ -7463,6 +7516,7 @@ function adminView() {
   return `<div class="power-workspace" data-power-section="${section}">
     <section class="page-title"><small>${esc(ROLE_LABELS[state.user.role] || 'الإدارة')}</small><h1>أهلًا ${esc(state.user.name)}</h1></section>
     ${adminActionSearchHtml()}
+    <button type="button" class="btn light wide" data-view="captainApplications">طلبات توظيف كابتن — تفعيل واعتماد</button>
     <div class="power-tabs-wrap"><small class="power-tabs-hint" aria-hidden="true">مرّر يمين وشمال عشان تشوف كل الأقسام</small>
     <nav class="power-tabs" aria-label="أقسام الإدارة">${allowed.map(([key, label, sectionIcon]) => `<button type="button" data-action="power-section" data-section="${key}" class="${section === key ? 'active' : ''}" aria-pressed="${section === key}"${section === key ? ' aria-current="page"' : ''}>${icon(sectionIcon)}<span>${label}</span></button>`).join('')}</nav></div>
     ${adminErrorHtml()}
@@ -7472,38 +7526,21 @@ function adminView() {
   </div>`;
 }
 
-async function loadCaptainApplications({ force = false } = {}) {
-  if (!['admin', 'developer'].includes(state.user?.role) || state.captainApplicationsLoading) return;
-  state.captainApplicationsLoading = true;
-  state.captainApplicationsError = '';
-  if (state.view === 'captainApplications') render(false);
-  try {
-    await loadAdminListSections(['users', 'documents'], { force });
-  } catch (error) {
-    state.captainApplicationsError = friendlyErrorMessage(error, 'مش قادرين نجيب طلبات التوظيف دلوقتي.');
-  } finally {
-    state.captainApplicationsLoading = false;
-    if (state.view === 'captainApplications') render(false);
-  }
-}
 function captainApplicationsView() {
   if (!state.user) return authView();
   if (!['admin', 'developer'].includes(state.user.role)) {
     return '<div class="empty-card"><b>الشاشة دي للمدير والمطور بس</b><small>طلبات توظيف الكباتن فيها بيانات ومستندات خاصة.</small><button type="button" class="btn light" data-view="home">رجوع للرئيسية</button></div>';
   }
-  const users = asArray(state.admin?.users);
-  const documents = asArray(state.admin?.captainDocuments);
-  const applicants = users.filter((u) => (u.role === 'captain' || asArray(u.grantedRoles).includes('captain'))
-    && u.verificationStatus === 'pending');
-  const loaded = state.adminLoadedSections.includes('users');
+  const applicants = asArray(state.captainApplications);
+  const loaded = state.captainApplications !== null;
+  const canReviewVerification = hasAnyCapability(['verification.review']);
   const canViewDocuments = hasAnyCapability(['documents.view']);
   const canReviewDocuments = hasAnyCapability(['documents.review']);
   const applicantCard = (u) => {
-    const ownDocs = documents.filter((doc) => String(doc.captainId || doc.userId || doc.captain_id || '') === String(u.id));
-    const presentTypes = new Set(ownDocs
-      .filter((doc) => ['pending', 'approved'].includes(doc.status))
-      .map((doc) => doc.documentType));
-    const missing = CAPTAIN_REQUIRED_DOCUMENTS.filter(([type]) => !presentTypes.has(type));
+    const ownDocs = asArray(u.documents);
+    const missingTypes = new Set(asArray(u.missingDocuments));
+    const missing = CAPTAIN_REQUIRED_DOCUMENTS.filter(([type]) => missingTypes.has(type));
+    const isSelf = String(u.id) === String(state.user.id);
     const vehicle = OFFER_VEHICLE_LABELS[u.vehicleType] || '';
     return `<article class="form-card applicant-card">
       <div class="applicant-head"><div><h2>${esc(u.name || 'متقدم')}</h2>
@@ -7529,13 +7566,16 @@ function captainApplicationsView() {
           ${canViewDocuments && String(state.adminDocumentPreview?.id || '') === String(doc.id) && safeImageDataUrl(state.adminDocumentPreview?.dataUrl)
             ? `<figure class="admin-document-preview"><img src="${esc(safeImageDataUrl(state.adminDocumentPreview.dataUrl))}" alt="صورة ${esc(captainDocumentTypeLabel(doc.documentType))}" loading="lazy" decoding="async"><figcaption>${esc(captainDocumentTypeLabel(doc.documentType))} · ${esc(documentStatusLabel(doc.status))}</figcaption></figure>` : ''}
         </div>`).join('')
-        : '<p class="one-line">لسه ما رفعش صور مستندات في اللي وصلنا.</p>'}
-      ${missing.length ? `<p class="one-line">لسه ناقص من المطلوب: ${missing.map(([, label]) => esc(label)).join('، ')}.</p>`
-        : '<p class="one-line">كل المستندات المطلوبة وصلت ومستنية قرارك.</p>'}
+        : u.documentsHidden ? '<p class="one-line">صور المستندات مش متاحة لصلاحيات حسابك، وحالة كل مستند مطلوب باينة تحت.</p>'
+        : '<p class="one-line">لسه ما رفعش صور مستندات.</p>'}
+      ${missing.length ? `<p class="one-line">لسه مش مقبول من المطلوب: ${missing.map(([type, label]) => `${esc(label)} (${esc(u.documentStatuses?.[type] === 'approved' || !u.documentStatuses?.[type] ? 'مش مرفوع' : documentStatusLabel(u.documentStatuses[type]))})`).join('، ')}. الاعتماد بيفتح بعد قبولها كلها.</p>`
+        : '<p class="one-line">كل المستندات المطلوبة مقبولة، وتقدر تعتمد الكابتن.</p>'}
       <div class="actions wrap-actions applicant-actions">
-        <button type="button" class="btn small-btn" data-action="admin-verify" data-user="${esc(u.id)}" data-name="${esc(u.name || '')}">اعتمد الكابتن</button>
-        <button type="button" class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${esc(u.id)}">اطلب تعديل</button>
-        <button type="button" class="btn danger small-btn" data-action="admin-reject-verification" data-user="${esc(u.id)}">ارفض التحقق</button>
+        ${isSelf ? '<p class="one-line">ده حسابك، والقرار لازم ييجي من مدير أو مطور تاني.</p>'
+          : canReviewVerification ? `${u.documentsComplete ? `<button type="button" class="btn small-btn" data-action="admin-verify" data-user="${esc(u.id)}" data-name="${esc(u.name || '')}">اعتمد الكابتن</button>` : ''}
+        <button type="button" class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${esc(u.id)}">اطلب مستندات / تعديل</button>
+        <button type="button" class="btn danger small-btn" data-action="admin-reject-verification" data-user="${esc(u.id)}">ارفض التحقق</button>`
+          : '<p class="one-line">قرار القبول والرفض مش متاح لصلاحيات حسابك.</p>'}
         ${!PRIVILEGED_ROLES.includes(u.baseRole) && !asArray(u.grantedRoles).some((role) => PRIVILEGED_ROLES.includes(role))
           ? `<button type="button" class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${esc(u.id)}">${u.status === 'active' ? 'إيقاف الحساب' : 'تفعيل الحساب'}</button>` : ''}
         <button type="button" class="btn light small-btn" data-action="captain-profile-open" data-id="${esc(u.id)}">شوف ملفه العام</button>
@@ -7543,17 +7583,16 @@ function captainApplicationsView() {
     </article>`;
   };
   return `<section class="page-title orders-title"><div><h1>طلبات توظيف كابتن${helpBtn('طلبات توظيف كابتن')}</h1>
-      <small>${loaded ? `${applicants.length} طلب مستني المراجعة في اللي اتحمّل${state.admin?.pagination?.users?.hasMore ? '، وفي حسابات أقدم لسه ما اتحمّلتش' : ''}` : 'بنجهز طلبات التوظيف'}</small></div>
+      <small>${loaded ? `${applicants.length} طلب مستني المراجعة، الأقدم الأول${state.captainApplicationsPagination?.hasMore ? '، وفي طلبات تانية تحت' : ''}` : 'بنجهز طلبات التوظيف'}</small></div>
       <button type="button" class="btn light refresh-btn ${state.captainApplicationsLoading ? 'is-refreshing' : ''}" data-action="captain-applications-retry" ${state.captainApplicationsLoading ? 'disabled aria-busy="true"' : ''}>${icon('refresh')}<span>${state.captainApplicationsLoading ? 'بنحدّث…' : 'تحديث'}</span></button>
     </section>
     <p class="one-line">راجع بيانات كل متقدم وصوره، وبعدين اعتمده أو اطلب تعديل أو ارفض. القرار بيوصل للكابتن وبيتسجل.</p>
     ${state.captainApplicationsError ? `<div class="notice-card compact" role="alert"><b>طلبات التوظيف ما اتحدّثتش</b><p>${esc(state.captainApplicationsError)}</p><button type="button" class="btn light small-btn" data-action="captain-applications-retry">حاول تاني</button></div>` : ''}
     ${!loaded && state.captainApplicationsLoading ? skeletonCards(3, 'بنحمّل طلبات توظيف الكباتن')
       : applicants.length ? applicants.map(applicantCard).join('')
-      : loaded ? emptyState('user', 'مفيش طلبات توظيف مستنية المراجعة', state.admin?.pagination?.users?.hasMore ? 'ده في الحسابات المحمّلة بس؛ حمّل الأقدم من الزرار اللي تحت عشان تتأكد.' : 'أول ما كابتن جديد يقدم، طلبه هيظهر هنا بصوره وبياناته.')
+      : loaded ? emptyState('user', 'مفيش طلبات توظيف مستنية المراجعة', 'أول ما كابتن جديد يقدم، طلبه هيظهر هنا ببياناته ومستنداته.')
       : ''}
-    ${loadMoreButton('admin-users', Boolean(state.admin?.pagination?.users?.hasMore), 'عرض حسابات أقدم')}
-    ${loadMoreButton('admin-list:documents', Boolean(state.admin?.pagination?.captainDocuments?.hasMore), 'عرض مستندات أقدم')}`;
+    ${loadMoreButton('captain-applications', Boolean(state.captainApplicationsPagination?.hasMore), 'عرض طلبات توظيف تانية')}`;
 }
 // __LAZY_STAFF_END__
 function providerStatusCards(providers = {}) {
@@ -9104,6 +9143,7 @@ document.addEventListener('click', async (event) => {
     if (action === 'admin-action-open') {
       const definition = adminActionDefinitions().find((item) => item.id === button.dataset.id);
       if (!definition) return;
+      if (definition.view) { setView(definition.view); return; }
       if (definition.mode) state.captainFeeMode = definition.mode;
       if (definition.id === 'statement') {
         const captain = selectedCaptainFeeUser();
@@ -9330,6 +9370,7 @@ document.addEventListener('click', async (event) => {
       toast('نزل ملف المحاسبة'); return;
     }
     button.disabled = true;
+    if (action === 'toast-close') { document.getElementById('toast')?.classList.remove('show'); return; }
     if (action === 'switch-role') {
       // Abandon any thread opening for the outgoing role before the
       // switch request, not only when its result is adopted.

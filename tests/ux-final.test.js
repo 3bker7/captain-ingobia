@@ -119,6 +119,7 @@ test('orders failure is an explicit retryable error, never a permanent skeleton'
   failing.add('/api/orders/mine');
   try {
     const ui = await boot(customer.token);
+    await ui.waitFor('orders error after transient retry', () => ui.text().includes('طلباتك ما اتحدّثتش'));
     assert.match(ui.text(), /طلباتك ما اتحدّثتش/);
     assert.doesNotMatch(ui.text(), /بنحمّل طلباتك/);
     const retry = ui.document.querySelector('[data-action="orders-refresh"]');
@@ -133,6 +134,7 @@ test('admin dashboard failure shows error, retry and last successful update', as
   failing.add('/api/admin/dashboard');
   try {
     const ui = await boot(admin.token);
+    await ui.waitFor('admin error after transient retry', () => ui.text().includes('أرقام الإدارة ما اتحدّثتش'));
     assert.match(ui.text(), /أرقام الإدارة ما اتحدّثتش/);
     assert.match(ui.text(), /مش قادرين نجيب أرقام الإدارة دلوقتي/);
     const retry = ui.document.querySelector('[data-action="orders-refresh"]');

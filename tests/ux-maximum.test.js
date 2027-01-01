@@ -170,7 +170,7 @@ test('admin/developer workspace: isolated scope, icon tabs/search/quick links, c
   assert.match(overview, /POWER_SECTIONS\.filter\(\(\[key\]\) => key !== 'overview' && canPowerSection\(key\)\)/);
   assert.match(overview, /class="btn light power-quick-link"[^>]*>\$\{icon\(sectionIcon\)\}<span>\$\{label\}<\/span>/);
   assert.match(app, /icon\('search', 'admin-search-icon'\)\}<input id="admin-action-search"/);
-  assert.match(app, /return actions\.filter\(\(action\) => canPowerSection\(action\.section\)\)/);
+  assert.match(app, /return actions\.filter\(\(action\) => action\.view \|\| canPowerSection\(action\.section\)\)/);
 
   assert.match(css, /\.power-workspace\{display:grid;gap:14px;min-width:0\}/);
   assert.match(css, /\.power-workspace \.power-tabs button\{[^}]*min-height:48px/);
