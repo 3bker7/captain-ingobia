@@ -662,7 +662,7 @@
     panelError: '', code: '', codeBusy: false, codeError: '',
     ratingStars: 0, ratingComment: '', ratingBusy: false, ratingError: '',
     ratingDone: '', complaintCategory: 'other', complaintText: '',
-    complaintBusy: false, complaintError: '', complaintDone: false,
+    complaintBusy: false, complaintError: '', complaintDone: false, invoiceBusy: false, invoiceError: '',
   };
   var statusTimer = null;
   var SESSION_END_CODES = ['authentication_required', 'session_expired', 'session_revoked', 'account_banned'];
@@ -1562,7 +1562,7 @@
         '<p class="hint-line">' + esc(t('close.codeSupportHint')) + '</p></section>';
     }
     if (order.status === 'completed') {
-      html += ratingHtml(order) + complaintHtml(order);
+      html += invoiceHtml(order) + ratingHtml(order) + complaintHtml(order);
     }
     if (order.status === 'completed' || order.status === 'cancelled') {
       html += '<section class="state-card close-card"><button class="big-btn" type="button" ' +
@@ -1622,6 +1622,78 @@
       '<button class="big-btn danger-fill" type="button" id="closeDisputeConfirm"' +
       (s.panelBusy ? ' disabled' : '') + '>' +
       esc(t(s.panelBusy ? 'close.disputeBusy' : 'close.disputeConfirm')) + '</button></div></section>';
+  }
+  /* Invoice of a finished order, owner only: server numbers as-is.
+     Fare and purchase price stay separate lines; the platform fee is
+     the captain's alone, so its amount never enters the customer
+     total and is not shown here. A missing line says so honestly. */
+  function invoiceHtml(order) {
+    var s = statusState;
+    function amount(v) {
+      return (v === null || v === undefined || v === '' || !isFinite(Number(v)))
+        ? null : Number(v);
+    }
+    function line(labelKey, value, strong) {
+      return '<div class="invoice-line' + (strong ? ' invoice-total' : '') +
+        '"><span>' + esc(t(labelKey)) + '</span><b>' +
+        (value === null ? '—' : esc(value) + ' ' + esc(t('order.currency'))) +
+        '</b></div>';
+    }
+    var fare = amount(order.finalFare !== null && order.finalFare !== undefined
+      ? order.finalFare : order.proposedFare);
+    var purchase = order.type === 'purchase'
+      ? amount(order.finalPurchaseAmount !== null &&
+          order.finalPurchaseAmount !== undefined
+          ? order.finalPurchaseAmount : order.actualPurchaseAmount) : null;
+    var credit = amount(order.fareCreditApplied);
+    var total = amount(order.customerDueTotal);
+    var html = '<section class="state-card close-card invoice-card"><h2>' +
+      esc(t('invoice.title')) + '</h2>';
+    if (order.completedAt) {
+      html += '<p class="sub">' + esc(t('invoice.doneAt')) + ' ' +
+        esc(formatWhen(order.completedAt)) + '</p>';
+    }
+    html += line('order.fare', fare, false);
+    if (order.type === 'purchase') {
+      html += line('invoice.purchase', purchase, false);
+      if (purchase === null) {
+        html += '<p class="hint-line">' + esc(t('invoice.purchaseMissing')) + '</p>';
+      }
+    }
+    if (credit !== null && credit > 0) {
+      html += '<div class="invoice-line"><span>' + esc(t('invoice.credit')) +
+        '</span><b>-' + esc(credit) + ' ' + esc(t('order.currency')) + '</b></div>';
+    }
+    html += line('invoice.total', total, true);
+    if (total === null) {
+      html += '<p class="hint-line">' + esc(t('invoice.totalMissing')) + '</p>';
+    }
+    html += '<p class="hint-line">' + esc(t('invoice.feeNote')) + '</p>';
+    if (order.type === 'purchase') {
+      var img = safeInvoiceImage(order.invoiceData);
+      if (img) {
+        html += '<figure class="invoice-figure"><img src="' + esc(img) +
+          '" alt="' + esc(t('invoice.photoAlt')) +
+          '" loading="lazy" decoding="async"><figcaption>' +
+          esc(t('invoice.photoCaption')) + '</figcaption></figure>';
+      } else if (order.hasInvoice) {
+        if (s.invoiceError) {
+          html += '<p class="preview-note" role="alert">' +
+            esc(t(s.invoiceError)) + '</p>';
+        }
+        html += '<button class="ghost-btn invoice-load" type="button" ' +
+          'id="invoiceLoadBtn"' + (s.invoiceBusy ? ' disabled' : '') + '>' +
+          esc(t(s.invoiceBusy ? 'invoice.photoBusy' : 'invoice.photoLoad')) +
+          '</button>';
+      } else {
+        html += '<p class="hint-line">' + esc(t('invoice.photoMissing')) + '</p>';
+      }
+    }
+    return html + '</section>';
+  }
+  function safeInvoiceImage(value) {
+    var v = String(value || '');
+    return /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v) ? v : '';
   }
   function ratingHtml(order) {
     var s = statusState;
@@ -1874,6 +1946,24 @@
         renderStatus();
       });
     });
+    on('invoiceLoadBtn', function () {
+      if (s.invoiceBusy) return;
+      s.invoiceBusy = true;
+      s.invoiceError = '';
+      renderStatus();
+      api('/api/orders/' + encodeURIComponent(order.id)).then(function (data) {
+        s.invoiceBusy = false;
+        if (data && data.order) s.order = data.order;
+        if (!data || !data.order || !safeInvoiceImage(data.order.invoiceData)) {
+          s.invoiceError = 'invoice.photoFailed';
+        }
+        renderStatus();
+      }).catch(function () {
+        s.invoiceBusy = false;
+        s.invoiceError = 'invoice.photoFailed';
+        renderStatus();
+      });
+    });
     on('closeReorderBtn', function () { reorderFrom(order); });
   }
   function stopStatusPoll() {
@@ -1940,6 +2030,8 @@
     statusState.complaintText = '';
     statusState.complaintError = '';
     statusState.complaintDone = false;
+    statusState.invoiceBusy = false;
+    statusState.invoiceError = '';
     lastOrderId = orderId;
     try { localStorage.setItem('ingobia-v2-last-order', orderId); } catch (e) { /* ignore */ }
     showView('orders');

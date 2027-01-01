@@ -369,3 +369,14 @@ html[data-theme="dark"] .danger-fill{color:#14100c}
   .shell{padding:10px 10px 92px}
   #adminRegion .choice-grid{grid-template-columns:minmax(0,1fr)}
 }
+
+.invoice-line{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--border)}
+.invoice-line span{color:var(--muted)}
+.invoice-line b{overflow-wrap:anywhere;text-align:end}
+.invoice-total{font-size:18px;border-bottom:0}
+.invoice-total span{color:var(--text);font-weight:800}
+.invoice-figure{margin:12px 0 0}
+.invoice-figure img{display:block;width:100%;height:auto;border-radius:14px;border:1px solid var(--border)}
+.invoice-figure figcaption{color:var(--muted);margin-top:6px}
+.invoice-load{min-height:48px;width:100%;margin-top:10px}
+@media (max-width:360px){.invoice-total{font-size:16px}}
