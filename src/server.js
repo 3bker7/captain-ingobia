@@ -3378,15 +3378,15 @@ function createApp(options = {}) {
         : one('SELECT * FROM users WHERE id=?', order.captain_id)) : null;
     // Arrival order only: no distance, rating, rank or paid-priority sort.
     // A captain sees only their own offers; the customer and staff see all.
+    const ordersViewCap = prefetched ? prefetched.ordersViewCap
+      : Boolean(viewer && hasCap(viewer, 'orders.view'));
     const offerRows = (prefetched ? (prefetched.offersByOrder.get(order.id) || [])
       : all('SELECT * FROM offers WHERE order_id=? ORDER BY created_at ASC, id ASC', order.id))
       .filter((offer) => viewer && (
         viewer.id === order.customer_id || viewer.id === offer.captain_id
-        || viewer.role === 'admin' || viewer.role === 'developer'
+        || ordersViewCap
       ));
     const offers = offerRows.map((offer) => offerView(offer, viewer, order, prefetched));
-    const ordersViewCap = prefetched ? prefetched.ordersViewCap
-      : Boolean(viewer && hasCap(viewer, 'orders.view'));
     const customerStats = customer
       ? (prefetched ? prefetched.stats.get(`${customer.id}|customer`) : userStats(customer.id, 'customer')) : null;
     const captainStats = captain
@@ -9210,6 +9210,10 @@ function createApp(options = {}) {
           } else if (action === 'reassign') {
             const captain = typeof body.captainId === 'string' ? one('SELECT * FROM users WHERE id=?', body.captainId) : null;
             if (!captain || !hasGrantedRole(captain, 'captain') || captain.verification_status !== 'verified') throw httpError(422, 'اختر كابتن موثق لإعادة التعيين');
+            if (captain.status !== 'active' || captain.deleted_at
+              || [captain.order_suspended_until, captain.trust_order_suspended_until, captain.ban_until]
+                .some((until) => until && Date.parse(until) > Date.now()))
+              throw httpError(409, 'الكابتن موقوف دلوقتي؛ اختر كابتن تاني', 'captain_suspended');
             const fresh = getOrder(order.id);
             assertCaptainEligibleForOrder(fresh, one('SELECT * FROM users WHERE id=?', fresh.customer_id), captain);
             // State matrix (M-08): only pre-execution assigned states may
@@ -9664,17 +9668,22 @@ function createApp(options = {}) {
           return res.end('\ufeff' + toCsv(rows, ['id','user_id','order_id','type','amount','reference','created_at']));
         }
         const datasets = {
-          orders: ['SELECT id,customer_id,captain_id,type,status,purchase_estimate,proposed_fare,final_fare,platform_fee,created_at,completed_at FROM orders ORDER BY created_at DESC LIMIT 5000',
+          orders: ['SELECT id,customer_id,captain_id,type,status,purchase_estimate,proposed_fare,final_fare,platform_fee,created_at,completed_at FROM orders ORDER BY created_at DESC LIMIT 5001',
             ['id','customer_id','captain_id','type','status','purchase_estimate','proposed_fare','final_fare','platform_fee','created_at','completed_at']],
-          users: ['SELECT id,role,active_role,multi_role_enabled,granted_roles,granted_role_expiries,name,phone,email,status,verification_status,vehicle_type,vehicle_plate,fee_exempt_orders,created_at FROM users ORDER BY created_at DESC LIMIT 5000',
+          users: ['SELECT id,role,active_role,multi_role_enabled,granted_roles,granted_role_expiries,name,phone,email,status,verification_status,vehicle_type,vehicle_plate,fee_exempt_orders,created_at FROM users ORDER BY created_at DESC LIMIT 5001',
             ['id','role','active_role','multi_role_enabled','granted_roles','granted_role_expiries','name','phone','email','status','verification_status','vehicle_type','vehicle_plate','fee_exempt_orders','created_at']],
-          complaints: ['SELECT id,order_id,reporter_id,against_id,category,details,status,resolution_note,resolution_outcome,created_at,updated_at,resolved_at FROM complaints ORDER BY created_at DESC LIMIT 5000',
+          complaints: ['SELECT id,order_id,reporter_id,against_id,category,details,status,resolution_note,resolution_outcome,created_at,updated_at,resolved_at FROM complaints ORDER BY created_at DESC LIMIT 5001',
             ['id','order_id','reporter_id','against_id','category','details','status','resolution_note','resolution_outcome','created_at','updated_at','resolved_at']],
         };
         const [sql, columns] = datasets[adminExport[1]];
-        const rows = all(sql);
-        audit(user.id, 'export', adminExport[1], 'csv_exported', { rows: rows.length });
-        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="ingobia-${adminExport[1]}.csv"`, 'Cache-Control': 'no-store' });
+        const fetched = all(sql);
+        const truncated = fetched.length > 5000;
+        const rows = truncated ? fetched.slice(0, 5000) : fetched;
+        audit(user.id, 'export', adminExport[1], 'csv_exported', { rows: rows.length, truncated, limit: 5000 });
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="ingobia-${adminExport[1]}.csv"`, 'Cache-Control': 'no-store',
+          'X-Export-Row-Count': String(rows.length), 'X-Export-Limit': '5000',
+          'X-Export-Truncated': String(truncated), 'X-Export-Is-Complete': String(!truncated),
+          'Access-Control-Expose-Headers': 'X-Export-Row-Count,X-Export-Limit,X-Export-Truncated,X-Export-Is-Complete' });
         return res.end(`\ufeff${toCsv(rows, columns)}`);
       }
 
