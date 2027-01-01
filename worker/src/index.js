@@ -837,8 +837,13 @@ function safetyHoldStatements({ reporterId, targetId, complaintId, incidentId, o
     [`UPDATE users SET order_suspended_until=?, suspension_reason=?
       WHERE id=? AND status='active'
         AND NOT (order_suspended_until IS NOT NULL AND order_suspended_until>? AND suspension_reason=?)
-        AND (order_suspended_until IS NULL OR order_suspended_until<=?)`,
-      [until, SAFETY_HOLD_REASON, targetId, now, SAFETY_HOLD_REASON, until]],
+        AND (order_suspended_until IS NULL OR order_suspended_until<=?)
+        AND NOT EXISTS (SELECT 1 FROM trust_incidents WHERE user_id=? AND type='safety' AND id<>?
+          AND ((? IS NOT NULL AND order_id=?) OR (reporter_id=? AND status IN ('rejected','resolved')
+            AND created_at>=?)))`,
+      [until, SAFETY_HOLD_REASON, targetId, now, SAFETY_HOLD_REASON, until,
+        targetId, incidentId, orderId || null, orderId || null, reporterId,
+        new Date(Date.now() - 30 * 86400000).toISOString()]],
     [`INSERT INTO audit_log(id,actor_id,entity,entity_id,action,metadata,created_at)
       SELECT ?,?,'user',?,'safety_hold_applied',?,?
       WHERE EXISTS (SELECT 1 FROM users WHERE id=? AND suspension_reason=?
@@ -3183,7 +3188,14 @@ export async function processNotificationDeliveries(env = {}, { fetchImpl = fetc
 
 
 const newId = (prefix) => `${prefix}_${crypto.randomUUID()}`;
-const referralCode = () => `ING-${bytesToHex(crypto.getRandomValues(new Uint8Array(4))).toUpperCase()}`;
+const referralCode = () => `ING-${bytesToHex(crypto.getRandomValues(new Uint8Array(6))).toUpperCase()}`;
+async function uniqueReferralCode(db) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const code = referralCode();
+    if (!(await db.one('SELECT id FROM users WHERE referral_code=?', code))) return code;
+  }
+  throw new Error('referral_code_collision');
+}
 function publicErrorMessage(error, status) {
   const text = String(error?.message || '').trim();
   const technical = /(auth\/|firebase|internal-error|typeerror|referenceerror|syntaxerror|failed to fetch|networkerror|load failed|undefined|\bnull\b|\bnan\b|\[object|stack|sql|sqlite|d1_|(?:http|error|status|خطأ|كود)\s*:?\s*[45]\d\d\b|request ?id|token|bearer|authorization|cookie|exception|not-object|unexpected token|constraint|foreign key|\bunique\b|cannot read|is not a function|\b[a-z]+_[a-z_]+\b)/i;
@@ -3638,7 +3650,7 @@ async function ensureSeedDataOnce(db, env) {
            (id,role,name,phone,email,password_hash,status,verification_status,referral_code,created_at)
            VALUES(?,?,?,?,?,?,?,?,?,?)`,
           adminId, 'admin', 'إدارة انجوبيا', `admin:${email}`, email,
-          await hashPassword(env.ADMIN_PASSWORD), 'active', 'verified', referralCode(), nowIso(),
+          await hashPassword(env.ADMIN_PASSWORD), 'active', 'verified', await uniqueReferralCode(db), nowIso(),
         );
         if (changesOf(result) > 0) {
           await db.run('INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)',
@@ -8604,7 +8616,7 @@ export async function handleRequest(request, env = {}) {
          OR (? IS NOT NULL AND email=?))`,
       [userId, role, name, phone, email, passwordHash, 'active',
         role === 'captain' ? 'pending' : 'not_required', vehicleType,
-        vehiclePlateInput(body), gender, referralCode(), referredBy, nowIso(),
+        vehiclePlateInput(body), gender, await uniqueReferralCode(ctx.db), referredBy, nowIso(),
         ...phoneVariants, email, email],
     ]];
     if (role === 'captain') statements.push([
@@ -8752,7 +8764,7 @@ export async function handleRequest(request, env = {}) {
       [userId, role, name, `google:${await sha256Hex(identity.subject)}`, identity.email,
         `google-only:${bytesToHex(crypto.getRandomValues(new Uint8Array(24)))}`, 'active',
         role === 'captain' ? 'pending' : 'not_required', vehicleType,
-        vehiclePlateInput(body), ctx.validGender(body.gender), referralCode(), referredBy, nowIso()],
+        vehiclePlateInput(body), ctx.validGender(body.gender), await uniqueReferralCode(ctx.db), referredBy, nowIso()],
     ], [
       'INSERT INTO auth_identities VALUES(?,?,?,?,?,?)',
       ['google', identity.subject, userId, identity.email, nowIso(), nowIso()],
@@ -11019,7 +11031,14 @@ export async function handleRequest(request, env = {}) {
       if (category === 'safety' && againstId) statements.push(...safetyHoldStatements({
         reporterId: user.id, targetId: againstId, complaintId, incidentId, orderId }));
       await ctx.db.batch(statements);
-      return json(request, 201, { complaintId, trustIncidentId: againstId ? incidentId : null, message: category === 'safety' ? 'وصل بلاغ السلامة. الطرف التاني موقوف احتياطيًا عن الطلبات الجديدة لحد مراجعة الإدارة، من غير أثر على الثقة قبل الإثبات.' : 'وصلت الشكوى. لا تؤثر في الثقة إلا إذا ثبتت بعد مراجعة الإدارة.' });
+      const heldRow = category === 'safety' && againstId
+        ? await ctx.db.one('SELECT order_suspended_until, suspension_reason FROM users WHERE id=?', againstId) : null;
+      const heldNow = heldRow?.order_suspended_until && new Date(heldRow.order_suspended_until) > new Date()
+        && heldRow.suspension_reason === SAFETY_HOLD_REASON;
+      return json(request, 201, { complaintId, trustIncidentId: againstId ? incidentId : null, message: category === 'safety'
+        ? (heldNow ? 'وصل بلاغ السلامة. الطرف التاني موقوف احتياطيًا عن الطلبات الجديدة لحد مراجعة الإدارة، من غير أثر على الثقة قبل الإثبات.'
+          : 'وصل بلاغ السلامة للإدارة للمراجعة، من غير أثر على الثقة قبل الإثبات.')
+        : 'وصلت الشكوى. لا تؤثر في الثقة إلا إذا ثبتت بعد مراجعة الإدارة.' });
     }
   }
 
@@ -12016,14 +12035,14 @@ export async function handleRequest(request, env = {}) {
         const permanent = body.permanent === true; const hours = body.durationHours;
         if (!permanent && (typeof hours !== 'number' || !Number.isFinite(hours)
           || !(hours > 0 && hours <= 24 * 365))) throw httpError(422, 'حدد مدة الحظر بالساعات أو اختر دائم', 'ban_duration_invalid');
-        statements.push(["UPDATE users SET status='suspended', ban_until=?, ban_reason=?, suspension_reason=?, closed_at=NULL WHERE id=?",
-          [permanent ? null : new Date(Date.now() + hours * 3600 * 1000).toISOString(), reason, reason, target.id]]);
+        statements.push(["UPDATE users SET status='suspended', ban_until=?, ban_reason=?, closed_at=NULL WHERE id=?",
+          [permanent ? null : new Date(Date.now() + hours * 3600 * 1000).toISOString(), reason, target.id]]);
         statements.push(['DELETE FROM sessions WHERE user_id=?', [target.id]]);
       } else if (action === 'close') {
         statements.push(["UPDATE users SET status='closed', closed_at=?, ban_until=NULL, ban_reason=? WHERE id=?", [nowIso(), reason, target.id]]);
         statements.push(['DELETE FROM sessions WHERE user_id=?', [target.id]]);
       } else if (action === 'reactivate') {
-        statements.push(["UPDATE users SET status='active', ban_until=NULL, ban_reason=NULL, closed_at=NULL, suspension_reason=NULL WHERE id=? AND status IN ('suspended','closed') AND deleted_at IS NULL", [target.id]]);
+        statements.push(["UPDATE users SET status='active', ban_until=NULL, ban_reason=NULL, closed_at=NULL WHERE id=? AND status IN ('suspended','closed') AND deleted_at IS NULL", [target.id]]);
       } else if (action === 'revoke_sessions') {
         statements.push(['DELETE FROM sessions WHERE user_id=?', [target.id]]);
       } else if (action === 'force_profile') {
@@ -13191,7 +13210,7 @@ export async function handleRequest(request, env = {}) {
         const banUntil = body.durationHours
           ? new Date(Date.now() + body.durationHours * 3600 * 1000).toISOString() : null;
         await ctx.db.batch([
-          ["UPDATE users SET status='suspended', ban_until=?, ban_reason=?, suspension_reason=?, closed_at=NULL WHERE id=? AND role<>'admin'", [banUntil, reason, reason, userId]],
+          ["UPDATE users SET status='suspended', ban_until=?, ban_reason=?, closed_at=NULL WHERE id=? AND role<>'admin'", [banUntil, reason, userId]],
           ['DELETE FROM sessions WHERE user_id=?', [userId]],
           ...await ctx.notifyStatements(userId, 'إيقاف الحساب', `${reason}. يمكنك الاعتراض من خدمة العملاء.`),
         ]);

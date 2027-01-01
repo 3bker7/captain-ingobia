@@ -676,7 +676,16 @@ function verifyPassword(password, stored) {
   return actual.length === expectedBuf.length && crypto.timingSafeEqual(actual, expectedBuf);
 }
 function referralCode() {
-  return `ING-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  // 48-bit (was 32-bit): birthday collisions at scale turned a random
+  // code clash into a failed registration. Legacy 8-hex codes stay valid.
+  return `ING-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+}
+function uniqueReferralCode(lookup) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const code = referralCode();
+    if (!lookup(code)) return code;
+  }
+  throw new Error('referral_code_collision');
 }
 // One canonical account-phone form, so 010…, +2010…, 002010… and spaced
 // spellings are the same identity for uniqueness, login and rate limits.
@@ -1436,7 +1445,8 @@ CREATE INDEX IF NOT EXISTS idx_ledger_type_amount
         const adminId = id('usr');
         db.prepare(`INSERT INTO users(id,role,name,phone,email,password_hash,status,verification_status,referral_code,created_at)
           VALUES(?,?,?,?,?,?,?,?,?,?)`).run(adminId, 'admin', 'إدارة انجوبيا', `admin:${email}`, email,
-          hashPassword(password), 'active', 'verified', referralCode(), nowIso());
+          hashPassword(password), 'active', 'verified',
+          uniqueReferralCode((code) => db.prepare('SELECT id FROM users WHERE referral_code=?').get(code)), nowIso());
         db.prepare('INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)').run(
           id('aud'), adminId, 'user', adminId, 'admin_bootstrapped',
           JSON.stringify(domain.sanitizeMetadata({ method: configuredPassword ? 'configured_secret' : 'explicit_dev_bootstrap' })), nowIso());
@@ -2255,6 +2265,22 @@ function createApp(options = {}) {
       && new Date(target.order_suspended_until).getTime() > now
       ? target.order_suspended_until : null;
     if (existingUntil && target.suspension_reason === SAFETY_HOLD_REASON) return existingUntil;
+    // Repeat without new evidence must not restart the 72h hold: the
+    // same event (same order) already reported, or the same reporter
+    // whose safety report against this target was rejected/resolved in
+    // the last 30 days. The complaint/incident still go to review and
+    // staff can suspend manually; a different reporter or a proven
+    // history still holds at once.
+    const repeat = one(`SELECT id FROM trust_incidents WHERE user_id=? AND type='safety' AND id<>?
+      AND ((? IS NOT NULL AND order_id=?) OR (reporter_id=? AND status IN ('rejected','resolved')
+        AND created_at>=?)) LIMIT 1`, target.id, incidentId,
+      complaint.order_id || null, complaint.order_id || null, complaint.reporter_id,
+      new Date(now - 30 * 86400000).toISOString());
+    if (repeat) {
+      audit(complaint.reporter_id, 'user', target.id, 'safety_hold_skipped_repeat',
+        { complaintId: complaint.id, trustIncidentId: incidentId, priorIncidentId: repeat.id });
+      return null;
+    }
     const holdUntil = new Date(now + SAFETY_HOLD_HOURS * 3600000).toISOString();
     const until = existingUntil && existingUntil > holdUntil ? existingUntil : holdUntil;
     if (!existingUntil || existingUntil <= holdUntil) {
@@ -5985,7 +6011,7 @@ function createApp(options = {}) {
             WHERE NOT EXISTS (SELECT 1 FROM users WHERE phone IN (${phoneVariants.map(() => '?').join(',')})
               OR (? IS NOT NULL AND email=?))`, userId, role, name, phone, email, hashPassword(body.password), 'active',
             role === 'captain' ? 'pending' : 'not_required', vehicleType, vehiclePlateInput(body), gender,
-            referralCode(), referredBy, nowIso(), ...phoneVariants, email, email);
+            uniqueReferralCode((code) => one('SELECT id FROM users WHERE referral_code=?', code)), referredBy, nowIso(), ...phoneVariants, email, email);
           if (!inserted.changes) throw httpError(409, 'رقم الهاتف أو البريد مسجل بالفعل');
           if (role === 'captain') run('INSERT INTO point_wallets VALUES(?,0)', userId);
           recordConsent(userId, role, 'register'); audit(userId, 'user', userId, 'registered', { role, referredBy, legalVersions: legalVersions() });
@@ -6105,7 +6131,8 @@ function createApp(options = {}) {
           `google:${sha256(identity.subject)}`, identity.email,
           `google-only:${crypto.randomBytes(24).toString('hex')}`, 'active',
           role === 'captain' ? 'pending' : 'not_required',
-          vehicleType, vehiclePlateInput(body), validGender(body.gender), referralCode(), referredBy, nowIso());
+          vehicleType, vehiclePlateInput(body), validGender(body.gender),
+          uniqueReferralCode((code) => one('SELECT id FROM users WHERE referral_code=?', code)), referredBy, nowIso());
         run('INSERT INTO auth_identities VALUES(?,?,?,?,?,?)',
           'google', identity.subject, userId, identity.email, nowIso(), nowIso());
         if (role === 'captain') run('INSERT INTO point_wallets VALUES(?,0)', userId);
@@ -7915,7 +7942,14 @@ function createApp(options = {}) {
           audit(user.id, 'complaint', complaintId, 'created', { orderId, category, trustIncidentId: created?.id || null });
           return created;
         });
-        return sendJson(res, 201, { complaintId, trustIncidentId: incident?.id || null, message: category === 'safety' ? 'وصل بلاغ السلامة. الطرف التاني موقوف احتياطيًا عن الطلبات الجديدة لحد مراجعة الإدارة، من غير أثر على الثقة قبل الإثبات.' : 'وصلت الشكوى للإدارة. لا تؤثر في الثقة إلا إذا ثبتت بعد المراجعة.' });
+        const heldRow = category === 'safety' && incident
+          ? one('SELECT order_suspended_until, suspension_reason FROM users WHERE id=?', incident.user_id) : null;
+        const heldNow = heldRow?.order_suspended_until && new Date(heldRow.order_suspended_until) > new Date()
+          && heldRow.suspension_reason === SAFETY_HOLD_REASON;
+        return sendJson(res, 201, { complaintId, trustIncidentId: incident?.id || null, message: category === 'safety'
+          ? (heldNow ? 'وصل بلاغ السلامة. الطرف التاني موقوف احتياطيًا عن الطلبات الجديدة لحد مراجعة الإدارة، من غير أثر على الثقة قبل الإثبات.'
+            : 'وصل بلاغ السلامة للإدارة للمراجعة، من غير أثر على الثقة قبل الإثبات.')
+          : 'وصلت الشكوى للإدارة. لا تؤثر في الثقة إلا إذا ثبتت بعد المراجعة.' });
       }
     }
 
@@ -8943,14 +8977,17 @@ function createApp(options = {}) {
             const hours = body.durationHours;
             if (!permanent && (typeof hours !== 'number' || !Number.isFinite(hours)
               || !(hours > 0 && hours <= 24 * 365))) throw httpError(422, 'حدد مدة الحظر بالساعات أو اختر دائم', 'ban_duration_invalid');
-            run("UPDATE users SET status='suspended', ban_until=?, ban_reason=?, suspension_reason=?, closed_at=NULL WHERE id=?",
-              permanent ? null : new Date(Date.now() + hours * 3600 * 1000).toISOString(), reason, reason, target.id);
+            // ban_reason is the ban's own column: never overwrite
+            // suspension_reason, which may carry a safety-hold reason
+            // that must survive the ban and its lifting.
+            run("UPDATE users SET status='suspended', ban_until=?, ban_reason=?, closed_at=NULL WHERE id=?",
+              permanent ? null : new Date(Date.now() + hours * 3600 * 1000).toISOString(), reason, target.id);
             run('DELETE FROM sessions WHERE user_id=?', target.id);
           } else if (action === 'close') {
             run("UPDATE users SET status='closed', closed_at=?, ban_until=NULL, ban_reason=? WHERE id=?", nowIso(), reason, target.id);
             run('DELETE FROM sessions WHERE user_id=?', target.id);
           } else if (action === 'reactivate') {
-            const changed = run("UPDATE users SET status='active', ban_until=NULL, ban_reason=NULL, closed_at=NULL, suspension_reason=NULL WHERE id=? AND status IN ('suspended','closed') AND deleted_at IS NULL", target.id);
+            const changed = run("UPDATE users SET status='active', ban_until=NULL, ban_reason=NULL, closed_at=NULL WHERE id=? AND status IN ('suspended','closed') AND deleted_at IS NULL", target.id);
             if (!changed.changes) throw httpError(409, 'الحساب ده مش مؤهل لإعادة التفعيل؛ الحساب المحذوف لا يرجع', 'account_not_reactivatable');
           } else if (action === 'revoke_sessions') {
             run('DELETE FROM sessions WHERE user_id=?', target.id);
@@ -9879,7 +9916,7 @@ function createApp(options = {}) {
           const banUntil = body.durationHours
             ? new Date(Date.now() + body.durationHours * 3600 * 1000).toISOString() : null;
           tx(() => {
-            run("UPDATE users SET status='suspended', ban_until=?, ban_reason=?, suspension_reason=?, closed_at=NULL WHERE id=? AND role<>'admin'", banUntil, reason, reason, userId);
+            run("UPDATE users SET status='suspended', ban_until=?, ban_reason=?, closed_at=NULL WHERE id=? AND role<>'admin'", banUntil, reason, userId);
             run('DELETE FROM sessions WHERE user_id=?', userId);
             notify(userId, 'إيقاف الحساب', `${reason}. يمكنك الاعتراض من خدمة العملاء.`);
           });
