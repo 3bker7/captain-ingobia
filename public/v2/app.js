@@ -4585,6 +4585,8 @@
     complaintNotes: {}, complaintOutcomes: {},
     fraudFlags: null, fraudQuery: '', fraudFilter: 'open',
     fraudNotes: {},
+    purchases: null, purchQuery: '', purchFilter: 'disputed',
+    purchNotes: {}, purchRefs: {},
     switches: null, switchReason: '',
     auditRows: null, auditQuery: '',
     exportBusy: '', exportNotice: '',
@@ -4632,6 +4634,8 @@
       sub: 'admin.actComplaintsSub', words: 'admin.actComplaintsWords' },
     { id: 'fraud', name: 'admin.actFraud', sub: 'admin.actFraudSub',
       words: 'admin.actFraudWords' },
+    { id: 'purchases', name: 'admin.actPurchases',
+      sub: 'admin.actPurchasesSub', words: 'admin.actPurchasesWords' },
     { id: 'switches', name: 'admin.actSwitches',
       sub: 'admin.actSwitchesSub', words: 'admin.actSwitchesWords' },
     { id: 'audit', name: 'admin.actAudit', sub: 'admin.actAuditSub',
@@ -4643,6 +4647,9 @@
       return ['admin', 'developer'].indexOf(currentUser.role) !== -1;
     }
     if (a.id === 'fraud') return hasCap('trust.manage');
+    if (a.id === 'purchases') {
+      return currentUser.role !== 'support' && hasCap('points.manage');
+    }
     if (a.id === 'switches') {
       return currentUser.role === 'developer' && hasCap('system.manage');
     }
@@ -4735,7 +4742,7 @@
   function adminHasContent() {
     var s = adminState;
     return Boolean(s.orders || s.captainOrders || s.catalog || s.usersList ||
-      s.coupons || s.ledger || s.complaints || s.fraudFlags ||
+      s.coupons || s.ledger || s.complaints || s.fraudFlags || s.purchases ||
       s.switches || s.auditRows);
   }
   function loadAdminSection(id) {
@@ -4764,6 +4771,7 @@
       : id === 'accounting' ? '/api/admin/power/accounting?limit=30'
       : id === 'complaints' ? '/api/admin/dashboard?section=complaints&limit=30'
       : id === 'fraud' ? '/api/admin/dashboard?section=fraud&limit=30'
+      : id === 'purchases' ? '/api/admin/dashboard?section=purchases&limit=30'
       : id === 'switches' ? '/api/admin/power/incident-switches'
       : '/api/admin/dashboard?section=audit&limit=50';
     api(path).then(function (data) {
@@ -4775,6 +4783,8 @@
         s.complaints = (data && data.complaints) || [];
       } else if (id === 'fraud') {
         s.fraudFlags = (data && data.fraudFlags) || [];
+      } else if (id === 'purchases') {
+        s.purchases = (data && data.pointPurchases) || [];
       } else if (id === 'switches') {
         s.switches = (data && (data.switches || data.incidentSwitches)) || [];
       } else s.auditRows = (data && data.audit) || [];
@@ -4824,6 +4834,7 @@
       else if (s.section === 'exports') html += adminExportsHtml();
       else if (s.section === 'complaints') html += adminComplaintsHtml();
       else if (s.section === 'fraud') html += adminFraudHtml();
+      else if (s.section === 'purchases') html += adminPurchasesHtml();
       else if (s.section === 'switches') html += adminSwitchesHtml();
       else if (s.section === 'audit') html += adminAuditHtml();
     }
@@ -5575,6 +5586,122 @@
       return card + '</div>';
     }).join('');
   }
+  /* Disputed point purchases reuse the existing server queue and
+     decision routes as-is (points.manage, support hard-blocked, never
+     own purchase, reason required, transfer reference for confirm and
+     refund, unused points clawed and used points held by the server).
+     A non-Arabic server status reason is never shown raw. */
+  function adminPurchasesHtml() {
+    var s = adminState;
+    if (currentUser.role === 'support' || !hasCap('points.manage')) {
+      return '<div class="state-card"><p><strong>' +
+        esc(t('admin.sectionForbidden')) + '</strong></p></div>';
+    }
+    var html = '<h2>' + esc(t('admin.purchTitle')) + '</h2>' +
+      '<details class="faq"><summary>' + esc(t('admin.purchHelpQ')) +
+      '</summary><p>' + esc(t('admin.purchHelpA')) + '</p><p>' +
+      esc(t('admin.purchHelpB')) + '</p></details>' +
+      '<label class="field"><span>' + esc(t('admin.purchSearch')) +
+      '</span><input id="purchSearch" type="search" value="' +
+      esc(s.purchQuery) + '"></label><div class="choice-grid">' +
+      [['disputed', 'admin.purchDisputed'],
+       ['pending', 'admin.purchPending'],
+       ['confirmed', 'admin.purchConfirmed'],
+       ['all', 'admin.purchAll']].map(function (m) {
+        return '<button type="button" class="choice' +
+          (s.purchFilter === m[0] ? ' active' : '') +
+          '" data-purch-filter="' + m[0] + '"><strong>' + esc(t(m[1])) +
+          '</strong></button>';
+      }).join('') + '</div>';
+    if (!s.purchases) return html;
+    if (!s.purchases.length) {
+      return html + '<div class="state-card"><p>' +
+        esc(t('admin.purchEmpty')) + '</p></div>';
+    }
+    var q = s.purchQuery.trim().toLowerCase();
+    var rows = s.purchases.filter(function (p) {
+      if (s.purchFilter !== 'all' && p.status !== s.purchFilter) return false;
+      return !q || String(p.captain_name || '').toLowerCase()
+        .indexOf(q) !== -1;
+    });
+    if (!rows.length) {
+      return html + '<div class="state-card"><p>' +
+        esc(t('admin.purchNoMatch')) + '</p></div>';
+    }
+    var statusKey = function (status) {
+      return status === 'disputed' ? 'admin.purchDisputed'
+        : status === 'pending' ? 'admin.purchPending'
+        : status === 'confirmed' ? 'admin.purchConfirmed'
+        : status === 'rejected' ? 'admin.purchStatusRejected'
+        : status === 'refunded' ? 'admin.purchStatusRefunded'
+        : status === 'expired' ? 'admin.purchStatusExpired'
+        : status === 'failed' ? 'admin.purchStatusFailed'
+        : 'admin.purchStatusOther';
+    };
+    return html + rows.map(function (p) {
+      var card = '<div class="state-card"><div class="order-card-top">' +
+        '<strong>' + esc(p.points) + ' ' + esc(t('admin.purchPoints')) +
+        ' · ' + esc(p.amount) + ' ' + esc(t('order.currency')) +
+        '</strong><span class="status-chip">' +
+        esc(t(statusKey(p.status))) + '</span></div>' +
+        '<p class="sub">' + esc(t('admin.purchCaptain')) + ': ' +
+        esc(p.captain_name || t('admin.purchUnknownCaptain')) +
+        ' — ' + esc(formatWhen(p.created_at)) + '</p>';
+      if (Number(p.held_points || 0) > 0) {
+        card += '<p class="sub">' + esc(t('admin.purchHeld')) + ': ' +
+          esc(p.held_points) + '</p>';
+      }
+      if (Number(p.clawed_points || 0) > 0) {
+        card += '<p class="sub">' + esc(t('admin.purchClawed')) + ': ' +
+          esc(p.clawed_points) + '</p>';
+      }
+      if (p.status_reason &&
+          /[\u0600-\u06FF]/.test(String(p.status_reason))) {
+        card += '<p class="sub">' + esc(p.status_reason) + '</p>';
+      }
+      var acts = [];
+      if (['pending', 'disputed'].indexOf(p.status) !== -1 &&
+          !p.confirmed_at) {
+        acts = [['confirm', 'admin.purchConfirmBtn'],
+          ['reject', 'admin.purchRejectBtn']];
+        if (p.status === 'pending') {
+          acts.push(['dispute', 'admin.purchDisputeBtn']);
+        }
+      } else if (['confirmed', 'disputed'].indexOf(p.status) !== -1 &&
+          p.confirmed_at) {
+        acts = [['refund', 'admin.purchRefundBtn']];
+        if (p.status === 'confirmed') {
+          acts.push(['dispute', 'admin.purchDisputeBtn']);
+        }
+        if (p.status === 'disputed') {
+          acts.push(['resolve', 'admin.purchResolveBtn']);
+        }
+      }
+      if (acts.length) {
+        if (currentUser && p.captain_id === currentUser.id) {
+          card += '<p class="sub">' + esc(t('admin.purchOwn')) + '</p>';
+        } else {
+          card += '<label class="field"><span>' +
+            esc(t('admin.purchReason')) + '</span>' +
+            '<input data-purch-note="' + esc(p.id) +
+            '" maxlength="500" value="' +
+            esc(s.purchNotes[p.id] || '') + '"></label>' +
+            '<label class="field"><span>' +
+            esc(t('admin.purchReference')) + '</span>' +
+            '<input data-purch-ref="' + esc(p.id) +
+            '" maxlength="120" value="' +
+            esc(s.purchRefs[p.id] || '') + '"></label>' +
+            '<div class="offer-actions">' + acts.map(function (a) {
+              return '<button class="ghost-btn" type="button" ' +
+                'data-purch-act="' + esc(p.id) + ':' + a[0] + '"' +
+                (s.busy ? ' disabled' : '') + '>' +
+                esc(t(a[1])) + '</button>';
+            }).join('') + '</div>';
+        }
+      }
+      return card + '</div>';
+    }).join('');
+  }
   function adminSwitchesHtml() {
     var s = adminState;
     if (currentUser.role !== 'developer' || !hasCap('system.manage')) {
@@ -5674,6 +5801,13 @@
     v = elVal('#fraudSearch'); if (v !== null) adminState.fraudQuery = v;
     adminRegion.querySelectorAll('[data-fraud-note]').forEach(function (el) {
       adminState.fraudNotes[el.getAttribute('data-fraud-note')] = el.value;
+    });
+    v = elVal('#purchSearch'); if (v !== null) adminState.purchQuery = v;
+    adminRegion.querySelectorAll('[data-purch-note]').forEach(function (el) {
+      adminState.purchNotes[el.getAttribute('data-purch-note')] = el.value;
+    });
+    adminRegion.querySelectorAll('[data-purch-ref]').forEach(function (el) {
+      adminState.purchRefs[el.getAttribute('data-purch-ref')] = el.value;
     });
   }
   function bindAdmin() {
@@ -6237,6 +6371,65 @@
             }
             adminState.notice = err && err.status === 403
               ? 'admin.fraudForbidden' : 'admin.fraudFailed';
+            renderAdmin();
+          });
+      });
+    });
+    var purchSearch = adminRegion.querySelector('#purchSearch');
+    if (purchSearch) purchSearch.addEventListener('input', function () {
+      syncAdminInputs();
+      adminState.purchQuery = purchSearch.value;
+      var pos = purchSearch.selectionStart; renderAdmin();
+      var again = adminRegion.querySelector('#purchSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    });
+    adminRegion.querySelectorAll('[data-purch-filter]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.purchFilter = el.getAttribute('data-purch-filter');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-purch-act]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        if (currentUser.role === 'support' ||
+            !hasCap('points.manage') || adminState.busy) return;
+        var parts = el.getAttribute('data-purch-act')
+          .split(String.fromCharCode(58));
+        var note = (adminState.purchNotes[parts[0]] || '').trim();
+        var reference = (adminState.purchRefs[parts[0]] || '').trim();
+        if (parts[1] !== 'confirm' && note.length < 3) {
+          adminState.notice = 'admin.purchNeedReason';
+          renderAdmin();
+          return;
+        }
+        if (['confirm', 'refund'].indexOf(parts[1]) !== -1 &&
+            reference.length < 4) {
+          adminState.notice = 'admin.purchNeedReference';
+          renderAdmin();
+          return;
+        }
+        if (!window.confirm(t('admin.purchConfirm'))) return;
+        adminState.busy = 'purchases'; renderAdmin();
+        api('/api/admin/point-purchases/' + encodeURIComponent(parts[0]) +
+          '/' + parts[1],
+          { method: 'POST',
+            body: { note: note, transferReference: reference } })
+          .then(function () {
+            adminState.busy = ''; adminState.notice = 'admin.purchDone';
+            delete adminState.purchNotes[parts[0]];
+            delete adminState.purchRefs[parts[0]];
+            renderAdmin(); loadAdminSection('purchases');
+          }).catch(function (err) {
+            adminState.busy = '';
+            if (err && err.status === 409) {
+              adminState.notice = 'admin.purchAlready';
+              renderAdmin(); loadAdminSection('purchases');
+              return;
+            }
+            adminState.notice = err && err.status === 403
+              ? 'admin.purchForbidden' : 'admin.purchFailed';
             renderAdmin();
           });
       });

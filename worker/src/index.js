@@ -6347,7 +6347,22 @@ class ApiContext {
            AND other.status NOT IN ('superseded','expired')) AS duplicate_across_accounts`,
         'created_at', (row) => this.captainDocumentView(row));
     }
-    if (section === 'purchases') return descPage('pointPurchases', 'point_purchases', '*', 'created_at', (row) => this.purchaseView(row));
+    if (section === 'purchases') {
+      // Captain name travels with the purchase so a money decision is
+      // never made blind on a raw account id; points.manage gates the
+      // section above and support is hard-blocked from it.
+      const page = pageParams(url, { arity: 2 });
+      const rows = await this.db.all(`SELECT p.*, u.name AS captain_name
+        FROM point_purchases p LEFT JOIN users u ON u.id=p.captain_id
+        ${page.cursor ? 'WHERE (p.created_at<? OR (p.created_at=? AND p.id<?))' : ''}
+        ORDER BY p.created_at DESC, p.id DESC LIMIT ?`,
+        ...(page.cursor ? [page.cursor[0], page.cursor[0], page.cursor[1]] : []),
+        page.limit + 1);
+      const sliced = pageSlice(rows, page.limit, (row) => [row.created_at, row.id]);
+      return { section, stats: {},
+        pointPurchases: sliced.page.map((row) => this.purchaseView(row)),
+        pagination: { pointPurchases: sliced.pagination } };
+    }
     if (section === 'coupons') return descPage('coupons', 'coupons', '*', 'created_at', (row) => this.couponView(row));
     if (section === 'fee-tiers') {
       const page = pageParams(url, { arity: 2 });
