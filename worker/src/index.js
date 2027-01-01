@@ -1993,7 +1993,7 @@ export function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {
   // closed at its maxFare: above 200 still needs an admin tier, and a
   // custom gap stays uncovered so it is refused before any point burns.
   const sorted = [...(Array.isArray(tiers) ? tiers : [])]
-    .filter((t) => money(t?.minFare) !== null && money(t?.fee) !== null
+    .filter((t) => money(t?.minFare) !== null && Number.isInteger(money(t?.fee))
       && (t.maxFare === null || money(t.maxFare) !== null))
     .sort((a, b) => a.minFare - b.minFare);
   const index = sorted.findIndex((t, i) => amount >= t.minFare && (t.maxFare === null
@@ -12415,7 +12415,7 @@ export async function handleRequest(request, env = {}) {
       }
       await ctx.audit(user.id, 'order', order.id, 'fee_adjustment', { mode, reduction, originalFee: plan.originalFee, priorRelief: plan.priorRelief, cumulativeRelief: money(plan.priorRelief + reduction), reason, managerNote: managerNote || null });
       if (user.role === 'support') {
-        const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND ((granted_roles LIKE '%\"admin\"%' AND (CASE WHEN granted_role_expiries IS NULL THEN 1 WHEN NOT json_valid(granted_role_expiries) OR json_type(granted_role_expiries)<>'object' THEN 0 WHEN json_type(granted_role_expiries,'$.admin') IS NULL THEN 1 WHEN json_type(granted_role_expiries,'$.admin')<>'text' THEN 0 WHEN strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(granted_role_expiries,'$.admin')) > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"developer\"%' AND (CASE WHEN granted_role_expiries IS NULL THEN 1 WHEN NOT json_valid(granted_role_expiries) OR json_type(granted_role_expiries)<>'object' THEN 0 WHEN json_type(granted_role_expiries,'$.developer') IS NULL THEN 1 WHEN json_type(granted_role_expiries,'$.developer')<>'text' THEN 0 WHEN strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(granted_role_expiries,'$.developer')) > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) ))) LIMIT 50");
+        const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','developer') OR (multi_role_enabled=1 AND ((granted_roles LIKE '%\"admin\"%' AND (CASE WHEN granted_role_expiries IS NULL THEN 1 WHEN NOT json_valid(granted_role_expiries) OR json_type(granted_role_expiries)<>'object' THEN 0 WHEN json_type(granted_role_expiries,'$.admin') IS NULL THEN 1 WHEN json_type(granted_role_expiries,'$.admin')<>'text' THEN 0 WHEN strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(granted_role_expiries,'$.admin')) > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"developer\"%' AND (CASE WHEN granted_role_expiries IS NULL THEN 1 WHEN NOT json_valid(granted_role_expiries) OR json_type(granted_role_expiries)<>'object' THEN 0 WHEN json_type(granted_role_expiries,'$.developer') IS NULL THEN 1 WHEN json_type(granted_role_expiries,'$.developer')<>'text' THEN 0 WHEN strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(granted_role_expiries,'$.developer')) > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) ))) LIMIT 50");
         for (const mgr of mgrs) if (mgr.id !== user.id) await ctx.notify(mgr.id, 'خصم رسوم من خدمة العملاء', `خصم ${reduction} جنيه على طلب. ملاحظة: ${managerNote}`, order.id);
       }
       if (order.captain_id) await ctx.notify(order.captain_id, 'تعديل رسوم طلب', `اتعدلت رسوم طلب بمقدار ${reduction} جنيه.`);
@@ -12550,7 +12550,7 @@ export async function handleRequest(request, env = {}) {
         if (await ctx.db.one(`SELECT id FROM audit_log WHERE actor_id=? AND entity='order' AND entity_id=?
           AND action='power_escalate' AND created_at>=? LIMIT 1`,
           user.id, order.id, new Date(Date.now() - 3600 * 1000).toISOString())) duplicatePrevented = true;
-        const mgrs = duplicatePrevented ? [] : await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role='admin' OR (multi_role_enabled=1 AND ((granted_roles LIKE '%\"admin\"%' AND (CASE WHEN granted_role_expiries IS NULL THEN 1 WHEN NOT json_valid(granted_role_expiries) OR json_type(granted_role_expiries)<>'object' THEN 0 WHEN json_type(granted_role_expiries,'$.admin') IS NULL THEN 1 WHEN json_type(granted_role_expiries,'$.admin')<>'text' THEN 0 WHEN strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(granted_role_expiries,'$.admin')) > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"developer\"%' AND (CASE WHEN granted_role_expiries IS NULL THEN 1 WHEN NOT json_valid(granted_role_expiries) OR json_type(granted_role_expiries)<>'object' THEN 0 WHEN json_type(granted_role_expiries,'$.developer') IS NULL THEN 1 WHEN json_type(granted_role_expiries,'$.developer')<>'text' THEN 0 WHEN strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(granted_role_expiries,'$.developer')) > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) ))) LIMIT 50");
+        const mgrs = duplicatePrevented ? [] : await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','developer') OR (multi_role_enabled=1 AND ((granted_roles LIKE '%\"admin\"%' AND (CASE WHEN granted_role_expiries IS NULL THEN 1 WHEN NOT json_valid(granted_role_expiries) OR json_type(granted_role_expiries)<>'object' THEN 0 WHEN json_type(granted_role_expiries,'$.admin') IS NULL THEN 1 WHEN json_type(granted_role_expiries,'$.admin')<>'text' THEN 0 WHEN strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(granted_role_expiries,'$.admin')) > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"developer\"%' AND (CASE WHEN granted_role_expiries IS NULL THEN 1 WHEN NOT json_valid(granted_role_expiries) OR json_type(granted_role_expiries)<>'object' THEN 0 WHEN json_type(granted_role_expiries,'$.developer') IS NULL THEN 1 WHEN json_type(granted_role_expiries,'$.developer')<>'text' THEN 0 WHEN strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(granted_role_expiries,'$.developer')) > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) ))) LIMIT 50");
         for (const mgr of mgrs) if (mgr.id !== user.id) await ctx.notify(mgr.id, 'تصعيد طلب للمدير', reason, order.id);
       } else if (action === 'refund_fee') {
         const fee = Number(order.platform_fee || 0);
@@ -12622,8 +12622,8 @@ export async function handleRequest(request, env = {}) {
       }
       if (!duplicatePrevented && !stateClaim) {
         if (feeRefundGuard && user.role === 'support') {
-          const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND role='admin' LIMIT 50");
-          for (const mgr of mgrs) await ctx.notify(mgr.id, 'استرداد رسوم من خدمة العملاء', feeRefundGuard.managerNote, order.id);
+          const mgrs = await ctx.db.all("SELECT id FROM users WHERE status='active' AND (role IN ('admin','developer') OR (multi_role_enabled=1 AND ((granted_roles LIKE '%\"admin\"%' AND (CASE WHEN granted_role_expiries IS NULL THEN 1 WHEN NOT json_valid(granted_role_expiries) OR json_type(granted_role_expiries)<>'object' THEN 0 WHEN json_type(granted_role_expiries,'$.admin') IS NULL THEN 1 WHEN json_type(granted_role_expiries,'$.admin')<>'text' THEN 0 WHEN strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(granted_role_expiries,'$.admin')) > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) OR (granted_roles LIKE '%\"developer\"%' AND (CASE WHEN granted_role_expiries IS NULL THEN 1 WHEN NOT json_valid(granted_role_expiries) OR json_type(granted_role_expiries)<>'object' THEN 0 WHEN json_type(granted_role_expiries,'$.developer') IS NULL THEN 1 WHEN json_type(granted_role_expiries,'$.developer')<>'text' THEN 0 WHEN strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(granted_role_expiries,'$.developer')) > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END)=1) ))) LIMIT 50");
+          for (const mgr of mgrs) if (mgr.id !== user.id) await ctx.notify(mgr.id, 'استرداد رسوم من خدمة العملاء', feeRefundGuard.managerNote, order.id);
         }
         await ctx.audit(user.id, 'order', order.id, `power_${action}`, { reason, ...actionEffect });
         if (order.customer_id !== user.id) await ctx.notify(order.customer_id, 'تحديث على طلبك من خدمة العملاء', reason, order.id);
@@ -13488,7 +13488,7 @@ export async function handleRequest(request, env = {}) {
       const maxFare = body.maxFare === null || body.maxFare === '' || body.maxFare === undefined
         ? null : money(body.maxFare);
       const fee = money(body.fee);
-      if (minFare === null || fee === null || minFare < MIN_CAPTAIN_FARE || fee < 0
+      if (minFare === null || fee === null || !Number.isInteger(fee) || minFare < MIN_CAPTAIN_FARE || fee < 0
         || fee > minFare || minFare > MAX_FARE_EGP
         || (maxFare !== null && (maxFare < minFare || maxFare > MAX_FARE_EGP))) {
         throw httpError(422, 'بيانات شريحة الرسوم غير صحيحة');

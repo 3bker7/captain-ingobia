@@ -794,7 +794,7 @@ function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {
   // closed at its maxFare: above 200 still needs an admin tier, and a
   // custom gap stays uncovered so it is refused before any point burns.
   const sorted = [...(Array.isArray(tiers) ? tiers : [])]
-    .filter((t) => money(t?.minFare) !== null && money(t?.fee) !== null
+    .filter((t) => money(t?.minFare) !== null && Number.isInteger(money(t?.fee))
       && (t.maxFare === null || money(t.maxFare) !== null))
     .sort((a, b) => a.minFare - b.minFare);
   const index = sorted.findIndex((t, i) => amount >= t.minFare && (t.maxFare === null
