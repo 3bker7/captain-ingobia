@@ -18,6 +18,7 @@
     check: '<path d="M5 13l4 4L19 7"/>',
     support: '<path d="M4 12a8 8 0 0 1 16 0"/><path d="M4 12v3a2 2 0 0 0 2 2h1v-7H6a2 2 0 0 0-2 2zM20 12v3a2 2 0 0 1-2 2h-1v-7h1a2 2 0 0 1 2 2z"/><path d="M17 19a4 4 0 0 1-4 2"/>',
     bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
+    pin: '<path d="M12 21s-7-5.5-7-11a7 7 0 0 1 14 0c0 5.5-7 11-7 11z"/><circle cx="12" cy="10" r="2.6"/>',
     theme: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/>',
   };
   function icon(name) {
@@ -181,6 +182,8 @@
       details: '', notes: '', purchaseEstimate: '', proposedFare: '50',
       passengerCount: '1', vehicleType: 'taxi', preferredCaptainGender: 'any',
       passengerGender: '', attemptKey: '', attemptSig: '',
+      pickupLat: '', pickupLng: '', pickupAccuracy: '', pickupPinConfirmed: false,
+      dropoffLat: '', dropoffLng: '', dropoffAccuracy: '', dropoffPinConfirmed: false,
     };
   }
   function loadDraft() {
@@ -219,6 +222,210 @@
   }
   function captainGender() {
     return isMoto() && draft.passengerGender ? draft.passengerGender : draft.preferredCaptainGender;
+  }
+
+  /* Device location, only on an explicit tap: the browser asks its own
+     permission, we never track, and the typed address always stays
+     editable. The pin rides with the order/saved place only while the
+     address text it was captured for is unchanged; editing the text
+     drops the pin instead of pointing at the previous place. The
+     street name comes from the server's OpenStreetMap/Nominatim
+     reverse route (signed-in only); without it the pin still works
+     and the person writes the address by hand. No map or live
+     tracking is promised anywhere here. */
+  var geoState = {
+    pickup: { kind: '', msgKey: '', accuracy: null, attribution: '', text: '' },
+    dropoff: { kind: '', msgKey: '', accuracy: null, attribution: '', text: '' },
+    place: { kind: '', msgKey: '', accuracy: null, attribution: '', text: '' },
+  };
+  var geoGeneration = 0;
+  /* A restored draft pin belongs to its restored address text. */
+  ['pickup', 'dropoff'].forEach(function (target) {
+    if (draft[target + 'Lat'] !== '' && draft[target + 'Lat'] != null) {
+      geoState[target].text = draft[target + 'Address'] || '';
+    }
+  });
+  function geoPinOf(target) {
+    if (target === 'place') {
+      var f = typeof placesState !== 'undefined' && placesState ? placesState.form : null;
+      return f && f.lat !== '' && f.lat != null
+        ? { lat: f.lat, lng: f.lng, confirmed: Boolean(f.pinConfirmed) } : null;
+    }
+    return draft[target + 'Lat'] !== '' && draft[target + 'Lat'] != null
+      ? { lat: draft[target + 'Lat'], lng: draft[target + 'Lng'],
+          confirmed: Boolean(draft[target + 'PinConfirmed']) } : null;
+  }
+  function geoHtml(target) {
+    var s = geoState[target];
+    var pin = geoPinOf(target);
+    var html = '<div class="geo-row"><button class="ghost-btn geo-btn" type="button" data-geo="' +
+      target + '"' + (s.kind === 'loading' ? ' disabled' : '') + '>' + icon('pin') +
+      '<span>' + esc(t('geo.useMine')) + '</span></button>' +
+      '<small class="geo-hint">' + esc(t('geo.hint')) + '</small></div>';
+    if (s.msgKey) {
+      html += '<p class="geo-status' + (s.kind === 'error' || s.kind === 'warn' ? ' geo-warn' : '') +
+        '" role="' + (s.kind === 'error' ? 'alert' : 'status') + '" data-geo-status="' + target + '">' +
+        esc(t(s.msgKey)) +
+        (s.accuracy ? ' ' + esc(t('geo.accuracy')) + ' ' + Math.round(s.accuracy) + ' ' +
+          esc(t('geo.meters')) + '.' : '') +
+        (s.attribution ? ' <small class="geo-attribution" dir="ltr">' + esc(s.attribution) +
+          '</small>' : '') + '</p>';
+    }
+    if (pin) {
+      html += '<label class="place-default-check geo-confirm"><input type="checkbox" data-geo-confirm="' +
+        target + '"' + (pin.confirmed ? ' checked' : '') + '><span>' +
+        esc(t('geo.confirmPin')) + '</span></label>';
+    }
+    return html;
+  }
+  function geoSetPin(target, lat, lng, accuracy) {
+    if (target === 'place') {
+      placesState.form.lat = lat;
+      placesState.form.lng = lng;
+      placesState.form.pinConfirmed = false;
+      return;
+    }
+    draft[target + 'Lat'] = lat;
+    draft[target + 'Lng'] = lng;
+    draft[target + 'Accuracy'] = accuracy == null ? '' : accuracy;
+    draft[target + 'PinConfirmed'] = false;
+    saveDraft();
+  }
+  function geoDropPin(target) {
+    if (target === 'place') {
+      if (placesState.form) {
+        placesState.form.lat = '';
+        placesState.form.lng = '';
+        placesState.form.pinConfirmed = false;
+      }
+      return;
+    }
+    draft[target + 'Lat'] = '';
+    draft[target + 'Lng'] = '';
+    draft[target + 'Accuracy'] = '';
+    draft[target + 'PinConfirmed'] = false;
+    saveDraft();
+  }
+  function geoTextOf(target) {
+    return target === 'place'
+      ? (placesState.form ? placesState.form.address : '')
+      : draft[target + 'Address'];
+  }
+  function geoSetText(target, text) {
+    if (target === 'place') placesState.form.address = text;
+    else { draft[target + 'Address'] = text; saveDraft(); }
+    geoState[target].text = text;
+  }
+  function requestGeo(target, rerender, focusInput) {
+    var s = geoState[target];
+    var generation = ++geoGeneration;
+    if (!window.isSecureContext) {
+      s.kind = 'error'; s.msgKey = 'geo.insecure'; s.accuracy = null;
+      rerender(); if (focusInput) focusInput();
+      return;
+    }
+    if (!navigator.geolocation) {
+      s.kind = 'error'; s.msgKey = 'geo.unavailable'; s.accuracy = null;
+      rerender(); if (focusInput) focusInput();
+      return;
+    }
+    var startText = geoTextOf(target);
+    s.kind = 'loading'; s.msgKey = 'geo.loading'; s.accuracy = null; s.attribution = '';
+    rerender();
+    navigator.geolocation.getCurrentPosition(function (position) {
+      if (generation !== geoGeneration) return;
+      var lat = Number(position && position.coords && position.coords.latitude);
+      var lng = Number(position && position.coords && position.coords.longitude);
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 ||
+          !Number.isFinite(lng) || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) {
+        s.kind = 'error'; s.msgKey = 'geo.unavailable'; s.accuracy = null;
+        rerender(); if (focusInput) focusInput();
+        return;
+      }
+      var rawAccuracy = Number(position.coords.accuracy);
+      var accuracy = Number.isFinite(rawAccuracy) && rawAccuracy > 0 && rawAccuracy <= 100000
+        ? rawAccuracy : null;
+      var low = accuracy === null || accuracy > 100;
+      var nowText = geoTextOf(target);
+      if (nowText !== startText && nowText.trim() !== '') {
+        s.kind = 'warn'; s.msgKey = 'geo.changedWhile'; s.accuracy = null;
+        rerender();
+        return;
+      }
+      geoSetPin(target, lat, lng, accuracy);
+      if (!nowText.trim()) geoSetText(target, t('geo.myLocation'));
+      else geoState[target].text = nowText;
+      s.kind = low ? 'warn' : 'done';
+      s.msgKey = low ? 'geo.doneLow' : 'geo.done';
+      s.accuracy = accuracy;
+      rerender();
+      if (!currentUser) {
+        s.msgKey = low ? 'geo.noAddressLow' : 'geo.noAddress';
+        rerender();
+        return;
+      }
+      api('/api/places/reverse?lat=' + encodeURIComponent(lat) +
+        '&lng=' + encodeURIComponent(lng)).then(function (data) {
+        if (generation !== geoGeneration) return;
+        var pin = geoPinOf(target);
+        if (!pin || Number(pin.lat) !== lat || Number(pin.lng) !== lng) return;
+        s.attribution = (data && data.attribution) || '';
+        var address = data && typeof data.address === 'string' ? data.address.trim() : '';
+        if (address && !data.fallback) {
+          if (geoTextOf(target) === t('geo.myLocation') || !geoTextOf(target).trim()) {
+            geoSetText(target, address.slice(0, 300));
+          }
+          s.msgKey = low ? 'geo.doneLow' : 'geo.done';
+        } else {
+          s.msgKey = low ? 'geo.noAddressLow' : 'geo.noAddress';
+        }
+        rerender();
+      }).catch(function () {
+        if (generation !== geoGeneration) return;
+        s.msgKey = low ? 'geo.noAddressLow' : 'geo.noAddress';
+        rerender();
+      });
+    }, function (error) {
+      if (generation !== geoGeneration) return;
+      s.kind = 'error'; s.accuracy = null;
+      s.msgKey = error && error.code === 1 ? 'geo.denied'
+        : error && error.code === 3 ? 'geo.timeout' : 'geo.unavailable';
+      rerender(); if (focusInput) focusInput();
+    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+  }
+  function bindGeo(root, rerender, focusFor) {
+    root.querySelectorAll('[data-geo]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var target = el.getAttribute('data-geo');
+        if (target !== 'place') syncDraft();
+        else syncPlaceForm();
+        requestGeo(target, rerender, focusFor ? focusFor(target) : null);
+      });
+    });
+    root.querySelectorAll('[data-geo-confirm]').forEach(function (el) {
+      el.addEventListener('change', function () {
+        var target = el.getAttribute('data-geo-confirm');
+        if (target === 'place') {
+          if (placesState.form) placesState.form.pinConfirmed = el.checked;
+        } else {
+          draft[target + 'PinConfirmed'] = el.checked;
+          saveDraft();
+        }
+      });
+    });
+  }
+  /* Editing the address text after a pin was captured drops the pin
+     in place (no re-render, so typing never loses focus). */
+  function geoAddressEdited(target, value, root) {
+    if (!geoPinOf(target) || value === geoState[target].text) return false;
+    geoDropPin(target);
+    var s = geoState[target];
+    s.kind = 'warn'; s.msgKey = 'geo.pinDropped'; s.accuracy = null; s.attribution = '';
+    var status = root.querySelector('[data-geo-status="' + target + '"]');
+    if (status) { status.textContent = t('geo.pinDropped'); status.className = 'geo-status geo-warn'; }
+    var confirm = root.querySelector('[data-geo-confirm="' + target + '"]');
+    if (confirm && confirm.parentNode) confirm.parentNode.remove();
+    return true;
   }
 
   function field(labelKey, name, value, hintKey, attrs) {
@@ -306,9 +513,11 @@
       }
       body += field(fromKey, 'pickupAddress', draft.pickupAddress, null, 'maxlength="300" autocomplete="street-address"');
       specs.push([fromKey, null, 'order.fromHint']);
+      body += geoHtml('pickup');
       body += placeChipsHtml('pickupAddress');
       body += field(toKey, 'dropoffAddress', draft.dropoffAddress, null, 'maxlength="300" autocomplete="street-address"');
       specs.push([toKey, null, 'order.toHint']);
+      body += geoHtml('dropoff');
       body += placeChipsHtml('dropoffAddress');
       if (isRide()) {
         body += choiceGroup('order.vehicle', VEHICLES, draft.vehicleType, 'vehicle', null);
@@ -455,7 +664,22 @@
         })[0];
         if (!place) return;
         syncDraft();
+        var target = fill.slice(0, cut).replace('Address', '');
         draft[fill.slice(0, cut)] = place.address || '';
+        if (place.lat != null && place.lng != null && place.pinConfirmed) {
+          draft[target + 'Lat'] = place.lat;
+          draft[target + 'Lng'] = place.lng;
+          draft[target + 'Accuracy'] = '';
+          draft[target + 'PinConfirmed'] = true;
+        } else {
+          draft[target + 'Lat'] = '';
+          draft[target + 'Lng'] = '';
+          draft[target + 'Accuracy'] = '';
+          draft[target + 'PinConfirmed'] = false;
+        }
+        geoState[target].text = place.address || '';
+        geoState[target].msgKey = '';
+        geoState[target].kind = '';
         saveDraft(); renderOrder();
         showToast(t('places.filled'));
       });
@@ -500,8 +724,19 @@
       var input = orderRegion.querySelector('[name="proposedFare"]');
       if (input) { input.focus(); input.select(); }
     });
+    bindGeo(orderRegion, renderOrder, function (target) {
+      return function () {
+        var input = orderRegion.querySelector('[name="' + target + 'Address"]');
+        if (input) input.focus();
+      };
+    });
     orderRegion.querySelectorAll('#orderForm input, #orderForm textarea').forEach(function (el) {
-      el.addEventListener('input', function () { syncDraft(); saveDraft(); });
+      el.addEventListener('input', function () {
+        if (el.name === 'pickupAddress' || el.name === 'dropoffAddress') {
+          geoAddressEdited(el.name.replace('Address', ''), el.value, orderRegion);
+        }
+        syncDraft(); saveDraft();
+      });
     });
     var next = orderRegion.querySelector('#orderNext');
     if (next) {
@@ -540,6 +775,10 @@
       if (!isRide() && !String(draft.placeName).trim()) return 'order.needPlace';
       if (!String(draft.pickupAddress).trim()) return 'order.needFrom';
       if (!String(draft.dropoffAddress).trim()) return 'order.needTo';
+      if ((draft.pickupLat !== '' && draft.pickupLat != null && !draft.pickupPinConfirmed) ||
+          (draft.dropoffLat !== '' && draft.dropoffLat != null && !draft.dropoffPinConfirmed)) {
+        return 'geo.needConfirm';
+      }
       if (isMoto() && !draft.passengerGender) return 'order.needRider';
     }
     if (step === 2 || step === 3) {
@@ -572,6 +811,16 @@
       passengerGender: isMoto() ? draft.passengerGender : '',
       passengerRelationship: '', passengerName: '', passengerPhone: '',
       savedPassengerId: '', recipientName: '', recipientPhone: '',
+      pickupLat: draft.pickupLat === '' || draft.pickupLat == null ? '' : draft.pickupLat,
+      pickupLng: draft.pickupLng === '' || draft.pickupLng == null ? '' : draft.pickupLng,
+      pickupAccuracy: draft.pickupAccuracy === '' || draft.pickupAccuracy == null
+        ? '' : draft.pickupAccuracy,
+      pickupPinConfirmed: Boolean(draft.pickupPinConfirmed),
+      dropoffLat: draft.dropoffLat === '' || draft.dropoffLat == null ? '' : draft.dropoffLat,
+      dropoffLng: draft.dropoffLng === '' || draft.dropoffLng == null ? '' : draft.dropoffLng,
+      dropoffAccuracy: draft.dropoffAccuracy === '' || draft.dropoffAccuracy == null
+        ? '' : draft.dropoffAccuracy,
+      dropoffPinConfirmed: Boolean(draft.dropoffPinConfirmed),
     };
   }
   function attemptKeyFor(payload) {
@@ -642,6 +891,7 @@
     window.scrollTo(0, 0);
   }
   window.INGOBIA_V2.openOrder = openOrder;
+  window.INGOBIA_V2.requestGeo = requestGeo;
   window.INGOBIA_V2.validateStep = function (d, step) {
     var keep = draft;
     draft = Object.assign(blankOrder(d.type), d);
@@ -1780,6 +2030,15 @@
     draft.placeName = order.placeName || '';
     draft.pickupAddress = order.pickupAddress || '';
     draft.dropoffAddress = order.dropoffAddress || '';
+    ['pickup', 'dropoff'].forEach(function (target) {
+      draft[target + 'Lat'] = '';
+      draft[target + 'Lng'] = '';
+      draft[target + 'Accuracy'] = '';
+      draft[target + 'PinConfirmed'] = false;
+      geoState[target].msgKey = '';
+      geoState[target].kind = '';
+      geoState[target].text = '';
+    });
     draft.details = order.details || '';
     draft.notes = order.notes || '';
     draft.vehicleType = order.vehicleType || 'taxi';
@@ -2504,6 +2763,7 @@
       '<label class="field"><span>' + esc(t('places.address')) + '</span>' +
       '<textarea id="placeAddress" rows="2" maxlength="300" placeholder="' +
       esc(t('places.addressHint')) + '">' + esc(f.address) + '</textarea></label>' +
+      geoHtml('place') +
       '<label class="field"><span>' + esc(t('places.note')) + '</span>' +
       '<input id="placeNote" maxlength="200" value="' + esc(f.notes) +
       '" placeholder="' + esc(t('places.noteHint')) + '"></label>' +
@@ -2604,7 +2864,9 @@
     if (retry) retry.addEventListener('click', function () { loadPlaces(true); });
     var add = placesRegion.querySelector('#placeAdd');
     if (add) add.addEventListener('click', function () {
-      s.form = { id: '', label: '', address: '', notes: '', isDefault: false };
+      s.form = { id: '', label: '', address: '', notes: '', isDefault: false,
+        lat: '', lng: '', pinConfirmed: false };
+      geoState.place.msgKey = ''; geoState.place.kind = ''; geoState.place.text = '';
       s.formError = '';
       s.confirmDeleteId = '';
       renderPlaces();
@@ -2633,6 +2895,9 @@
         address: s.form.address.trim(),
         notes: s.form.notes.trim(),
         isDefault: Boolean(s.form.isDefault),
+        lat: s.form.lat === '' || s.form.lat == null ? null : s.form.lat,
+        lng: s.form.lng === '' || s.form.lng == null ? null : s.form.lng,
+        pinConfirmed: Boolean(s.form.pinConfirmed),
       };
       s.busy = 'save';
       s.formError = '';
@@ -2663,7 +2928,12 @@
         s.form = {
           id: row.id, label: row.label || '', address: row.address || '',
           notes: row.notes || '', isDefault: Boolean(row.isDefault),
+          lat: row.lat == null ? '' : row.lat,
+          lng: row.lng == null ? '' : row.lng,
+          pinConfirmed: Boolean(row.pinConfirmed),
         };
+        geoState.place.msgKey = ''; geoState.place.kind = '';
+        geoState.place.text = row.address || '';
         s.formError = '';
         s.confirmDeleteId = '';
         renderPlaces();
@@ -2701,6 +2971,19 @@
         renderPlaces();
       });
     });
+    bindGeo(placesRegion, renderPlaces, function () {
+      return function () {
+        var input = placesRegion.querySelector('#placeAddress');
+        if (input) input.focus();
+      };
+    });
+    var placeAddressInput = placesRegion.querySelector('#placeAddress');
+    if (placeAddressInput) {
+      placeAddressInput.addEventListener('input', function () {
+        geoAddressEdited('place', placeAddressInput.value, placesRegion);
+        syncPlaceForm();
+      });
+    }
     placesRegion.querySelectorAll('[data-place-delete-confirm]').forEach(function (el) {
       el.addEventListener('click', function () {
         if (s.busy) return;
