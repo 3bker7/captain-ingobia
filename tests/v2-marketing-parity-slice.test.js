@@ -50,7 +50,7 @@ test('v2 parity audit: every role covered, conversion blocked honestly', () => {
   }
   assert.match(parity, /لا تحويل ولا استبدال للنسخة الحالية قبل إثبات احمد كل دور على هاتفه/);
   assert.match(parity, /موانع تحويل فورية/);
-  assert.match(parity, /كابتن بلا شاشة عمل/);
+  assert.match(parity, /شاشة عمل كابتن/);
   assert.match(parity, /كود استلام/);
   assert.match(parity, /الشعار النهائي/);
 });

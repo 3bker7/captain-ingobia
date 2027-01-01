@@ -671,11 +671,13 @@
     hiringRegion.hidden = name !== 'hiring';
     chatRegion.hidden = name !== 'chat';
     adminRegion.hidden = name !== 'admin';
+    var workEl = document.getElementById('workRegion');
+    if (workEl) workEl.hidden = name !== 'work';
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       var active = el.getAttribute('data-nav') === name ||
         (name === 'order' && el.getAttribute('data-nav') === 'home') ||
         (name === 'auth' && el.getAttribute('data-nav') === 'account') ||
-        ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin') && el.getAttribute('data-nav') === 'account');
+        ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work') && el.getAttribute('data-nav') === 'account');
       el.classList.toggle('active', active);
       if (active) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
@@ -1143,6 +1145,7 @@
       (authNotice ? '<p class="preview-note" data-x="notice"></p>' : '') +
       '<button class="big-btn" type="button" id="accountOrders"></button>' +
       '<button class="ghost-btn" type="button" id="accountCaptain"></button>' +
+      '<button class="ghost-btn" type="button" id="accountWork"></button>' +
       (hasCap('verification.review')
         ? '<button class="ghost-btn" type="button" id="accountHiring"></button>' : '') +
       '<button class="ghost-btn" type="button" id="accountChat"></button>' +
@@ -1163,6 +1166,9 @@
     var captainBtn = accountRegion.querySelector('#accountCaptain');
     captainBtn.textContent = t('captain.openFromAccount');
     captainBtn.addEventListener('click', openCaptain);
+    var workBtn = accountRegion.querySelector('#accountWork');
+    workBtn.textContent = t('work.openFromAccount');
+    workBtn.addEventListener('click', openWork);
     var hiringBtn = accountRegion.querySelector('#accountHiring');
     if (hiringBtn) {
       hiringBtn.textContent = t('hiring.openFromAccount');
@@ -3578,7 +3584,510 @@
     });
   }
 
+  /* Captain work screen on the same server: open suitable orders,
+     free accept or paid negotiation, execution stages, cancel/dispute,
+     money, and profile/rank. The server filters eligibility (gender,
+     motorcycle passenger, vehicle, suspension) and decides money;
+     this screen only displays and requests. */
+  var workRegion = document.getElementById('workRegion');
+  var workState = {
+    tab: 'open', loading: false, error: '', offline: false, slow: false,
+    open: null, mine: null, summary: null, points: null, profile: null,
+    feeTiers: null, suspension: null, busy: '', notice: '', panel: '',
+    fares: {}, reasons: {}, codes: {}, purchase: {},
+  };
+  var WORK_ACTIVE = ['captain_selected', 'en_route_pickup', 'arrived_pickup',
+    'awaiting_price_approval', 'purchased_or_received', 'en_route_customer', 'delivered'];
+  function workNextStage(order) {
+    var ride = order.type === 'ride';
+    return {
+      captain_selected: ['en_route_pickup', ride ? 'work.stageGoPickupRide' : 'work.stageGoPickup'],
+      en_route_pickup: ['arrived_pickup', ride ? 'work.stageArrivedRide' : 'work.stageArrived'],
+      arrived_pickup: ['purchased_or_received', ride ? 'work.stagePickedRide' : 'work.stageReceived'],
+      purchased_or_received: ['en_route_customer', 'work.stageGoCustomer'],
+      en_route_customer: ['delivered', 'work.stageDelivered'],
+    }[order.status] || null;
+  }
+  window.INGOBIA_V2.workNextStage = workNextStage;
+  function workAttemptKey(sig) {
+    var store = {};
+    try { store = JSON.parse(localStorage.getItem('ingobia-v2-work-attempts') || '{}'); } catch (e) { store = {}; }
+    if (!store[sig]) {
+      store[sig] = 'v2-' + Date.now().toString(36) + '-' +
+        Math.random().toString(36).slice(2, 12);
+      try { localStorage.setItem('ingobia-v2-work-attempts', JSON.stringify(store)); } catch (e) { /* ignore */ }
+    }
+    return store[sig];
+  }
+  function clearWorkAttempt(sig) {
+    try {
+      var store = JSON.parse(localStorage.getItem('ingobia-v2-work-attempts') || '{}');
+      delete store[sig];
+      localStorage.setItem('ingobia-v2-work-attempts', JSON.stringify(store));
+    } catch (e) { /* ignore */ }
+  }
+  function openWork() {
+    showView('work');
+    if (!sessionChecked) {
+      workState.loading = true;
+      renderWork();
+      loadSession().then(function () { workState.loading = false; openWork(); });
+      return;
+    }
+    if (!currentUser) { openAuth('captain'); return; }
+    var gate = captainGate();
+    if (gate === 'switch') {
+      workState.loading = true;
+      renderWork();
+      api('/api/me/active-role', { method: 'POST', body: { role: 'captain' } })
+        .then(function (data) {
+          if (data && data.user) adoptUser(data.user);
+          workState.loading = false;
+          openWork();
+        })
+        .catch(function () {
+          workState.loading = false;
+          workState.error = 'work.errorTitle';
+          renderWork();
+        });
+      return;
+    }
+    renderWork();
+    if (!gate) loadWork();
+  }
+  function loadWork() {
+    if (workState.loading) return;
+    workState.loading = true;
+    workState.error = '';
+    workState.offline = false;
+    workState.slow = false;
+    var slowTimer = setTimeout(function () {
+      workState.slow = true;
+      if (!workRegion.hidden) renderWork();
+    }, 8000);
+    var verified = currentUser && currentUser.verificationStatus === 'verified';
+    var openReq = verified
+      ? api('/api/orders/open?limit=30').then(function (d) { return { d: d }; },
+          function (e) { return { e: e }; })
+      : Promise.resolve({ d: { orders: [] } });
+    Promise.all([
+      openReq,
+      api('/api/orders/mine?limit=30').then(function (d) { return { d: d }; },
+        function (e) { return { e: e }; }),
+      api('/api/captain/points').then(function (d) { return { d: d }; },
+        function (e) { return { e: e }; }),
+      api('/api/captains/' + encodeURIComponent(currentUser.id) + '/profile')
+        .then(function (d) { return { d: d }; }, function (e) { return { e: e }; }),
+      api('/api/config').then(function (d) { return { d: d }; },
+        function (e) { return { e: e }; }),
+    ]).then(function (results) {
+      clearTimeout(slowTimer);
+      workState.loading = false;
+      var failed = results.filter(function (r) { return r.e; });
+      if (results[0].d) {
+        workState.open = results[0].d.orders || [];
+        workState.suspension = results[0].d.orderSuspension || null;
+        if (results[0].d.points) workState.points = results[0].d.points;
+      }
+      if (results[1].d) {
+        workState.mine = results[1].d.orders || [];
+        workState.summary = results[1].d.summary || workState.summary;
+      }
+      if (results[2].d && results[2].d.points) workState.points = results[2].d.points;
+      if (results[3].d) workState.profile = results[3].d.captain || null;
+      if (results[4].d) workState.feeTiers = results[4].d.feeTiers || null;
+      if (failed.length && !workState.open && !workState.mine) {
+        workState.offline = !navigator.onLine;
+        workState.error = 'work.errorTitle';
+      } else if (failed.length) {
+        workState.offline = !navigator.onLine;
+      }
+      renderWork();
+    });
+  }
+  function workCostKey() {
+    var cost = workState.points && workState.points.nextNegotiationCost;
+    if (!cost) return 'work.costFree';
+    return cost.kind === 'paid' ? 'work.costPaid'
+      : cost.kind === 'unavailable' ? 'work.costNone' : 'work.costFree';
+  }
+  function workOrderHead(order, fareKey, fareValue) {
+    var html = '<div class="work-card"><p><strong>' + esc(serviceName(order.type)) +
+      '</strong> · ' + esc(t(statusKey(order.status))) + '</p>' +
+      '<p class="work-fare">' + esc(t(fareKey)) + ': ' + money(fareValue) + '</p>';
+    if (order.type === 'purchase' && order.purchaseEstimate != null) {
+      html += '<p>' + esc(t('order.purchaseLimit')) + ': ' + money(order.purchaseEstimate) + '</p>';
+    }
+    html += '<p>' + esc(t('order.of')) + ': ' + esc(order.placeName ? order.placeName + ' — ' : '') +
+      esc(order.pickupAddress || '') + '</p>' +
+      '<p>' + esc(t('work.to')) + ': ' + esc(order.dropoffAddress || '') + '</p>';
+    if (order.details) html += '<p>' + esc(t('work.what')) + ': ' + esc(order.details) + '</p>';
+    if (order.type === 'ride') {
+      html += '<p>' + esc(t('order.passengers')) + ': ' + esc(order.passengerCount || 1) + '</p>';
+      if (order.vehicleType === 'motorcycle') {
+        html += '<p class="preview-note">' + esc(t('work.motoRule')) + '</p>';
+      }
+    }
+    return html;
+  }
+  function renderWorkOpen() {
+    if (workState.suspension) {
+      return '<div class="state-card"><p><strong>' + esc(t('work.suspended')) +
+        '</strong></p><p class="sub">' + esc(t('work.suspendedSub')) + '</p></div>';
+    }
+    var rows = workState.open || [];
+    if (!rows.length) {
+      return '<div class="state-card"><p><strong>' + esc(t('work.openEmpty')) +
+        '</strong></p><p class="sub">' + esc(t('work.openEmptySub')) + '</p></div>';
+    }
+    var costKey = workCostKey();
+    return rows.map(function (order) {
+      var genderKey = order.preferredCaptainGender === 'male' ? 'work.genderMale'
+        : order.preferredCaptainGender === 'female' ? 'work.genderFemale' : 'work.genderAny';
+      var busy = workState.busy === order.id;
+      return workOrderHead(order, 'work.fareOffered', order.proposedFare) +
+        '<p>' + esc(t(genderKey)) + '</p>' +
+        '<p class="sub">' + esc(formatWhen(order.createdAt)) + '</p>' +
+        '<div class="work-actions">' +
+        '<button class="big-btn" type="button" data-work-accept="' + esc(order.id) + '"' +
+        (busy ? ' disabled' : '') + '>' + esc(t('work.acceptFree')) + '</button>' +
+        '<p class="sub">' + esc(t('work.acceptFreeNote')) + '</p>' +
+        '<label class="field"><span>' + esc(t('work.negotiateFare')) + '</span>' +
+        '<input type="number" min="30" inputmode="numeric" data-work-fare="' + esc(order.id) +
+        '" value="' + esc(workState.fares[order.id] || '') + '"></label>' +
+        '<p class="sub">' + esc(t(costKey)) +
+        (costKey === 'work.costNone' ? ' ' + esc(t('work.costNoneSub')) : '') + '</p>' +
+        '<button class="ghost-btn" type="button" data-work-negotiate="' + esc(order.id) + '"' +
+        (busy || costKey === 'work.costNone' ? ' disabled' : '') + '>' +
+        esc(t('work.negotiateSend')) + '</button></div></div>';
+    }).join('');
+  }
+  function renderWorkMine() {
+    var rows = (workState.mine || []).filter(function (o) {
+      return WORK_ACTIVE.indexOf(o.status) !== -1 && o.captain && o.captain.id === currentUser.id;
+    });
+    if (!rows.length) {
+      return '<div class="state-card"><p><strong>' + esc(t('work.mineEmpty')) +
+        '</strong></p><p class="sub">' + esc(t('work.mineEmptySub')) + '</p></div>';
+    }
+    return rows.map(function (order) {
+      var busy = workState.busy === order.id;
+      var next = workNextStage(order);
+      var html = workOrderHead(order, 'status.finalFare',
+        order.finalFare != null ? order.finalFare : order.proposedFare);
+      if (order.customer && order.customer.name) {
+        html += '<p>' + esc(order.customer.name) +
+          (order.customer.phone ? ' · ' + esc(order.customer.phone) : '') + '</p>';
+      }
+      html += '<div class="work-actions">';
+      if (next && !(order.type === 'purchase' && order.status === 'arrived_pickup')) {
+        html += '<button class="big-btn" type="button" data-work-stage="' + esc(order.id) +
+          '" data-work-next="' + esc(next[0]) + '"' + (busy ? ' disabled' : '') + '>' +
+          esc(t(next[1])) + '</button>';
+      }
+      if (order.type === 'purchase' && order.status === 'arrived_pickup') {
+        html += '<label class="field"><span>' + esc(t('work.purchaseAmount')) + '</span>' +
+          '<input type="number" min="0" inputmode="decimal" data-work-purchase="' + esc(order.id) +
+          '" value="' + esc(workState.purchase[order.id] || '') + '"></label>' +
+          '<button class="big-btn" type="button" data-work-purchase-send="' + esc(order.id) + '"' +
+          (busy ? ' disabled' : '') + '>' + esc(t('work.purchaseSend')) + '</button>';
+      }
+      if (order.status === 'awaiting_price_approval') {
+        html += '<p class="preview-note">' + esc(t('work.purchaseWait')) + '</p>';
+      }
+      if (order.status === 'delivered') {
+        html += '<p><strong>' + esc(t('work.codeTitle')) + '</strong></p>' +
+          '<p class="sub">' + esc(t('work.codeHint')) + '</p>' +
+          '<label class="field"><span>' + esc(t('work.codeTitle')) + '</span>' +
+          '<input type="text" inputmode="numeric" maxlength="4" data-work-code="' + esc(order.id) +
+          '" value="' + esc(workState.codes[order.id] || '') + '"></label>' +
+          '<button class="big-btn" type="button" data-work-code-send="' + esc(order.id) + '"' +
+          (busy ? ' disabled' : '') + '>' + esc(t('work.codeSend')) + '</button>';
+      }
+      if (['completed', 'cancelled', 'disputed'].indexOf(order.status) === -1) {
+        html += '<button class="ghost-btn" type="button" data-work-panel="cancel:' + esc(order.id) +
+          '">' + esc(t('work.cancel')) + '</button>' +
+          '<button class="ghost-btn" type="button" data-work-panel="dispute:' + esc(order.id) +
+          '">' + esc(t('work.dispute')) + '</button>';
+        var panel = workState.panel.split(String.fromCharCode(58));
+        if (panel[1] === order.id && (panel[0] === 'cancel' || panel[0] === 'dispute')) {
+          html += '<label class="field"><span>' + esc(t('work.reason')) + '</span>' +
+            '<input type="text" maxlength="300" data-work-reason="' + esc(order.id) +
+            '" value="' + esc(workState.reasons[order.id] || '') + '"></label>' +
+            '<button class="big-btn" type="button" data-work-reason-send="' + esc(panel[0]) +
+            ':' + esc(order.id) + '"' + (busy ? ' disabled' : '') + '>' +
+            esc(t(panel[0] === 'cancel' ? 'work.cancelSend' : 'work.disputeSend')) + '</button>';
+        }
+      }
+      return html + '</div></div>';
+    }).join('');
+  }
+  function workStat(value, labelKey) {
+    return '<div class="work-stat"><b>' + esc(value) + '</b><small>' +
+      esc(t(labelKey)) + '</small></div>';
+  }
+  function renderWorkMoney() {
+    var s = workState.summary;
+    var p = workState.points || {};
+    var html = '';
+    if (!s || !s.completedOrders) {
+      html += '<div class="state-card"><p><strong>' + esc(t('work.moneyNone')) +
+        '</strong></p></div>';
+    } else {
+      html += '<div class="work-stats">' +
+        workStat(money(s.netEarnings), 'work.moneyNet') +
+        workStat(money(s.grossFare), 'work.moneyGross') +
+        workStat(money(s.platformFees), 'work.moneyFees') +
+        workStat(money(s.feeRelief || 0), 'work.moneyRelief') +
+        workStat(s.completedOrders, 'work.moneyOrders') + '</div>';
+      var periods = s.periods || {};
+      [['today', 'work.moneyToday'], ['last7Days', 'work.moneyWeek'],
+       ['month', 'work.moneyMonth'], ['total', 'work.moneyTotal']].forEach(function (pair) {
+        var period = periods[pair[0]];
+        if (period) {
+          html += '<div class="work-card"><p><strong>' + esc(t(pair[1])) + '</strong>: ' +
+            money(period.netEarnings) + ' · ' + esc(period.completedOrders || 0) + ' ' +
+            esc(t('work.moneyOrders')) + '</p></div>';
+        }
+      });
+    }
+    html += '<div class="work-stats">' +
+      workStat((p.freeRemaining != null ? p.freeRemaining : 0) + '/' + (p.freeTotal || 3),
+        'work.freeLeft') +
+      workStat(p.paidBalance || 0, 'work.paidPoints') +
+      workStat(currentUser.feeExemptOrders || 0, 'work.freeOrders') +
+      (p.heldPoints ? workStat(p.heldPoints, 'work.heldPoints') : '') + '</div>' +
+      '<p class="preview-note">' + esc(t('work.moneyNote')) + '</p>';
+    if (workState.feeTiers && workState.feeTiers.length) {
+      html += '<div class="work-card"><p><strong>' + esc(t('work.feeTiers')) + '</strong></p>' +
+        workState.feeTiers.map(function (tier) {
+          return '<p>' + esc(t('work.feeRange')) + ' ' + esc(tier.minFare) + ' ' +
+            esc(t('work.feeTo')) + ' ' + esc(tier.maxFare == null ? '+' : tier.maxFare) +
+            ': <strong>' + (tier.fee === 0 ? esc(t('work.feeFree')) : money(tier.fee)) +
+            '</strong></p>';
+        }).join('') + '</div>';
+    }
+    return html;
+  }
+  function renderWorkProfile() {
+    var profile = workState.profile;
+    if (!profile) {
+      return '<div class="state-card"><p><strong>' + esc(t('work.profileEmpty')) +
+        '</strong></p></div>';
+    }
+    var done = profile.completedOrders || {};
+    var rating = profile.rating || {};
+    var rank = profile.activityRank || {};
+    var highest = profile.highestActivityRank || {};
+    return '<div class="work-card"><p><strong>' + esc(profile.firstName || '') +
+      '</strong></p><div class="work-stats">' +
+      workStat(done.total || 0, 'work.profileCompleted') +
+      workStat(done.monthly || 0, 'work.moneyMonth') +
+      workStat(done.weekly || 0, 'work.moneyWeek') +
+      workStat(rating.ratingsCount >= 3 ? rating.averageRating : '—', 'work.profileRating') +
+      '</div>' +
+      (rating.ratingsCount >= 3 ? '' :
+        '<p class="sub">' + esc(t('work.profileRatingWait')) + '</p>') +
+      '<p>' + esc(t('work.profileRank')) + ': <strong>' + esc(rank.label || '—') +
+      '</strong></p>' +
+      (highest.label ? '<p>' + esc(t('work.profileHighest')) + ': <strong>' +
+        esc(highest.label) + '</strong> · ' + esc(highest.reachedCount || 0) + ' ' +
+        esc(t('work.profileHighestTimes')) + '</p>' : '') +
+      '<p class="preview-note">' + esc(t('work.profileNote')) + '</p></div>';
+  }
+  function renderWork() {
+    var gate = currentUser ? captainGate() : 'signin';
+    var tabs = [['open', 'work.tabOpen'], ['mine', 'work.tabMine'],
+      ['money', 'work.tabMoney'], ['profile', 'work.tabProfile']];
+    var html = '<h1>' + esc(t('work.title')) + '</h1>';
+    if (workState.notice) {
+      html += '<p class="preview-note" role="status">' + esc(t(workState.notice)) + '</p>';
+    }
+    if (gate === 'customer') {
+      html += '<div class="state-card"><p><strong>' + esc(t('work.notCaptain')) +
+        '</strong></p><p class="sub">' + esc(t('work.notCaptainSub')) + '</p>' +
+        '<button class="big-btn" type="button" id="workApply">' +
+        esc(t('action.captain')) + '</button></div>';
+      workRegion.innerHTML = html;
+      workRegion.querySelector('#workApply').addEventListener('click', openCaptain);
+      return;
+    }
+    if (currentUser && currentUser.verificationStatus !== 'verified') {
+      html += '<div class="state-card"><p><strong>' + esc(t('work.pendingReview')) +
+        '</strong></p><p class="sub">' + esc(t('work.pendingReviewSub')) + '</p>' +
+        '<button class="big-btn" type="button" id="workDocs">' +
+        esc(t('captain.openFromAccount')) + '</button></div>';
+      workRegion.innerHTML = html;
+      workRegion.querySelector('#workDocs').addEventListener('click', openCaptain);
+      return;
+    }
+    html += '<div class="work-tabs" role="tablist">' + tabs.map(function (tab) {
+      return '<button class="work-tab' + (workState.tab === tab[0] ? ' active' : '') +
+        '" type="button" role="tab" aria-selected="' + (workState.tab === tab[0]) +
+        '" data-work-tab="' + tab[0] + '">' + esc(t(tab[1])) + '</button>';
+    }).join('') + '</div>' +
+      '<button class="ghost-btn" type="button" id="workRefresh">' +
+      esc(t('work.refresh')) + '</button>';
+    var hasContent = workState.open || workState.mine;
+    var state = pickState({
+      error: workState.error && !hasContent,
+      loading: workState.loading && !hasContent,
+      empty: false,
+    });
+    if (state === 'loading') html += loadingCard('work.loading', workState.slow);
+    else if (state === 'error') html += errorCard('work.errorTitle', 'workRetry');
+    else {
+      if (workState.offline) {
+        html += '<p class="preview-note">' + esc(t('work.offlineKeep')) + '</p>';
+      }
+      html += workState.tab === 'mine' ? renderWorkMine()
+        : workState.tab === 'money' ? renderWorkMoney()
+        : workState.tab === 'profile' ? renderWorkProfile()
+        : renderWorkOpen();
+    }
+    workRegion.innerHTML = html;
+    bindWork();
+  }
+  function syncWorkInputs() {
+    workRegion.querySelectorAll('[data-work-fare]').forEach(function (el) {
+      workState.fares[el.getAttribute('data-work-fare')] = el.value;
+    });
+    workRegion.querySelectorAll('[data-work-reason]').forEach(function (el) {
+      workState.reasons[el.getAttribute('data-work-reason')] = el.value;
+    });
+    workRegion.querySelectorAll('[data-work-code]').forEach(function (el) {
+      workState.codes[el.getAttribute('data-work-code')] = el.value;
+    });
+    workRegion.querySelectorAll('[data-work-purchase]').forEach(function (el) {
+      workState.purchase[el.getAttribute('data-work-purchase')] = el.value;
+    });
+  }
+  function workAction(orderId, request, doneKey, failKey) {
+    if (workState.busy) return;
+    syncWorkInputs();
+    workState.busy = orderId;
+    workState.notice = '';
+    renderWork();
+    request.then(function (data) {
+      workState.busy = '';
+      workState.notice = doneKey;
+      if (data && data.points) workState.points = data.points;
+      showToast(t(doneKey));
+      loadWork();
+    }).catch(function () {
+      workState.busy = '';
+      workState.notice = failKey;
+      renderWork();
+    });
+  }
+  function bindWork() {
+    workRegion.querySelectorAll('[data-work-tab]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncWorkInputs();
+        workState.tab = el.getAttribute('data-work-tab');
+        renderWork();
+      });
+    });
+    var refresh = workRegion.querySelector('#workRefresh');
+    if (refresh) refresh.addEventListener('click', loadWork);
+    var retry = workRegion.querySelector('#workRetry');
+    if (retry) retry.addEventListener('click', loadWork);
+    workRegion.querySelectorAll('[data-work-accept]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var id = el.getAttribute('data-work-accept');
+        var sig = currentUser.id + ':' + id + ':accept';
+        workAction(id, api('/api/orders/' + encodeURIComponent(id) + '/offers', {
+          method: 'POST',
+          body: { kind: 'accept', idempotencyKey: workAttemptKey(sig) },
+        }).then(function (data) { clearWorkAttempt(sig); return data; }),
+        'work.acceptSent', 'work.offerFailed');
+      });
+    });
+    workRegion.querySelectorAll('[data-work-negotiate]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var id = el.getAttribute('data-work-negotiate');
+        syncWorkInputs();
+        var fare = Number(workState.fares[id]);
+        if (!Number.isFinite(fare) || fare < 30) {
+          workState.notice = 'work.fareTooLow';
+          renderWork();
+          return;
+        }
+        var sig = currentUser.id + ':' + id + ':negotiate:' + fare;
+        workAction(id, api('/api/orders/' + encodeURIComponent(id) + '/offers', {
+          method: 'POST',
+          body: { kind: 'negotiate', fare: fare, idempotencyKey: workAttemptKey(sig) },
+        }).then(function (data) { clearWorkAttempt(sig); return data; }),
+        'work.offerSent', 'work.offerFailed');
+      });
+    });
+    workRegion.querySelectorAll('[data-work-stage]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var id = el.getAttribute('data-work-stage');
+        var next = el.getAttribute('data-work-next');
+        var order = (workState.mine || []).filter(function (o) { return o.id === id; })[0];
+        workAction(id, api('/api/orders/' + encodeURIComponent(id) + '/transition', {
+          method: 'POST',
+          body: {
+            status: next,
+            idempotencyKey: currentUser.id + ':' + id + ':' +
+              (order ? order.status : '') + ':' + next,
+          },
+        }), 'work.stageDone', 'work.stageFailed');
+      });
+    });
+    workRegion.querySelectorAll('[data-work-purchase-send]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var id = el.getAttribute('data-work-purchase-send');
+        syncWorkInputs();
+        workAction(id, api('/api/orders/' + encodeURIComponent(id) + '/purchase', {
+          method: 'POST',
+          body: { actualPurchaseAmount: Number(workState.purchase[id]) },
+        }), 'work.stageDone', 'work.actionFailed');
+      });
+    });
+    workRegion.querySelectorAll('[data-work-code-send]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var id = el.getAttribute('data-work-code-send');
+        syncWorkInputs();
+        workAction(id, api('/api/orders/' + encodeURIComponent(id) +
+          '/delivery-code-verify', {
+          method: 'POST',
+          body: { code: String(workState.codes[id] || '').trim() },
+        }), 'work.stageDone', 'work.codeFailed');
+      });
+    });
+    workRegion.querySelectorAll('[data-work-panel]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncWorkInputs();
+        var panel = el.getAttribute('data-work-panel');
+        workState.panel = workState.panel === panel ? '' : panel;
+        renderWork();
+      });
+    });
+    workRegion.querySelectorAll('[data-work-reason-send]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var parts = el.getAttribute('data-work-reason-send').split(String.fromCharCode(58));
+        var kind = parts[0];
+        var id = parts.slice(1).join(':');
+        syncWorkInputs();
+        var reason = String(workState.reasons[id] || '').trim();
+        if (reason.length < 3) {
+          workState.notice = 'work.reason';
+          renderWork();
+          return;
+        }
+        workState.panel = '';
+        workAction(id, api('/api/orders/' + encodeURIComponent(id) + '/' + kind, {
+          method: 'POST',
+          body: kind === 'cancel' ? { reason: reason, category: 'other' } : { reason: reason },
+        }), kind === 'cancel' ? 'work.cancelDone' : 'work.disputeDone', 'work.actionFailed');
+      });
+    });
+  }
+
   window.INGOBIA_V2.openAuth = openAuth;
+  window.INGOBIA_V2.openWork = openWork;
   window.INGOBIA_V2.openOrders = openOrders;
   window.INGOBIA_V2.openStatus = openStatus;
   window.INGOBIA_V2.stageOf = stageOf;
@@ -3617,6 +4126,8 @@
         openHiring();
       } else if (wantedView === 'chat' || wantedView === 'support') {
         openChat('');
+      } else if (wantedView === 'work') {
+        openWork();
       } else if (wantedView === 'admin') {
         openAdmin();
       } else if (wantedView === 'auth' || wantedView === 'account') {

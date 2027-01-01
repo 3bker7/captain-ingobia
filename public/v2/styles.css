@@ -325,3 +325,17 @@ button:active,a:active{transform:scale(.98)}
   .market-card{padding:12px}
   .market-card h2{font-size:19px}
 }
+
+.work-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+.work-tab{min-height:48px;border-radius:14px;border:1px solid var(--border);background:var(--surface);color:var(--text);font:inherit;font-weight:800;padding:8px;overflow-wrap:anywhere}
+.work-tab.active{background:var(--primary);color:var(--on-primary,#fff);border-color:var(--primary)}
+.work-card{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:14px;margin:12px 0;box-shadow:var(--shadow);min-width:0;animation:rise 160ms ease-out}
+.work-card p{margin:6px 0;overflow-wrap:anywhere}
+.work-fare{font-size:22px;font-weight:900;color:var(--primary)}
+.work-actions{display:grid;gap:8px;margin-top:10px}
+.work-actions button{min-height:48px}
+.work-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+.work-stat{background:var(--surface-2);border:1px solid var(--border);border-radius:14px;padding:12px;min-width:0}
+.work-stat b{display:block;font-size:20px;overflow-wrap:anywhere}
+.work-stat small{color:var(--muted)}
+@media (max-width:360px){.work-card{padding:12px}.work-fare{font-size:20px}}
