@@ -51,3 +51,12 @@
 
 /*.svg
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/v2
+  Cache-Control: no-cache
+
+/v2/
+  Cache-Control: no-cache
+
+/v2/index.html
+  Cache-Control: no-cache
