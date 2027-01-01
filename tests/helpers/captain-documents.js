@@ -49,7 +49,7 @@ async function approveCaptainDocuments(req, captainToken, adminToken) {
   // image with the same dimensions while giving each captain a unique
   // file hash, so referral account-link risk signals do not fire on
   // test fixtures.
-  for (const documentType of ['national_id','driving_license','vehicle_license','vehicle_photo']) {
+  for (const documentType of ['national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo']) {
     const variant = crypto.createHash('sha256')
       .update(`${captainToken}:${documentType}`).digest().readUInt32BE(0);
     const uploaded = await req('/api/me/documents', { method: 'POST', token: captainToken, body: {

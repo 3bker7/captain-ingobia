@@ -172,3 +172,30 @@ test('restore drill verifies checksum, integrity, and critical unique indexes lo
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('stale same-named indexes are repaired by runtime ensure (live 503 regression)', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(read('worker/schema.sql'));
+  // Recreate the exact pre-repair live D1 shapes.
+  sqlite.exec(`
+    DROP INDEX idx_sessions_user;
+    CREATE INDEX idx_sessions_user ON sessions(user_id);
+    DROP INDEX idx_fee_tiers_active_min;
+    CREATE INDEX idx_fee_tiers_active_min ON fee_tiers(active, min_fare);
+    DROP INDEX idx_fraud_flags_status_created;
+    CREATE INDEX idx_fraud_flags_status_created ON fraud_flags(status, created_at DESC);
+  `);
+  const worker = await import('../worker/src/index.js');
+  const env = { DB: fakeD1(sqlite), ENVIRONMENT: 'production', DELIVERY_CODE_SECRET: 'test-delivery-secret-123456' };
+  const before = await worker.default.fetch(
+    new Request('https://api.example.test/api/readiness', { headers: { Origin: 'https://ingobia.pages.dev' } }), env);
+  assert.equal(before.status, 503);
+  // Any ordinary API route runs runtime ensure, which must heal the indexes.
+  const config = await worker.default.fetch(
+    new Request('https://api.example.test/api/config', { headers: { Origin: 'https://ingobia.pages.dev' } }), env);
+  assert.equal(config.status, 200);
+  const after = await worker.default.fetch(
+    new Request('https://api.example.test/api/readiness', { headers: { Origin: 'https://ingobia.pages.dev' } }), env);
+  assert.equal(after.status, 200);
+  assert.equal((await after.json()).ok, true);
+});

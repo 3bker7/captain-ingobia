@@ -21,7 +21,7 @@ const KNOWN_VIEWS = new Set([
   'accountDeletion', 'profileData', 'profileAddresses',
   'profilePassengers', 'notifications', 'myComplaints', 'myTrust',
   'referral', 'coupons', 'helpPolicies', 'privacyData', 'support',
-  'sessions',
+  'sessions', 'captainProfile', 'captainApplications',
 ]);
 // Buttons wired by dataset key instead of data-action (click delegation
 // checks these before [data-action]).

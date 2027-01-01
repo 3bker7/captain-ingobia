@@ -23,7 +23,7 @@ test('maximum UX: unified SVG icons and role-aware navigation', () => {
 
 test('maximum UX: previous orders tab has counts, refresh and useful empty state', () => {
   assert.match(app, /\['done', 'السابقة', previousMine\.length\]/);
-  assert.match(app, /role="tablist" aria-label="طلباتي"/);
+  assert.match(app, /role="tablist" aria-label="\$\{seesAllOrders \? 'كل الطلبات' : 'طلباتي'\}"/);
   assert.match(app, /aria-selected="\$\{state\.ordersFilter === value\}"/);
   assert.match(app, /data-action="orders-refresh"/);
   assert.match(app, /آخر تحديث/);

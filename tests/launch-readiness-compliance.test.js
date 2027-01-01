@@ -17,9 +17,10 @@ const phone = () => `010${String(seq++).padStart(8, '0')}`;
 
 test('optional operation documents never block Node captain verification', async (t) => {
   assert.deepEqual(domain.CAPTAIN_OPTIONAL_DOCUMENT_TYPES,
-    ['driver_operation_card', 'vehicle_operation_permit']);
+    ['driver_operation_card', 'vehicle_operation_permit', 'profile_photo']);
   assert.deepEqual(domain.CAPTAIN_DOCUMENT_TYPES,
-    ['national_id', 'driving_license', 'vehicle_license', 'vehicle_photo']);
+    ['national_id_front', 'national_id_back', 'selfie_front', 'selfie_left', 'selfie_right',
+      'driving_license', 'vehicle_license', 'vehicle_photo']);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ingobia-optional-docs-'));
   const dbPath = path.join(dir, 'test.sqlite');
@@ -95,11 +96,11 @@ test('optional operation documents never block Node captain verification', async
 
 test('Worker parity guards: optional documents accepted, never required', () => {
   const worker = read('worker/src/index.js');
-  assert.ok(worker.includes("CAPTAIN_OPTIONAL_DOCUMENT_TYPES=['driver_operation_card','vehicle_operation_permit']"));
+  assert.ok(worker.includes("CAPTAIN_OPTIONAL_DOCUMENT_TYPES=['driver_operation_card','vehicle_operation_permit','profile_photo']"));
   assert.ok(worker.includes('CAPTAIN_ALL_DOCUMENT_TYPES.includes(type)'), 'worker accepts optional types');
-  assert.ok(worker.includes('requiredCaptainDocuments(user.vehicle_type).includes(doc.type)'),
-    'worker upload reset is required-only');
-  assert.ok(worker.includes('requiredCaptainDocuments(user.vehicle_type).includes(doc.document_type)'),
+  assert.ok(worker.includes('isRequiredCaptainDocumentType(user.vehicle_type,doc.type)'),
+    'worker upload reset is required-only (legacy national_id counts as front)');
+  assert.ok(worker.includes('isRequiredCaptainDocumentType(user.vehicle_type,doc.document_type)'),
     'worker delete reset is required-only');
   assert.ok(worker.includes('requiredDocument&&captain?.verification_status'),
     'worker expiry un-verify is required-only');

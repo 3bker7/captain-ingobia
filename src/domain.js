@@ -65,11 +65,47 @@ function incidentSwitchState(name, row) {
     updatedBy: row.updated_by || parsed.updatedBy || null,
     updatedAt: row.updated_at || parsed.updatedAt || null, corrupt: false };
 }
-const CAPTAIN_DOCUMENT_TYPES = ['national_id','driving_license','vehicle_license','vehicle_photo'];
-// Optional until a documented Egyptian legal determination makes them
-// mandatory for a vehicle/service class. They never block verification.
-const CAPTAIN_OPTIONAL_DOCUMENT_TYPES = ['driver_operation_card','vehicle_operation_permit'];
-const CAPTAIN_ALL_DOCUMENT_TYPES = [...CAPTAIN_DOCUMENT_TYPES, ...CAPTAIN_OPTIONAL_DOCUMENT_TYPES];
+// Required captain verification set: national ID front AND back, three
+// selfies (front/left/right), driving + vehicle licences, vehicle photo.
+const CAPTAIN_DOCUMENT_TYPES = ['national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo'];
+// Legacy single national-id upload: captains approved before the front/back
+// split keep that row accepted AS the front (never as the back or a selfie),
+// so an already-approved captain is not broken by the new required set; the
+// remaining new documents are still required. New uploads of the legacy type
+// are still accepted and count the same way (old clients keep working).
+const CAPTAIN_LEGACY_DOCUMENT_TYPES = ['national_id'];
+const CAPTAIN_LEGACY_DOCUMENT_ALIASES = { national_id: 'national_id_front' };
+// Optional documents never block verification. The operation documents stay
+// optional until a documented Egyptian legal determination makes them
+// mandatory for a vehicle/service class; profile_photo is the captain's
+// optional public-profile picture (shown only when approved AND the owner
+// set profile_photo_visibility='public').
+const CAPTAIN_OPTIONAL_DOCUMENT_TYPES = ['driver_operation_card','vehicle_operation_permit','profile_photo'];
+const CAPTAIN_ALL_DOCUMENT_TYPES = [...CAPTAIN_DOCUMENT_TYPES, ...CAPTAIN_OPTIONAL_DOCUMENT_TYPES, ...CAPTAIN_LEGACY_DOCUMENT_TYPES];
+const PROFILE_PHOTO_VISIBILITIES = ['public','hidden'];
+// Profile presentation patch: only the two presentation fields, at least
+// one present, no unknown keys. avatar3dId is an opaque catalogue id (or
+// null to clear); visibility defaults to 'hidden' in storage so a photo is
+// never public until the owner opts in.
+function validateProfilePresentationInput(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return { ok: false, code: 'profile_presentation_invalid' };
+  }
+  const patch = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key === 'profilePhotoVisibility') {
+      if (!PROFILE_PHOTO_VISIBILITIES.includes(item)) return { ok: false, code: 'profile_presentation_invalid' };
+      patch.profilePhotoVisibility = item;
+    } else if (key === 'avatar3dId') {
+      if (item !== null && (typeof item !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(item))) {
+        return { ok: false, code: 'profile_presentation_invalid' };
+      }
+      patch.avatar3dId = item;
+    } else return { ok: false, code: 'profile_presentation_invalid' };
+  }
+  if (!Object.keys(patch).length) return { ok: false, code: 'profile_presentation_invalid' };
+  return { ok: true, patch };
+}
 const TRUST_NEW_COMPLETED = 3;
 const TRUST_LIMITED_PURCHASE_EGP = 500;
 const TRUST_INCIDENT_TYPES = ['theft','fraud','safety','damage','delay','no_show','abuse','payment','quality','other'];
@@ -1628,7 +1664,7 @@ module.exports = {
   offerExpiresAt, isOfferExpired, publicOfferCaptainName,
   OFFER_OPEN_STATUSES, OFFER_TAKEN_STATUSES, offerUnavailableReason,
   RIDE_VEHICLE_CAPACITY,
-  WASLNY_SAFETY_REASON, LEGAL_DOCUMENTS, COMPLAINT_SLA_HOURS, INCIDENT_SWITCHES, incidentSwitchState, CAPTAIN_DOCUMENT_TYPES, CAPTAIN_OPTIONAL_DOCUMENT_TYPES, CAPTAIN_ALL_DOCUMENT_TYPES,
+  WASLNY_SAFETY_REASON, LEGAL_DOCUMENTS, COMPLAINT_SLA_HOURS, INCIDENT_SWITCHES, incidentSwitchState, CAPTAIN_DOCUMENT_TYPES, CAPTAIN_OPTIONAL_DOCUMENT_TYPES, CAPTAIN_ALL_DOCUMENT_TYPES, CAPTAIN_LEGACY_DOCUMENT_TYPES, CAPTAIN_LEGACY_DOCUMENT_ALIASES, PROFILE_PHOTO_VISIBILITIES, validateProfilePresentationInput,
   TRUST_NEW_COMPLETED, TRUST_LIMITED_PURCHASE_EGP, TRUST_INCIDENT_TYPES, TRUST_SEVERITIES,
   RATING_WINDOW_DAYS, RATING_COMMENT_MAX_LENGTH, RATING_TAGS_MAX, RATING_ALLOWED_TAGS, RATING_DISPLAY_MIN_COUNT,
   ratingDeadline, isRatingRevealed, validateRatingInput, filterRatingComment, RATING_COMMENT_BLOCKED,

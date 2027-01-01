@@ -14,6 +14,7 @@ const segment = (from, to) => app.slice(app.indexOf(from), app.indexOf(to));
 function loadUi(state, extra = {}) {
   const code = [
     segment('function normalizeArabicSearch', '/* ----- Support chat'),
+    segment('function firstCards(', 'function openOrderPreview('),
     segment('function captainOpenOrdersView()', 'function ordersView()'),
     segment('function filteredSupportThreads()', 'function supportNewThreadHtml()'),
     segment('function capabilityMatrixHtml()', 'function capabilitySaveBarHtml()'),
@@ -112,7 +113,7 @@ test('search/filters: stale places, fallback wording, debounce and honest slice 
   assert.match(app, /getElementById\('captain-fee-captain-results'\)/);
   assert.match(app, /getElementById\('capability-subject-results'\)/);
   // Sliced lists say shown-of-matched instead of claiming all are shown.
-  assert.match(app, /ظاهر \$\{Math\.min\(users\.length, 100\)\} من \$\{found\.total\} حساب مطابق/);
+  assert.match(app, /ظاهر \$\{Math\.min\(users\.length, state\.cardLimits\?\.powerUsers \|\| 10\)\} من \$\{found\.total\} حساب مطابق/);
   assert.match(app, /ظاهر \$\{shownUsers\.length\} من \$\{found\.total\} حساب مطابق/);
   assert.match(app, /ظاهر \$\{shownCaptains\.length\} من \$\{found\.total\} كابتن مطابق/);
 });

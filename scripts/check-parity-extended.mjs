@@ -418,13 +418,13 @@ export function findAppDrift(appSource, canonicalValues) {
 
   // Captain document types: required/optional upload fields + label map.
   const docList = (name) => {
-    const m = appSource.match(new RegExp(`const ${name} = (\\[\\[[\\s\\S]*?\\]\\]);`));
+    const m = appSource.match(new RegExp(`const ${name} = (\\[[\\s\\S]*?\\n\\]);`));
     if (!m) return null;
     try { return vm.runInNewContext(`(${m[1]})`, Object.create(null), { timeout: 100 }).map(([v]) => v); }
     catch { return null; }
   };
-  check('captain document required types', docList('types'), c.CAPTAIN_DOCUMENT_TYPES);
-  check('captain document optional types', docList('optionalTypes'), c.CAPTAIN_OPTIONAL_DOCUMENT_TYPES);
+  check('captain document required types', docList('CAPTAIN_REQUIRED_DOCUMENTS'), c.CAPTAIN_DOCUMENT_TYPES);
+  check('captain document optional types', docList('CAPTAIN_OPTIONAL_DOCUMENTS'), c.CAPTAIN_OPTIONAL_DOCUMENT_TYPES);
   const docLabels = appSource.match(/function captainDocumentTypeLabel\(type\) \{\s*return \(\{([^}]*)\}/);
   check('captainDocumentTypeLabel keys',
     docLabels ? [...docLabels[1].matchAll(/(\w+):/g)].map((m) => m[1]) : null,

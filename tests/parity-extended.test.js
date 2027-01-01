@@ -68,8 +68,8 @@ test('extended parity: app interface copy drift is caught', () => {
   }, /SUPPORT_DEFAULT_CAPABILITIES differs/);
   expectDrift((s) => {
     s.appSource = s.appSource.replace(
-      "['vehicle_photo', 'صورة الوسيلة']]",
-      "['vehicle_photo', 'صورة الوسيلة'], ['passport', 'جواز السفر']]");
+      "['vehicle_photo', 'صورة الوسيلة ', 'صورة واضحة لوسيلتك من بره'],",
+      "['vehicle_photo', 'صورة الوسيلة ', 'صورة واضحة لوسيلتك من بره'], ['passport', 'جواز السفر'],");
   }, /captain document required types differs/);
   expectDrift((s) => {
     s.appSource = s.appSource.replace('microbus: 14', 'microbus: 15');
@@ -109,8 +109,8 @@ test('extended parity: schema and seed drift is caught', () => {
   }, /index coverage index ratings\(ratee_id\)/);
   expectDrift((s) => {
     s.workerSchema = s.workerSchema.replace(
-      "'national_id','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit'",
-      "'national_id','driving_license','vehicle_license','vehicle_photo','driver_operation_card'");
+      "'national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit','profile_photo','national_id'",
+      "'national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit','national_id'");
   }, /captain_documents\.document_type/);
 });
 

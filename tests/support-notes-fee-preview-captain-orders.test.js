@@ -233,8 +233,8 @@ test('frontend: internal notes hidden/purged without support.notes; chips and ca
     app.indexOf('function supportView()'));
   assert.match(thread, /purgeInternalNotesState\(\);/);
   assert.match(thread, /const canInternal = canUseInternalNotes\(thread\);/);
-  assert.match(thread, /\$\{canInternal \? `<label class="check-row internal-toggle">/);
-  assert.doesNotMatch(thread, /\$\{staff \? `<label class="check-row internal-toggle">/);
+  assert.match(thread, /\$\{canInternal \? `<div class="reply-mode-switch"/);
+  assert.doesNotMatch(thread, /\$\{staff \? `<div class="reply-mode-switch"/);
   assert.match(app, /const internal = Boolean\(canUseInternalNotes\(\)\s*\n\s*&& \(data\.internal/);
   assert.match(app, /state\.supportInternal = Boolean\(event\.target\.checked && canUseInternalNotes\(\)\);/);
   // Capability loss on revalidation/auth adoption purges before render.

@@ -959,3 +959,26 @@ Record every problem, cause, solution, and preventive check so recurrence is sol
 - المشكلة: أول استخدام ضم حسابات آخر الفترة حتى لحظة القياس فحساب بلا وقت خفض المعدل؛ وفرق رجوع 3/6 مقابل 2/6 ظهر +16.7 نقطة؛ وأحداث حديثة على محادثات قديمة لوثت إعادة فتح/تصعيد/طاقم فترة الدعم ونطاق own وعميل أعاد الفتح ظهر عضو فريق؛ وحدود 5000/20000/2000/200 وعرض 30/50 قصّت صامتًا؛ ونسب SLA/إعادة فتح/قفل بلا رد ظهرت بلا مقام صريح والفترة بلا تاريخ. لا SDK تحليلات ولا تتبع فتح/خطوات، والرجوع ناضج وصفي بلا سببية، وإخفاء أقل من 5 كان سليمًا.
 - الحل: Node+Worker+واجهة — مجموعة أول استخدام ناضجة `[now-2d, now-d)` بمتابعة d متساوية وفعل متأخر لا يكمل وموثّق حاليًا موسوم لقطة لا زمن توثيق؛ `decisionReady` عند 30 على الأقل وفرق الرجوع `null` دونها مع بقاء البسط/المقام؛ أحداث الدعم من نفس محادثات الفترة وطاقم بأدوار موظفين فقط وown لصاحبه؛ `measurement.truncated` وقائمة مهام `truncated` وتحذير جزئي و«ظاهر أول كذا من كذا»؛ مقام وعدّ وتاريخ فترة القاهرة وتعريف جلسات مهام في الشاشة وAPI. جرد أحداث بقرار وبلا تتبع زائد وغياب أي تجربة عشوائية في `docs/security-audit-2026-12-31/measurement-audit.md`.
 - الوقاية: `tests/measurement-audit.test.js` 3/3 Node+Worker+واجهة وتحديث onboarding/retention على التعريف الجديد. محلي فقط، لا push؛ احتفاظ معتمد وأي تجربة وإثبات هاتف احمد مطلوبة.
+
+## Support orders section leaked every order / refund ignored its amount / captain approval had no final confirm (2027-01-01)
+- Cause: `section=orders` paged all orders for support in a limited DTO
+  while only the legacy full payload scoped support to its visible
+  complaints; fee-adjustment `refund` ignored the entered amount and
+  always refunded the full current fee; the captain-approve button
+  fired immediately with no final confirmation.
+- Solution: Node+Worker section query scopes support without
+  `orders.view` to orders linked to visible complaints (assigned to
+  it, or unassigned open/reviewing, gated on `complaints.view`);
+  `refund` with an amount is a partial refund of exactly that amount
+  capped at the current fee and bound into the idempotency
+  fingerprint (no amount keeps legacy full refund); approve buttons
+  carry the captain name and a final confirm precedes the verify call.
+- Prevention: tests/support-orders-scope-refund-confirm.test.js
+  (Node+Worker scope, partial/capped/zero/full refund, idempotency
+  amount conflict, UI confirm order). Full suite 907/907,
+  `npm run check` clean; local only, not published in that task.
+
+## عيب هاتف احمد 2027-01-01: أدوات الإدارة لا تُحمّل + بطاقة بنود + طلب قديم
+- السبب المثبت حيًا: bundle الحي `app.8ab3b2f7fba4` يطلب `staff.1852074e7c2b.min.js` و`admin-legacy.4fbe0ce7cf01.min.js` وهما غير موجودين في main (الموجود `staff.6faa00cbbcda` و`admin-legacy.04e46a348da2`)؛ الرابط المفقود ردّ HTML صفحة SPA بـ200 و`immutable` بدل 404 فتسمّم الكاش، و`sw.js` الحي من جيل أقدم (`app.58ee09709d87`). النشر السابق أرسل index/app/styles دون الحزم الكسولة.
+- الحل: نشر الشجرة المتسقة كاملة بالحزم، كسر كاش روابط الحزم الكسولة (`?r=2`)، `public/404.html` حقيقية، بوابة `scripts/check-asset-references.mjs` داخل `npm run check` (مقتبسة من وحدة فريق asset-reference-gate-check بعد فحصها 12/12؛ وحدة terms-update-view HOLD: تكرر consentCard وnoWrap يتعارض مع قائمة a11y)، و`scripts/verify-live-assets.mjs` بعد النشر يتحقق أن كل أصل مرجعي JS/CSS حقيقي لا HTML وأن جيل SW يطابق index. بطاقة البنود: كل مستند سطر كامل والنسخة بشرطة غير قابلة للكسر وزر موافقة عريض. بطاقة الطلب: «سعر الحاجة لحد/أجرة الكابتن» وتنبيه طلب مستني ≥ ساعتين (لا انتهاء تلقائي مخترع؛ العروض فقط تنتهي).
+- الوقاية: `tests/owner-phone-2027-01-01.test.js` 5/5، مشي أدوار خمسة 360px ‏29/29، `npm test` ‏912/912، `npm run check` ناجح. الإغلاق بإثبات هاتف احمد فقط.

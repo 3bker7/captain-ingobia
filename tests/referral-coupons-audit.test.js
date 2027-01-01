@@ -114,11 +114,11 @@ for (const kind of ['node', 'worker']) {
     const created = await s.req('/api/admin/coupons', { method: 'POST', token: s.admin.token, body: {
       code: 'OFFSET50', title: 'رصيد بموعد', audience: 'customer', rewardType: 'fare_credit',
       amount: 50, maxRedemptions: 5, perUserLimit: 1,
-      startsAt: '2026-01-01T02:00:00+02:00', expiresAt: '2027-01-01T02:00:00+02:00',
+      startsAt: '2026-01-01T02:00:00+02:00', expiresAt: '2029-01-01T02:00:00+02:00',
     } });
     assert.equal(created.status, 201, JSON.stringify(created.data));
     assert.equal(created.data.coupon.startsAt, '2026-01-01T00:00:00.000Z');
-    assert.equal(created.data.coupon.expiresAt, '2027-01-01T00:00:00.000Z');
+    assert.equal(created.data.coupon.expiresAt, '2029-01-01T00:00:00.000Z');
 
     // Type confusion must not silently activate a coupon or store a
     // numeric/garbage window that later comparisons misread.

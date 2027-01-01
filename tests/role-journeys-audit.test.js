@@ -83,9 +83,9 @@ test('role journeys: five homes lead with the role job; server rejects cross-rol
   assert.equal(homes.support.buttons[0], 'شات خدمة العملاء', 'support inbox is the first action');
   assert.ok(homes.support.buttons.some((b) => b.includes('1محادثات مستنية رد')));
   assert.doesNotMatch(homes.support.text, /تحقق مستني|كل الطلبات/);
-  assert.deepEqual(homes.admin.nav, ['الرئيسية', 'الطلبات', 'مدير', 'حسابي']);
+  assert.deepEqual(homes.admin.nav, ['الرئيسية', 'كل الطلبات', 'مدير', 'حسابي']);
   assert.doesNotMatch(homes.admin.text, /طلبك النشط/, "someone else's order is not the admin's own");
-  assert.deepEqual(homes.developer.nav, ['الرئيسية', 'الطلبات', 'مطور', 'حسابي']);
+  assert.deepEqual(homes.developer.nav, ['الرئيسية', 'كل الطلبات', 'مطور', 'حسابي']);
   assert.equal(homes.developer.buttons[0], 'افتح مطور');
 
   // Server rejection, not hidden UI.

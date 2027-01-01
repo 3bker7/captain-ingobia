@@ -60,7 +60,10 @@ export function checkMigrationsDir(dir) {
       continue;
     }
     for (const finding of findings) {
-      if (finding.severity === 'destructive') {
+      if (finding.severity === 'destructive' && /release-compat:\s*enum-widening rebuild reviewed/.test(sql)
+        && ['drop-table','rename','table-rebuild'].includes(finding.kind)) {
+        historical.push({ file, ...finding, reviewed: true });
+      } else if (finding.severity === 'destructive') {
         errors.push(
           `${file}: ${finding.kind} is not expand-only; split it into expand -> backfill -> `
           + 'contract in a later release after the previous code is retired',

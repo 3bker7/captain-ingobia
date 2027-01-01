@@ -22,9 +22,34 @@ export const RIDE_VEHICLE_CAPACITY = { taxi: 4, private_car: 4, microbus: 14, mo
 export const WASLNY_SAFETY_REASON = 'الموتسيكل في وصلني لنفس النوع فقط: الراكب مع كابتن راجل والراكبة مع كابتن ست';
 export const LEGAL_DOCUMENTS={privacy:{version:'2026-12-31.1',updatedAt:'2026-12-31'},customerTerms:{version:'2026-12-31.4',updatedAt:'2026-12-31'},captainGuide:{version:'2026-12-31.4',updatedAt:'2026-12-31'}};
 export const COMPLAINT_SLA_HOURS=72;
-export const CAPTAIN_DOCUMENT_TYPES=['national_id','driving_license','vehicle_license','vehicle_photo'];
-export const CAPTAIN_OPTIONAL_DOCUMENT_TYPES=['driver_operation_card','vehicle_operation_permit'];
-export const CAPTAIN_ALL_DOCUMENT_TYPES=[...CAPTAIN_DOCUMENT_TYPES,...CAPTAIN_OPTIONAL_DOCUMENT_TYPES];
+// Required captain verification set (Node parity): national ID front AND
+// back, three selfies (front/left/right), driving + vehicle licences,
+// vehicle photo. The legacy single national_id row stays accepted AS the
+// front only, so previously approved captains are not broken; the other
+// new documents are still required.
+export const CAPTAIN_DOCUMENT_TYPES=['national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo'];
+export const CAPTAIN_LEGACY_DOCUMENT_TYPES=['national_id'];
+export const CAPTAIN_LEGACY_DOCUMENT_ALIASES={national_id:'national_id_front'};
+// Optional documents never block verification; profile_photo is shown
+// publicly only when approved AND profile_photo_visibility='public'.
+export const CAPTAIN_OPTIONAL_DOCUMENT_TYPES=['driver_operation_card','vehicle_operation_permit','profile_photo'];
+export const CAPTAIN_ALL_DOCUMENT_TYPES=[...CAPTAIN_DOCUMENT_TYPES,...CAPTAIN_OPTIONAL_DOCUMENT_TYPES,...CAPTAIN_LEGACY_DOCUMENT_TYPES];
+export const PROFILE_PHOTO_VISIBILITIES=['public','hidden'];
+export function validateProfilePresentationInput(value){
+  if(!value||typeof value!=='object'||Array.isArray(value))return{ok:false,code:'profile_presentation_invalid'};
+  const patch={};
+  for(const[key,item]of Object.entries(value)){
+    if(key==='profilePhotoVisibility'){
+      if(!PROFILE_PHOTO_VISIBILITIES.includes(item))return{ok:false,code:'profile_presentation_invalid'};
+      patch.profilePhotoVisibility=item;
+    }else if(key==='avatar3dId'){
+      if(item!==null&&(typeof item!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(item)))return{ok:false,code:'profile_presentation_invalid'};
+      patch.avatar3dId=item;
+    }else return{ok:false,code:'profile_presentation_invalid'};
+  }
+  if(!Object.keys(patch).length)return{ok:false,code:'profile_presentation_invalid'};
+  return{ok:true,patch};
+}
 export const TRUST_NEW_COMPLETED = 3;
 export const TRUST_LIMITED_PURCHASE_EGP = 500;
 export const TRUST_INCIDENT_TYPES = ['theft','fraud','safety','damage','delay','no_show','abuse','payment','quality','other'];
@@ -842,11 +867,11 @@ const NOMINATIM_CACHE_CLEANUP_MAX_BATCHES = 100;
 // sessions, support pagination, or fee accounting. It still does not prove
 // the d1_migrations ledger, CHECK/FK definitions, or data integrity; those
 // require the read-only reconciliation in docs/DEPLOYMENT.md.
-const READINESS_TABLES = ["users","auth_identities","sessions","orders","saved_passengers","saved_addresses","offers","safety_violations","negotiation_usage","point_wallets","negotiation_point_uses","point_purchases","ledger","audit_log","notifications","ratings","complaints","fee_tiers","referral_rewards","fraud_flags","account_risk_signals","provider_events","phone_verification_challenges","push_devices","notification_deliveries","consent_records","captain_documents","trust_incidents","coupons","coupon_redemptions","delivery_confirmation_codes","rate_limit_counters","capability_grants","support_threads","support_messages","fee_exemptions","fee_exemption_uses","system_settings","support_thread_events","team_task_sessions","deleted_identity_hashes"];
+const READINESS_TABLES = ["users","auth_identities","sessions","orders","saved_passengers","saved_addresses","offers","safety_violations","negotiation_usage","point_wallets","negotiation_point_uses","point_purchases","ledger","audit_log","notifications","ratings","complaints","fee_tiers","referral_rewards","fraud_flags","account_risk_signals","provider_events","phone_verification_challenges","push_devices","notification_deliveries","consent_records","captain_documents","trust_incidents","coupons","coupon_redemptions","delivery_confirmation_codes","rate_limit_counters","capability_grants","support_threads","support_messages","fee_exemptions","fee_exemption_uses","system_settings","support_thread_events","team_task_sessions","deleted_identity_hashes","rank_history"];
 // Full column contract from worker/schema.sql (DB-05): every table/column
 // the code depends on, not a hand-picked subset.
 const READINESS_COLUMNS = {
-  users: ["id","role","name","phone","email","password_hash","status","verification_status","vehicle_type","vehicle_plate","gender","order_suspended_until","suspension_reason","trust_order_suspended_until","trust_order_suspension_reason","verification_document_reference","verification_note","verification_reviewed_at","verification_reviewed_by","referral_code","referred_by","fee_exempt_orders","fare_credit_balance","phone_verified_at","phone_verification_status","deleted_at","trust_probation_until","trust_restriction","trust_restriction_reason","multi_role_enabled","granted_roles","granted_role_expiries","active_role","ban_until","ban_reason","closed_at","force_profile_completion","notification_preferences","created_at"],
+  users: ["id","role","name","phone","email","password_hash","status","verification_status","vehicle_type","vehicle_plate","gender","order_suspended_until","suspension_reason","trust_order_suspended_until","trust_order_suspension_reason","verification_document_reference","verification_note","verification_reviewed_at","verification_reviewed_by","referral_code","referred_by","fee_exempt_orders","fare_credit_balance","phone_verified_at","phone_verification_status","deleted_at","trust_probation_until","trust_restriction","trust_restriction_reason","multi_role_enabled","granted_roles","granted_role_expiries","active_role","ban_until","ban_reason","closed_at","force_profile_completion","notification_preferences","profile_photo_visibility","avatar3d_id","created_at"],
   auth_identities: ["provider","subject","user_id","email","created_at","updated_at"],
   sessions: ["token_hash","user_id","expires_at","created_at","active_role","last_seen_at","refresh_hash","prev_refresh_hash","refresh_expires_at","device_label","revoked_at","session_id"],
   orders: ["id","customer_id","captain_id","type","place_name","pickup_address","dropoff_address","pickup_lat","pickup_lng","dropoff_lat","dropoff_lng","pickup_pin_confirmed","dropoff_pin_confirmed","pickup_accuracy","dropoff_accuracy","details","quantity","notes","purchase_estimate","proposed_fare","final_fare","passenger_count","vehicle_preference","ride_vehicle_type","stops","preferred_captain_gender","passenger_gender","passenger_relationship","passenger_name","passenger_phone","recipient_name","recipient_phone","actual_purchase_amount","invoice_data","substitute_text","approved_purchase_limit","approved_substitute_text","price_approval_status","status","promised_minutes","platform_fee","standard_platform_fee","fee_exempt_applied","fare_credit_applied","cancelled_by","pre_dispute_status","idempotency_key","creation_fingerprint","assignment_token","cancellation_token","completion_token","cancellation_reason","cancellation_category","cancelled_at","created_at","updated_at","completed_at"],
@@ -887,6 +912,7 @@ const READINESS_COLUMNS = {
   support_thread_events: ["id","thread_id","actor_id","actor_role","event_type","from_status","to_status","assignee_id","cycle_no","metadata","created_at"],
   team_task_sessions: ["id","user_id","title","category","thread_id","order_id","status","started_at","last_resumed_at","paused_at","closed_at","closed_by","accumulated_seconds","note","idempotency_key","created_at","updated_at"],
   deleted_identity_hashes: ["identity_hash","reason","restricted_until","created_at","updated_at"],
+  rank_history: ["id","captain_id","order_id","level","level_index","weighted_orders","created_at"],
 };
 // Named-index contract: normalized CREATE INDEX signature (table, columns
 // in order with direction, UNIQUE, partial predicate). A same-named index
@@ -954,6 +980,7 @@ const READINESS_INDEX_DEFS = {
   idx_push_devices_user: "createindexidx_push_devices_useronpush_devices(user_id,status)",
   idx_rate_limit_counters_reset: "createindexidx_rate_limit_counters_resetonrate_limit_counters(reset_at)",
   idx_ratings_ratee: "createindexidx_ratings_rateeonratings(ratee_id)",
+  idx_rank_history_captain_created: "createindexidx_rank_history_captain_createdonrank_history(captain_id,created_atdesc,iddesc)",
   idx_ratings_ratee_rater: "createindexidx_ratings_ratee_rateronratings(ratee_id,rater_id)",
   idx_referral_rewards_grant_token: "createuniqueindexidx_referral_rewards_grant_tokenonreferral_rewards(grant_token)wheregrant_tokenisnotnull",
   idx_referral_rewards_status_referrer: "createindexidx_referral_rewards_status_referreronreferral_rewards(status,referrer_id,created_atdesc)",
@@ -1409,7 +1436,7 @@ export const RATE_LIMITS = {
   admin: { limit: 300, windowMs: 15 * 60 * 1000 },
   'delivery-code': { limit: 15, windowMs: 15 * 60 * 1000 },
   'delivery-code-verify': { limit: 15, windowMs: 15 * 60 * 1000 },
-  'captain-document-upload': { limit: 12, windowMs: 60 * 60 * 1000 },
+  'captain-document-upload': { limit: 24, windowMs: 60 * 60 * 1000 },
   'coupon-redeem': { limit: 10, windowMs: 15 * 60 * 1000 },
   complaint: { limit: 10, windowMs: 60 * 60 * 1000 },
   'fcm-device': { limit: 30, windowMs: 60 * 60 * 1000 },
@@ -1426,6 +1453,7 @@ export const RATE_LIMITS = {
   // C-11: public unauthenticated reads are rate-limited too; rankings
   // and readiness are additionally served from short caches below.
   'public-rankings': { limit: 120, windowMs: 15 * 60 * 1000 },
+  'public-captain-profile': { limit: 60, windowMs: 15 * 60 * 1000 },
   'public-config': { limit: 120, windowMs: 15 * 60 * 1000 },
   'public-health': { limit: 600, windowMs: 15 * 60 * 1000 },
   // C-18: failed webhook signatures charge this separate bucket, so a
@@ -3318,7 +3346,7 @@ async function ensureSeedDataOnce(db, env) {
     CHECK(pin_confirmed = 0 OR (lat IS NOT NULL AND lng IS NOT NULL))
   )`, []]);
   schemaStatements.push([`CREATE TABLE IF NOT EXISTS consent_records (id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),document TEXT NOT NULL,version TEXT NOT NULL,source TEXT NOT NULL,accepted_at TEXT NOT NULL,UNIQUE(user_id,document,version))`, []]);
-  schemaStatements.push([`CREATE TABLE IF NOT EXISTS captain_documents (id TEXT PRIMARY KEY,captain_id TEXT NOT NULL REFERENCES users(id),document_type TEXT NOT NULL CHECK(document_type IN ('national_id','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit')),file_name TEXT,mime_type TEXT NOT NULL,size_bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,data_url TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','superseded','expired')),review_note TEXT,reviewed_by TEXT,reviewed_at TEXT,expires_at TEXT,superseded_at TEXT,image_width INTEGER,image_height INTEGER,image_destroyed_at TEXT,image_destroyed_reason TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS captain_documents (id TEXT PRIMARY KEY,captain_id TEXT NOT NULL REFERENCES users(id),document_type TEXT NOT NULL CHECK(document_type IN ('national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit','profile_photo','national_id')),file_name TEXT,mime_type TEXT NOT NULL,size_bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,data_url TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','superseded','expired')),review_note TEXT,reviewed_by TEXT,reviewed_at TEXT,expires_at TEXT,superseded_at TEXT,image_width INTEGER,image_height INTEGER,image_destroyed_at TEXT,image_destroyed_reason TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)`, []]);
   schemaStatements.push([`CREATE TABLE IF NOT EXISTS saved_passengers (
     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
     relationship TEXT NOT NULL CHECK(relationship IN ('self','son','daughter','husband','wife','relative','other')), gender TEXT NOT NULL CHECK(gender IN ('male','female')), phone TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -3362,6 +3390,9 @@ async function ensureSeedDataOnce(db, env) {
     standard_fee REAL NOT NULL, charged_fee REAL NOT NULL, debited_at TEXT, created_at TEXT NOT NULL,
     CHECK((source='grant' AND exemption_id IS NOT NULL) OR (source='counter' AND exemption_id IS NULL)))`, []]);
   schemaStatements.push([`CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_by TEXT, updated_at TEXT NOT NULL)`, []]);
+  // Activity-rank history (migration 0043, Node parity): level changes
+  // after completed orders only; tracking starts at deployment, no backfill.
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS rank_history (id TEXT PRIMARY KEY,captain_id TEXT NOT NULL REFERENCES users(id),order_id TEXT UNIQUE REFERENCES orders(id),level TEXT NOT NULL,level_index INTEGER NOT NULL CHECK(level_index >= 0),weighted_orders REAL NOT NULL DEFAULT 0,created_at TEXT NOT NULL)`, []]);
   schemaStatements.push([`CREATE TABLE IF NOT EXISTS account_risk_signals (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL, related_user_id TEXT NOT NULL,
     signal_type TEXT NOT NULL, signal_hash TEXT NOT NULL,
@@ -3402,7 +3433,7 @@ async function ensureSeedDataOnce(db, env) {
     ['captain_documents','expires_at','TEXT'], ['captain_documents','superseded_at','TEXT'],
     ['captain_documents','image_width','INTEGER'], ['captain_documents','image_height','INTEGER'],
     ['captain_documents','image_destroyed_at','TEXT'], ['captain_documents','image_destroyed_reason','TEXT'],
-    ['sessions','active_role','TEXT'], ['sessions','last_seen_at','TEXT'], ['sessions','refresh_hash','TEXT'], ['sessions','prev_refresh_hash','TEXT'], ['sessions','refresh_expires_at','TEXT'], ['sessions','device_label','TEXT'], ['sessions','revoked_at','TEXT'], ['sessions','session_id','TEXT'], ['users','ban_until','TEXT'], ['users','ban_reason','TEXT'], ['users','closed_at','TEXT'], ['users','force_profile_completion',"INTEGER NOT NULL DEFAULT 0"],
+    ['sessions','active_role','TEXT'], ['sessions','last_seen_at','TEXT'], ['sessions','refresh_hash','TEXT'], ['sessions','prev_refresh_hash','TEXT'], ['sessions','refresh_expires_at','TEXT'], ['sessions','device_label','TEXT'], ['sessions','revoked_at','TEXT'], ['sessions','session_id','TEXT'], ['users','ban_until','TEXT'], ['users','ban_reason','TEXT'], ['users','closed_at','TEXT'], ['users','force_profile_completion',"INTEGER NOT NULL DEFAULT 0"], ['users','profile_photo_visibility',"TEXT NOT NULL DEFAULT 'hidden' CHECK(profile_photo_visibility IN ('public','hidden'))"], ['users','avatar3d_id','TEXT'],
     ['provider_events','claim_token','TEXT'], ['provider_events','claim_expires_at','TEXT'],
     ['provider_events','attempts',"INTEGER NOT NULL DEFAULT 0"], ['provider_events','last_error','TEXT'],
     ['referral_rewards','granted_at','TEXT'], ['referral_rewards','grant_token','TEXT'],
@@ -3491,6 +3522,8 @@ async function ensureSeedDataOnce(db, env) {
     ['CREATE INDEX IF NOT EXISTS idx_ledger_user_created ON ledger(user_id, created_at DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_ledger_order ON ledger(order_id)', []],
     ['CREATE INDEX IF NOT EXISTS idx_ratings_ratee ON ratings(ratee_id)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_rank_history_captain_created ON rank_history(captain_id, created_at DESC, id DESC)', []],
+    ['CREATE INDEX IF NOT EXISTS idx_rank_history_captain_level ON rank_history(captain_id, level_index DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_complaints_status_created ON complaints(status, created_at DESC)', []],
     ['CREATE INDEX IF NOT EXISTS idx_offers_captain_order ON offers(captain_id, order_id)', []],
     ["CREATE UNIQUE INDEX IF NOT EXISTS idx_offers_one_pending ON offers(order_id, captain_id) WHERE status='pending'", []],
@@ -5194,6 +5227,11 @@ class ApiContext {
     const byVehicle={taxi:CAPTAIN_DOCUMENT_TYPES,private_car:CAPTAIN_DOCUMENT_TYPES,microbus:CAPTAIN_DOCUMENT_TYPES,motorcycle:CAPTAIN_DOCUMENT_TYPES};
     return [...(byVehicle[vehicle]||CAPTAIN_DOCUMENT_TYPES)];
   }
+  // Legacy national_id counts as the required front (Node parity).
+  isRequiredCaptainDocumentType(vehicleType,type){
+    const canonical=CAPTAIN_LEGACY_DOCUMENT_ALIASES[type]||type;
+    return this.requiredCaptainDocuments(vehicleType).includes(canonical);
+  }
   // Event-driven image destruction (Node parity, no invented day-count
   // retention): superseded/expired images are destroyed when the
   // transition is observed; metadata + audit record without image
@@ -5225,7 +5263,7 @@ class ApiContext {
       if(!changesOf(changed))continue;
       await this.audit(null,'captain_document',doc.id,'expired',{captainId:doc.captain_id,documentType:doc.document_type,expiresAt:doc.expires_at});
       const captain=await this.db.one('SELECT verification_status,vehicle_type FROM users WHERE id=?',doc.captain_id);
-      const requiredDocument=captain&&this.requiredCaptainDocuments(captain.vehicle_type).includes(doc.document_type);
+      const requiredDocument=captain&&this.isRequiredCaptainDocumentType(captain.vehicle_type,doc.document_type);
       if(requiredDocument&&captain?.verification_status==='verified'){
         await this.db.run("UPDATE users SET verification_status='pending',verification_note=?,verification_reviewed_at=NULL,verification_reviewed_by=NULL WHERE id=? AND verification_status='verified'",'انتهت صلاحية مستند تحقق مطلوب؛ ارفع نسخة حديثة للمراجعة',doc.captain_id);
         await this.invalidatePendingCaptainOffers(doc.captain_id);
@@ -5241,9 +5279,15 @@ class ApiContext {
     const rows=await this.db.all('SELECT * FROM captain_documents WHERE captain_id=? ORDER BY created_at DESC,id DESC',captain.id);
     const current={};
     for(const row of rows)if(row.status!=='superseded'&&!current[row.document_type])current[row.document_type]=row;
-    const missing=required.filter(type=>current[type]?.status!=='approved');
+    // Legacy national_id counts as the front only while no explicit front
+    // row exists; an explicit front takes over (Node parity).
+    const effective={...current};
+    for(const[legacy,canonical]of Object.entries(CAPTAIN_LEGACY_DOCUMENT_ALIASES)){
+      if(!effective[canonical]&&current[legacy])effective[canonical]=current[legacy];
+    }
+    const missing=required.filter(type=>effective[type]?.status!=='approved');
     const optional=[...CAPTAIN_OPTIONAL_DOCUMENT_TYPES];
-    return{required,optional,current,missing,complete:missing.length===0,statuses:Object.fromEntries(required.map(type=>[type,current[type]?.status||'missing'])),optionalStatuses:Object.fromEntries(optional.map(type=>[type,current[type]?.status||'missing']))};
+    return{required,optional,current,missing,complete:missing.length===0,statuses:Object.fromEntries(required.map(type=>[type,effective[type]?.status||'missing'])),optionalStatuses:Object.fromEntries(optional.map(type=>[type,current[type]?.status||'missing']))};
   }
   async assertCaptainDocumentsApproved(captain){
     const state=await this.captainDocumentState(captain);
@@ -5253,6 +5297,79 @@ class ApiContext {
       throw e;
     }
     return state;
+  }
+  // Activity-rank history (Node parity): recorded when the level CHANGES
+  // after a completed order; tracking starts at deployment (migration
+  // 0043), first completion afterwards records the then-current level as
+  // baseline, nothing backfilled. One atomic insert gated on the latest
+  // recorded level; order_id UNIQUE stops retry double-recording.
+  async recordCaptainRankHistory(captainId, orderId) {
+    const rank = activityRank(await this.userStats(captainId, 'captain'), 'captain');
+    await this.db.run(`INSERT OR IGNORE INTO rank_history(id,captain_id,order_id,level,level_index,weighted_orders,created_at)
+      SELECT ?,?,?,?, ?,?,?
+      WHERE COALESCE((SELECT level_index FROM rank_history WHERE captain_id=?
+        ORDER BY created_at DESC,id DESC LIMIT 1), -1) <> ?`,
+      newId('rank'), captainId, orderId, rank.level, rank.levelIndex, rank.weightedOrders, nowIso(),
+      captainId, rank.levelIndex);
+  }
+  // Public captain profile allowlist (Node parity): first name only;
+  // photo only when visibility='public' AND profile_photo approved and
+  // unexpired; revealed ratings only, no rater identity; average hidden
+  // below RATING_DISPLAY_MIN_COUNT; Cairo monthly (calendar month) and
+  // weekly (last 7 Cairo days) completed counts.
+  async publicCaptainProfile(captain) {
+    const stats = await this.userStats(captain.id, 'captain', captain);
+    const rank = activityRank(stats, 'captain');
+    const periods = cairoEarningsPeriods();
+    const moment = 'COALESCE(completed_at, updated_at)';
+    const counts = await this.db.one(`SELECT COUNT(*) total,
+        COALESCE(SUM(CASE WHEN ${moment}>=? THEN 1 ELSE 0 END),0) monthly,
+        COALESCE(SUM(CASE WHEN ${moment}>=? THEN 1 ELSE 0 END),0) weekly
+      FROM orders WHERE captain_id=? AND status='completed'`,
+      periods.monthFrom, periods.last7DaysFrom, captain.id);
+    const photo = captain.profile_photo_visibility === 'public'
+      ? await this.db.one(`SELECT data_url FROM captain_documents
+          WHERE captain_id=? AND document_type='profile_photo' AND status='approved'
+            AND data_url<>'' AND (expires_at IS NULL OR expires_at>?)
+          ORDER BY created_at DESC,id DESC LIMIT 1`, captain.id, nowIso())
+      : null;
+    const visibleRating = `FROM ratings r JOIN orders o ON o.id=r.order_id
+      WHERE r.ratee_id=? AND o.captain_id=r.ratee_id AND o.status='completed'
+        AND ((SELECT COUNT(*) FROM ratings pair WHERE pair.order_id=r.order_id) >= 2
+          OR datetime(COALESCE(o.completed_at,o.updated_at,o.created_at), '+7 days') <= datetime(?))`;
+    const ratingAgg = await this.db.one(`SELECT COUNT(*) c, AVG(r.stars) avg ${visibleRating}`, captain.id, nowIso());
+    const ratings = (await this.db.all(`SELECT r.stars, r.tags, r.comment, r.created_at ${visibleRating}
+      ORDER BY r.created_at DESC, r.id DESC LIMIT 20`, captain.id, nowIso()))
+      .map((row) => {
+        let tags = [];
+        try { tags = JSON.parse(row.tags || '[]'); } catch { tags = []; }
+        return { stars: row.stars,
+          tags: (Array.isArray(tags) ? tags : []).filter((tag) => RATING_ALLOWED_TAGS.includes(tag)),
+          comment: row.comment || null, createdAt: row.created_at };
+      });
+    const history = await this.db.one(`SELECT MAX(level_index) max_level,
+        (SELECT COUNT(*) FROM rank_history h2 WHERE h2.captain_id=rank_history.captain_id
+          AND h2.level_index=(SELECT MAX(level_index) FROM rank_history h3 WHERE h3.captain_id=rank_history.captain_id)) reached
+      FROM rank_history WHERE captain_id=?`, captain.id);
+    const highestLevel = history?.max_level === null || history?.max_level === undefined
+      ? null : ACTIVITY_RANK_LEVELS.captain[history.max_level] || null;
+    return {
+      id: captain.id,
+      firstName: publicOfferCaptainName(captain.name),
+      profilePhotoDataUrl: photo?.data_url || null,
+      avatar3dId: captain.avatar3d_id || null,
+      activityRank: { level: rank.level, label: rank.label, levelIndex: rank.levelIndex,
+        completedOrders: rank.completedOrders, progressPercent: rank.progressPercent,
+        nextLevel: rank.nextLevel, ordersToNextLevel: rank.ordersToNextLevel },
+      completedOrders: { total: counts.total || 0, monthly: counts.monthly || 0, weekly: counts.weekly || 0 },
+      rating: { averageRating: (ratingAgg.c || 0) >= RATING_DISPLAY_MIN_COUNT
+          ? Math.round(Number(ratingAgg.avg || 0) * 100) / 100 : null,
+        ratingsCount: ratingAgg.c || 0 },
+      ratings,
+      highestActivityRank: highestLevel ? { level: highestLevel.key, label: highestLevel.label,
+        levelIndex: history.max_level, reachedCount: history.reached || 0 } : null,
+      timezone: 'Africa/Cairo',
+    };
   }
   async publicUser(user, options = {}) {
     if (!user) return null;
@@ -5289,6 +5406,8 @@ class ApiContext {
       rankingScore: statsRole === 'captain' ? captainScore(stats) : trust.score,
       rankingEligible: statsRole === 'captain' && (stats.effectiveCompletedOrders ?? stats.completedOrders) >= RANKING_MIN_COMPLETED,
       notificationPreferences: normalizeNotificationPreferences(user.notification_preferences),
+      profilePhotoVisibility: PROFILE_PHOTO_VISIBILITIES.includes(user.profile_photo_visibility) ? user.profile_photo_visibility : 'hidden',
+      avatar3dId: user.avatar3d_id || null,
       capabilities, banUntil: user.ban_until || null, banReason: user.ban_reason || null, closedAt: user.closed_at || null, forceProfileCompletion: Boolean(user.force_profile_completion),
     };
   }
@@ -6118,10 +6237,14 @@ class ApiContext {
       throw httpError(422, 'قيمة تعديل الرسوم غير صحيحة', 'fee_adjustment_amount_invalid');
     }
     const percent = Number(percentInput || 0);
-    const amount = ['reduce','fixed'].includes(mode) ? Number(body.amount || 0) : null;
+    // refund with an entered amount is a partial refund of exactly
+    // that amount (capped at the current fee); refund without an
+    // amount keeps the legacy full-fee meaning (Node parity).
+    const amount = ['reduce','fixed'].includes(mode) ? Number(body.amount || 0)
+      : mode === 'refund' && body.amount !== undefined && body.amount !== null ? Number(body.amount) : null;
     let reduction = currentFee;
     if (mode === 'percent') reduction = money((user.role === 'support' ? plan.originalFee : currentFee) * percent / 100);
-    if (['reduce','fixed'].includes(mode)) reduction = money(Math.min(currentFee, Math.max(0, amount)));
+    if (['reduce','fixed'].includes(mode) || (mode === 'refund' && amount !== null)) reduction = money(Math.min(currentFee, Math.max(0, amount)));
     const reliefCap = user.role === 'support' ? plan.supportMaxRelief : plan.originalFee;
     const remainingRelief = money(Math.max(0, reliefCap - plan.priorRelief));
     const maxReduction = money(Math.min(currentFee, remainingRelief));
@@ -7858,6 +7981,7 @@ class ApiContext {
       throw httpError(409, 'الكود لم يعد متاحًا');
     }
     await this.maybeGrantReferral(fresh.captain_id);
+    await this.recordCaptainRankHistory(fresh.captain_id, fresh.id);
     return { order: await this.getOrder(fresh.id), alreadyCompleted: false };
   }
   // Referral reward, Node parity: once the invited captain is verified
@@ -7909,7 +8033,7 @@ class ApiContext {
         JOIN captain_documents d2 ON d2.captain_id=? AND d2.document_type=d1.document_type
           AND d2.sha256=d1.sha256 AND d2.status NOT IN ('superseded','expired')
         WHERE d1.captain_id=? AND d1.status NOT IN ('superseded','expired')
-          AND d1.document_type IN ('national_id','driving_license')`,
+          AND d1.document_type IN ('national_id','national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license')`,
       referrer.id, captain.id)) {
       await add('shared_identity_document', `${doc.document_type}:${doc.sha256}`, 'high',
         { documentType: doc.document_type });
@@ -8957,6 +9081,7 @@ export async function handleRequest(request, env = {}) {
       g('DELETE FROM saved_passengers WHERE owner_id=?', [user.id]),
       g('DELETE FROM saved_addresses WHERE owner_id=?', [user.id]),
       g('DELETE FROM captain_documents WHERE captain_id=?', [user.id]),
+      g('DELETE FROM rank_history WHERE captain_id=?', [user.id]),
       g('DELETE FROM phone_verification_challenges WHERE user_id=?', [user.id]),
       g('DELETE FROM point_wallets WHERE captain_id=? AND balance=0', [user.id]),
       // C-20 counterparty-PII redaction whichever side deletes (Node parity).
@@ -8987,7 +9112,7 @@ export async function handleRequest(request, env = {}) {
         trust_order_suspension_reason=NULL,trust_probation_until=NULL,trust_restriction='none',
         trust_restriction_reason=NULL,phone_verified_at=NULL,phone_verification_status='unverified',
         multi_role_enabled=0,granted_roles=NULL,granted_role_expiries=NULL,active_role=NULL,
-        notification_preferences=NULL WHERE id=? AND status='active'`,
+        notification_preferences=NULL,profile_photo_visibility='hidden',avatar3d_id=NULL WHERE id=? AND status='active'`,
         [`deleted:${user.id}`, `deleted:${bytesToHex(crypto.getRandomValues(new Uint8Array(24)))}`, stamp, user.id]),
     ];
     const deleteResults = await ctx.db.batch(statements);
@@ -9020,7 +9145,7 @@ export async function handleRequest(request, env = {}) {
       e.code='captain_document_quota_exceeded';throw e;
     }
     const replaced=await ctx.db.all("SELECT id,status FROM captain_documents WHERE captain_id=? AND document_type=? AND status<>'superseded'",user.id,doc.type);
-    const requiredDocument=ctx.requiredCaptainDocuments(user.vehicle_type).includes(doc.type);
+    const requiredDocument=ctx.isRequiredCaptainDocumentType(user.vehicle_type,doc.type);
     const stamp=nowIso();
     // Guarded insert first: a concurrent upload of the same file wins once;
     // the loser inserts nothing and supersedes/un-verifies nothing. The
@@ -9069,7 +9194,7 @@ export async function handleRequest(request, env = {}) {
     const doc=await ctx.db.one('SELECT * FROM captain_documents WHERE id=? AND captain_id=?',ownDocument[1],user.id);
     if(!doc)throw httpError(404,'المستند غير موجود');
     const statements=[['DELETE FROM captain_documents WHERE id=? AND captain_id=?',[doc.id,user.id]]];
-    if(['approved','pending'].includes(doc.status)&&ctx.requiredCaptainDocuments(user.vehicle_type).includes(doc.document_type))statements.push(
+    if(['approved','pending'].includes(doc.status)&&ctx.isRequiredCaptainDocumentType(user.vehicle_type,doc.document_type))statements.push(
       ["UPDATE users SET verification_status='pending',verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL WHERE id=?",[user.id]],
       ["UPDATE offers SET status='rejected',updated_at=? WHERE captain_id=? AND status='pending'",[nowIso(),user.id]],
     );
@@ -9085,6 +9210,26 @@ export async function handleRequest(request, env = {}) {
     await ctx.db.run('UPDATE users SET notification_preferences=? WHERE id=?', JSON.stringify(preferences), user.id);
     await ctx.audit(user.id, 'user', user.id, 'notification_preferences_updated', { preferences });
     return json(request, 200, { notificationPreferences: preferences });
+  }
+  if (pathname === '/api/me/profile-presentation' && method === 'PATCH') {
+    ctx.requireRole(SWITCHABLE_ROLES);
+    const validated = validateProfilePresentationInput(body);
+    if (!validated.ok) throw httpError(422, 'اختيارات عرض البروفايل غير صحيحة', validated.code);
+    const patch = validated.patch;
+    const statements = [];
+    if (patch.profilePhotoVisibility !== undefined) {
+      statements.push(['UPDATE users SET profile_photo_visibility=? WHERE id=?', [patch.profilePhotoVisibility, user.id]]);
+    }
+    if (patch.avatar3dId !== undefined) {
+      statements.push(['UPDATE users SET avatar3d_id=? WHERE id=?', [patch.avatar3dId, user.id]]);
+    }
+    await ctx.db.batch(statements);
+    await ctx.audit(user.id, 'user', user.id, 'profile_presentation_updated', { ...patch });
+    const fresh = await ctx.db.one('SELECT profile_photo_visibility, avatar3d_id FROM users WHERE id=?', user.id);
+    return json(request, 200, { profilePresentation: {
+      profilePhotoVisibility: PROFILE_PHOTO_VISIBILITIES.includes(fresh.profile_photo_visibility)
+        ? fresh.profile_photo_visibility : 'hidden',
+      avatar3dId: fresh.avatar3d_id || null } });
   }
   if (pathname === '/api/me/notifications' && method === 'GET') {
     ctx.requireRole(SWITCHABLE_ROLES);
@@ -9662,7 +9807,7 @@ export async function handleRequest(request, env = {}) {
       // and the earnings summary below is captain-only.
       where.push('id IN (SELECT id FROM orders WHERE captain_id=? UNION SELECT order_id FROM offers WHERE captain_id=?)');
       params.push(user.id, user.id);
-    } else if (!(user.role === 'admin' && await ctx.hasCap('orders.view'))) {
+    } else if (!(['admin', 'developer'].includes(user.role) && await ctx.hasCap('orders.view'))) {
       // Staff mode (Node parity): only this account's OWN orders under
       // either hat, so an active order stays first after switching to
       // support/developer; no earnings summary in staff mode.
@@ -10927,6 +11072,18 @@ export async function handleRequest(request, env = {}) {
     });
   }
 
+  const captainProfile = pathname.match(/^\/api\/captains\/([^/]+)\/profile$/);
+  if (method === 'GET' && captainProfile) {
+    await rateLimit(ctx, request, 'public-captain-profile', user?.id || '');
+    let captainId = captainProfile[1];
+    try { captainId = decodeURIComponent(captainId); } catch { /* malformed id matches nobody */ }
+    const captain = await ctx.db.one('SELECT * FROM users WHERE id=?', captainId);
+    if (!captain || captain.status !== 'active' || captain.deleted_at || captain.closed_at
+      || !hasGrantedRole(captain, 'captain')) {
+      throw httpError(404, 'الكابتن غير موجود', 'captain_not_found');
+    }
+    return json(request, 200, { captain: await ctx.publicCaptainProfile(captain) });
+  }
   if (method === 'GET' && pathname === '/api/rankings/captains') {
     await rateLimit(ctx, request, 'public-rankings', user?.id || '');
     const cache = rankingsCacheFor(env.DB);
@@ -11993,7 +12150,8 @@ export async function handleRequest(request, env = {}) {
       const legacyReference = `fee_adjustment:${key}`;
       const operation = { operation: 'fee_adjustment', mode,
         percent: mode === 'percent' ? percent : null,
-        amount: ['reduce','fixed'].includes(mode) ? Number(body.amount || 0) : null,
+        amount: ['reduce','fixed'].includes(mode) ? Number(body.amount || 0)
+          : mode === 'refund' && body.amount !== undefined && body.amount !== null ? Number(body.amount) : null,
         reason, managerNote: managerNote || null, by: user.id, orderId: order.id,
         type: mode === 'refund' ? 'fee_refund' : mode === 'waive' ? 'fee_waiver' : 'fee_reduction' };
       if (ctx.assertFeeAdjustmentIdempotency(await findLedgerByIdempotencyKey(ctx.db, 'fee_adjustment', key), operation)) {
@@ -12825,7 +12983,21 @@ export async function handleRequest(request, env = {}) {
           payload.users = await Promise.all(sliced.page.map((u) => ctx.actorUserView(user, u, { list: true })));
           payload.pagination = { users: sliced.pagination };
         } else {
-          const rows = await ctx.db.all(`SELECT * FROM orders ${ordersPage.cursor ? 'WHERE (created_at<? OR (created_at=? AND id<?))' : ''}
+          // Support scope (Node parity): without orders.view, support
+          // sees only orders linked to its visible complaints
+          // (assigned to it, or unassigned and open), never every
+          // order in a limited DTO. Admin/developer with orders.view
+          // keep the full list.
+          const supportOrdersScope = user.role === 'support' && !dashCaps.has('orders.view');
+          const rows = supportOrdersScope
+            ? (dashCaps.has('complaints.view') ? await ctx.db.all(`SELECT * FROM orders
+                WHERE id IN (SELECT order_id FROM complaints WHERE order_id IS NOT NULL
+                  AND (assigned_to=? OR (assigned_to IS NULL AND status IN ('open','reviewing'))))
+                ${ordersPage.cursor ? 'AND (created_at<? OR (created_at=? AND id<?))' : ''}
+                ORDER BY created_at DESC, id DESC LIMIT ?`,
+                user.id,
+                ...(ordersPage.cursor ? [ordersPage.cursor[0], ordersPage.cursor[0], ordersPage.cursor[1]] : []), ordersPage.limit + 1) : [])
+            : await ctx.db.all(`SELECT * FROM orders ${ordersPage.cursor ? 'WHERE (created_at<? OR (created_at=? AND id<?))' : ''}
             ORDER BY created_at DESC, id DESC LIMIT ?`,
             ...(ordersPage.cursor ? [ordersPage.cursor[0], ordersPage.cursor[0], ordersPage.cursor[1]] : []), ordersPage.limit + 1);
           const sliced = pageSlice(rows, ordersPage.limit, (o) => [o.created_at, o.id]);

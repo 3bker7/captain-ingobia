@@ -85,11 +85,11 @@ const ADMIN_STATS_CACHE_TTL_MS = 5000;
 // sessions, support pagination, or fee accounting. It still does not prove
 // the d1_migrations ledger, CHECK/FK definitions, or data integrity; those
 // require the read-only reconciliation in docs/DEPLOYMENT.md.
-const READINESS_TABLES = ["users","auth_identities","sessions","orders","saved_passengers","saved_addresses","offers","safety_violations","negotiation_usage","point_wallets","negotiation_point_uses","point_purchases","ledger","audit_log","notifications","ratings","complaints","fee_tiers","referral_rewards","fraud_flags","account_risk_signals","provider_events","phone_verification_challenges","push_devices","notification_deliveries","consent_records","captain_documents","trust_incidents","coupons","coupon_redemptions","delivery_confirmation_codes","rate_limit_counters","capability_grants","support_threads","support_messages","fee_exemptions","fee_exemption_uses","system_settings","support_thread_events","team_task_sessions","deleted_identity_hashes"];
+const READINESS_TABLES = ["users","auth_identities","sessions","orders","saved_passengers","saved_addresses","offers","safety_violations","negotiation_usage","point_wallets","negotiation_point_uses","point_purchases","ledger","audit_log","notifications","ratings","complaints","fee_tiers","referral_rewards","fraud_flags","account_risk_signals","provider_events","phone_verification_challenges","push_devices","notification_deliveries","consent_records","captain_documents","trust_incidents","coupons","coupon_redemptions","delivery_confirmation_codes","rate_limit_counters","capability_grants","support_threads","support_messages","fee_exemptions","fee_exemption_uses","system_settings","support_thread_events","team_task_sessions","deleted_identity_hashes","rank_history"];
 // Full column contract from worker/schema.sql (DB-05): every table/column
 // the code depends on, not a hand-picked subset.
 const READINESS_COLUMNS = {
-  users: ["id","role","name","phone","email","password_hash","status","verification_status","vehicle_type","vehicle_plate","gender","order_suspended_until","suspension_reason","trust_order_suspended_until","trust_order_suspension_reason","verification_document_reference","verification_note","verification_reviewed_at","verification_reviewed_by","referral_code","referred_by","fee_exempt_orders","fare_credit_balance","phone_verified_at","phone_verification_status","deleted_at","trust_probation_until","trust_restriction","trust_restriction_reason","multi_role_enabled","granted_roles","granted_role_expiries","active_role","ban_until","ban_reason","closed_at","force_profile_completion","notification_preferences","created_at"],
+  users: ["id","role","name","phone","email","password_hash","status","verification_status","vehicle_type","vehicle_plate","gender","order_suspended_until","suspension_reason","trust_order_suspended_until","trust_order_suspension_reason","verification_document_reference","verification_note","verification_reviewed_at","verification_reviewed_by","referral_code","referred_by","fee_exempt_orders","fare_credit_balance","phone_verified_at","phone_verification_status","deleted_at","trust_probation_until","trust_restriction","trust_restriction_reason","multi_role_enabled","granted_roles","granted_role_expiries","active_role","ban_until","ban_reason","closed_at","force_profile_completion","notification_preferences","profile_photo_visibility","avatar3d_id","created_at"],
   auth_identities: ["provider","subject","user_id","email","created_at","updated_at"],
   sessions: ["token_hash","user_id","expires_at","created_at","active_role","last_seen_at","refresh_hash","prev_refresh_hash","refresh_expires_at","device_label","revoked_at","session_id"],
   orders: ["id","customer_id","captain_id","type","place_name","pickup_address","dropoff_address","pickup_lat","pickup_lng","dropoff_lat","dropoff_lng","pickup_pin_confirmed","dropoff_pin_confirmed","pickup_accuracy","dropoff_accuracy","details","quantity","notes","purchase_estimate","proposed_fare","final_fare","passenger_count","vehicle_preference","ride_vehicle_type","stops","preferred_captain_gender","passenger_gender","passenger_relationship","passenger_name","passenger_phone","recipient_name","recipient_phone","actual_purchase_amount","invoice_data","substitute_text","approved_purchase_limit","approved_substitute_text","price_approval_status","status","promised_minutes","platform_fee","standard_platform_fee","fee_exempt_applied","fare_credit_applied","cancelled_by","pre_dispute_status","idempotency_key","creation_fingerprint","assignment_token","cancellation_token","completion_token","cancellation_reason","cancellation_category","cancelled_at","created_at","updated_at","completed_at"],
@@ -130,6 +130,7 @@ const READINESS_COLUMNS = {
   support_thread_events: ["id","thread_id","actor_id","actor_role","event_type","from_status","to_status","assignee_id","cycle_no","metadata","created_at"],
   team_task_sessions: ["id","user_id","title","category","thread_id","order_id","status","started_at","last_resumed_at","paused_at","closed_at","closed_by","accumulated_seconds","note","idempotency_key","created_at","updated_at"],
   deleted_identity_hashes: ["identity_hash","reason","restricted_until","created_at","updated_at"],
+  rank_history: ["id","captain_id","order_id","level","level_index","weighted_orders","created_at"],
 };
 // Named-index contract: normalized CREATE INDEX signature (table, columns
 // in order with direction, UNIQUE, partial predicate). A same-named index
@@ -197,6 +198,7 @@ const READINESS_INDEX_DEFS = {
   idx_push_devices_user: "createindexidx_push_devices_useronpush_devices(user_id,status)",
   idx_rate_limit_counters_reset: "createindexidx_rate_limit_counters_resetonrate_limit_counters(reset_at)",
   idx_ratings_ratee: "createindexidx_ratings_rateeonratings(ratee_id)",
+  idx_rank_history_captain_created: "createindexidx_rank_history_captain_createdonrank_history(captain_id,created_atdesc,iddesc)",
   idx_ratings_ratee_rater: "createindexidx_ratings_ratee_rateronratings(ratee_id,rater_id)",
   idx_referral_rewards_grant_token: "createuniqueindexidx_referral_rewards_grant_tokenonreferral_rewards(grant_token)wheregrant_tokenisnotnull",
   idx_referral_rewards_status_referrer: "createindexidx_referral_rewards_status_referreronreferral_rewards(status,referrer_id,created_atdesc)",
@@ -406,7 +408,7 @@ const RATE_LIMITS = {
   admin: { limit: 300, windowMs: 15 * 60 * 1000 },
   'delivery-code': { limit: 15, windowMs: 15 * 60 * 1000 },
   'delivery-code-verify': { limit: 15, windowMs: 15 * 60 * 1000 },
-  'captain-document-upload': { limit: 12, windowMs: 60 * 60 * 1000 },
+  'captain-document-upload': { limit: 24, windowMs: 60 * 60 * 1000 },
   'coupon-redeem': { limit: 10, windowMs: 15 * 60 * 1000 },
   complaint: { limit: 10, windowMs: 60 * 60 * 1000 },
   'fcm-device': { limit: 30, windowMs: 60 * 60 * 1000 },
@@ -423,6 +425,7 @@ const RATE_LIMITS = {
   // C-11: public unauthenticated reads are rate-limited too; rankings
   // and readiness are additionally served from short caches below.
   'public-rankings': { limit: 120, windowMs: 15 * 60 * 1000 },
+  'public-captain-profile': { limit: 60, windowMs: 15 * 60 * 1000 },
   'public-config': { limit: 120, windowMs: 15 * 60 * 1000 },
   'public-health': { limit: 600, windowMs: 15 * 60 * 1000 },
   // C-18: failed webhook signatures charge this separate bucket, so a
@@ -926,6 +929,8 @@ function initDb(dbPath, options = {}) {
       phone_verified_at TEXT, phone_verification_status TEXT NOT NULL DEFAULT 'unverified', deleted_at TEXT, trust_probation_until TEXT, trust_restriction TEXT NOT NULL DEFAULT 'none', trust_restriction_reason TEXT,
       multi_role_enabled INTEGER NOT NULL DEFAULT 0 CHECK(multi_role_enabled IN (0,1)), granted_roles TEXT, granted_role_expiries TEXT, active_role TEXT CHECK(active_role IS NULL OR active_role IN ('customer','captain','admin','support','developer')),
       notification_preferences TEXT,
+      profile_photo_visibility TEXT NOT NULL DEFAULT 'hidden' CHECK(profile_photo_visibility IN ('public','hidden')),
+      avatar3d_id TEXT,
       created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS auth_identities (
@@ -1063,12 +1068,19 @@ function initDb(dbPath, options = {}) {
       UNIQUE(user_id,document,version)
     );
     CREATE TABLE IF NOT EXISTS captain_documents (
-      id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id), document_type TEXT NOT NULL CHECK(document_type IN ('national_id','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit')),
+      id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id), document_type TEXT NOT NULL CHECK(document_type IN ('national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit','profile_photo','national_id')),
       file_name TEXT, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
       data_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','superseded','expired')), review_note TEXT,
       reviewed_by TEXT, reviewed_at TEXT, expires_at TEXT, superseded_at TEXT,
       image_width INTEGER, image_height INTEGER, image_destroyed_at TEXT, image_destroyed_reason TEXT,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS rank_history (
+      id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id),
+      order_id TEXT UNIQUE REFERENCES orders(id),
+      level TEXT NOT NULL, level_index INTEGER NOT NULL CHECK(level_index >= 0),
+      weighted_orders REAL NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS fee_tiers (
       id TEXT PRIMARY KEY, min_fare REAL NOT NULL, max_fare REAL, fee REAL NOT NULL,
@@ -1174,7 +1186,7 @@ function initDb(dbPath, options = {}) {
   }
   const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   for (const [name, definition] of [
-    ['gender', "TEXT CHECK(gender IS NULL OR gender IN ('male','female'))"], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'], ['trust_order_suspended_until', 'TEXT'], ['trust_order_suspension_reason', 'TEXT'], ['phone_verified_at','TEXT'], ['phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"], ['verification_document_reference','TEXT'], ['verification_note','TEXT'], ['verification_reviewed_at','TEXT'], ['verification_reviewed_by','TEXT'], ['deleted_at','TEXT'], ['trust_probation_until','TEXT'], ['trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['trust_restriction_reason','TEXT'], ['multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['granted_roles','TEXT'], ['granted_role_expiries','TEXT'], ['active_role','TEXT'], ['fare_credit_balance',"REAL NOT NULL DEFAULT 0"], ['notification_preferences','TEXT'],
+    ['gender', "TEXT CHECK(gender IS NULL OR gender IN ('male','female'))"], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'], ['trust_order_suspended_until', 'TEXT'], ['trust_order_suspension_reason', 'TEXT'], ['phone_verified_at','TEXT'], ['phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"], ['verification_document_reference','TEXT'], ['verification_note','TEXT'], ['verification_reviewed_at','TEXT'], ['verification_reviewed_by','TEXT'], ['deleted_at','TEXT'], ['trust_probation_until','TEXT'], ['trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['trust_restriction_reason','TEXT'], ['multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['granted_roles','TEXT'], ['granted_role_expiries','TEXT'], ['active_role','TEXT'], ['fare_credit_balance',"REAL NOT NULL DEFAULT 0"], ['notification_preferences','TEXT'], ['profile_photo_visibility',"TEXT NOT NULL DEFAULT 'hidden' CHECK(profile_photo_visibility IN ('public','hidden'))"], ['avatar3d_id','TEXT'],
   ]) {
     if (!userColumns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
   }
@@ -1233,6 +1245,41 @@ function initDb(dbPath, options = {}) {
     ['checkout_url','TEXT'], ['expires_at','TEXT'], ['confirmed_at','TEXT'],
     ['transfer_reference','TEXT'], ['status_reason','TEXT'], ['refunded_at','TEXT'], ['disputed_at','TEXT'], ['fulfillment_token','TEXT'],
   ]) if (!purchaseColumns.includes(name)) db.exec(`ALTER TABLE point_purchases ADD COLUMN ${name} ${definition}`);
+  // Widen the captain_documents document_type CHECK on a pre-0043 local
+  // DB: CREATE TABLE IF NOT EXISTS cannot change it, and SQLite has no
+  // ALTER for CHECKs, so rebuild preserving every row (migration 0043).
+  try {
+    const docTableSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='captain_documents'").get()?.sql || '';
+    if (docTableSql && !docTableSql.includes('national_id_front')) {
+      db.exec(`
+        PRAGMA foreign_keys=OFF;
+        CREATE TABLE captain_documents_new (
+          id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id),
+          document_type TEXT NOT NULL CHECK(document_type IN ('national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit','profile_photo','national_id')),
+          file_name TEXT, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
+          data_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','superseded','expired')), review_note TEXT,
+          reviewed_by TEXT, reviewed_at TEXT, expires_at TEXT, superseded_at TEXT,
+          image_width INTEGER, image_height INTEGER, image_destroyed_at TEXT, image_destroyed_reason TEXT,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        INSERT INTO captain_documents_new
+          (id,captain_id,document_type,file_name,mime_type,size_bytes,sha256,data_url,status,
+           review_note,reviewed_by,reviewed_at,expires_at,superseded_at,image_width,image_height,
+           image_destroyed_at,image_destroyed_reason,created_at,updated_at)
+        SELECT id,captain_id,document_type,file_name,mime_type,size_bytes,sha256,data_url,status,
+           review_note,reviewed_by,reviewed_at,expires_at,superseded_at,image_width,image_height,
+           image_destroyed_at,image_destroyed_reason,created_at,updated_at
+        FROM captain_documents;
+        DROP TABLE captain_documents;
+        ALTER TABLE captain_documents_new RENAME TO captain_documents;
+        CREATE INDEX IF NOT EXISTS idx_captain_documents_captain
+          ON captain_documents(captain_id,status,created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_captain_documents_created_id
+          ON captain_documents(created_at DESC, id DESC);
+        PRAGMA foreign_keys=ON;
+      `);
+    }
+  } catch { /* readiness surfaces a still-narrow document CHECK via upload failures */ }
   // Repair stale same-named indexes (Node parity with Worker): CREATE IF
   // NOT EXISTS cannot fix an older shorter definition; drop differing
   // contract indexes so the block below recreates them correctly.
@@ -1297,6 +1344,8 @@ function initDb(dbPath, options = {}) {
     CREATE INDEX IF NOT EXISTS idx_ledger_user_created ON ledger(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_ledger_order ON ledger(order_id);
     CREATE INDEX IF NOT EXISTS idx_ratings_ratee ON ratings(ratee_id);
+    CREATE INDEX IF NOT EXISTS idx_rank_history_captain_created ON rank_history(captain_id, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_rank_history_captain_level ON rank_history(captain_id, level_index DESC);
     CREATE INDEX IF NOT EXISTS idx_complaints_status_created ON complaints(status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_offers_captain_order ON offers(captain_id, order_id);
     CREATE INDEX IF NOT EXISTS idx_offers_pending_expiry ON offers(status, expires_at);
@@ -2863,6 +2912,12 @@ function createApp(options = {}) {
     };
     return [...(byVehicle[vehicle] || domain.CAPTAIN_DOCUMENT_TYPES)];
   }
+  // A legacy national_id row/upload counts as the required front, so it
+  // resets verification on upload/delete/expiry exactly like the front.
+  function isRequiredCaptainDocumentType(vehicleType, type) {
+    const canonical = domain.CAPTAIN_LEGACY_DOCUMENT_ALIASES[type] || type;
+    return requiredCaptainDocuments(vehicleType).includes(canonical);
+  }
   // Event-driven image destruction (no invented day-count retention):
   // a superseded or expired document's image is destroyed as soon as the
   // transition is observed; only metadata + an audit record without any
@@ -2894,7 +2949,7 @@ function createApp(options = {}) {
       if (!changed.changes) continue;
       audit(null, 'captain_document', doc.id, 'expired', { captainId: doc.captain_id, documentType: doc.document_type, expiresAt: doc.expires_at });
       const captain = one('SELECT verification_status,vehicle_type FROM users WHERE id=?', doc.captain_id);
-      const requiredDocument = captain && requiredCaptainDocuments(captain.vehicle_type).includes(doc.document_type);
+      const requiredDocument = captain && isRequiredCaptainDocumentType(captain.vehicle_type, doc.document_type);
       if (requiredDocument && captain?.verification_status === 'verified') {
         run("UPDATE users SET verification_status='pending',verification_note=?,verification_reviewed_at=NULL,verification_reviewed_by=NULL WHERE id=? AND verification_status='verified'",
           'انتهت صلاحية مستند تحقق مطلوب؛ ارفع نسخة حديثة للمراجعة', doc.captain_id);
@@ -2913,10 +2968,16 @@ function createApp(options = {}) {
     const rows = all('SELECT * FROM captain_documents WHERE captain_id=? ORDER BY created_at DESC,id DESC', captain.id);
     const current = {};
     for (const row of rows) if (row.status !== 'superseded' && !current[row.document_type]) current[row.document_type] = row;
-    const missing = required.filter((type) => current[type]?.status !== 'approved');
+    // Legacy national_id counts as the front only while no explicit front
+    // row exists; an explicit front (pending/rejected/expired) takes over.
+    const effective = { ...current };
+    for (const [legacy, canonical] of Object.entries(domain.CAPTAIN_LEGACY_DOCUMENT_ALIASES)) {
+      if (!effective[canonical] && current[legacy]) effective[canonical] = current[legacy];
+    }
+    const missing = required.filter((type) => effective[type]?.status !== 'approved');
     const optional = [...domain.CAPTAIN_OPTIONAL_DOCUMENT_TYPES];
     return { required, optional, current, missing, complete: missing.length === 0,
-      statuses: Object.fromEntries(required.map((type) => [type, current[type]?.status || 'missing'])),
+      statuses: Object.fromEntries(required.map((type) => [type, effective[type]?.status || 'missing'])),
       optionalStatuses: Object.fromEntries(optional.map((type) => [type, current[type]?.status || 'missing'])) };
   }
   function assertCaptainDocumentsApproved(captain) {
@@ -2927,6 +2988,84 @@ function createApp(options = {}) {
       throw e;
     }
     return state;
+  }
+  // Activity-rank history: recorded when the captain's activity level
+  // CHANGES after a completed order. Tracking starts at this feature's
+  // deployment (migration 0043): the first completion afterwards records
+  // the then-current level as the baseline row, and nothing is backfilled
+  // for earlier orders. The insert is one atomic statement gated on the
+  // latest recorded level, and order_id is UNIQUE, so a completion retry
+  // or repair can never double-record.
+  function recordCaptainRankHistory(captainId, orderId) {
+    const rank = domain.activityRank(userStats(captainId, 'captain'), 'captain');
+    run(`INSERT OR IGNORE INTO rank_history(id,captain_id,order_id,level,level_index,weighted_orders,created_at)
+      SELECT ?,?,?,?, ?,?,?
+      WHERE COALESCE((SELECT level_index FROM rank_history WHERE captain_id=?
+        ORDER BY created_at DESC,id DESC LIMIT 1), -1) <> ?`,
+      id('rank'), captainId, orderId, rank.level, rank.levelIndex, rank.weightedOrders, nowIso(),
+      captainId, rank.levelIndex);
+  }
+  // Public captain profile: strict allowlist DTO. First name only; the
+  // profile photo leaves only when the owner set visibility='public' AND
+  // the profile_photo document is approved (and unexpired); ratings are
+  // the revealed ones only (both rated, or the 7-day blind window passed)
+  // with no rater identity; the average follows the existing fairness
+  // rule (hidden below RATING_DISPLAY_MIN_COUNT visible ratings).
+  // Completed-order periods are Africa/Cairo: monthly = calendar month
+  // to date, weekly = last 7 Cairo days (same periods as earnings).
+  function publicCaptainProfile(captain) {
+    const stats = userStats(captain.id, 'captain');
+    const rank = domain.activityRank(stats, 'captain');
+    const periods = domain.cairoEarningsPeriods();
+    const moment = 'COALESCE(completed_at, updated_at)';
+    const counts = one(`SELECT COUNT(*) total,
+        COALESCE(SUM(CASE WHEN ${moment}>=? THEN 1 ELSE 0 END),0) monthly,
+        COALESCE(SUM(CASE WHEN ${moment}>=? THEN 1 ELSE 0 END),0) weekly
+      FROM orders WHERE captain_id=? AND status='completed'`,
+      periods.monthFrom, periods.last7DaysFrom, captain.id);
+    const photo = captain.profile_photo_visibility === 'public'
+      ? one(`SELECT data_url FROM captain_documents
+          WHERE captain_id=? AND document_type='profile_photo' AND status='approved'
+            AND data_url<>'' AND (expires_at IS NULL OR expires_at>?)
+          ORDER BY created_at DESC,id DESC LIMIT 1`, captain.id, nowIso())
+      : null;
+    const visibleRating = `FROM ratings r JOIN orders o ON o.id=r.order_id
+      WHERE r.ratee_id=? AND o.captain_id=r.ratee_id AND o.status='completed'
+        AND ((SELECT COUNT(*) FROM ratings pair WHERE pair.order_id=r.order_id) >= 2
+          OR datetime(COALESCE(o.completed_at,o.updated_at,o.created_at), '+7 days') <= datetime(?))`;
+    const ratingAgg = one(`SELECT COUNT(*) c, AVG(r.stars) avg ${visibleRating}`, captain.id, nowIso());
+    const ratings = all(`SELECT r.stars, r.tags, r.comment, r.created_at ${visibleRating}
+      ORDER BY r.created_at DESC, r.id DESC LIMIT 20`, captain.id, nowIso())
+      .map((row) => {
+        let tags = [];
+        try { tags = JSON.parse(row.tags || '[]'); } catch { tags = []; }
+        return { stars: row.stars,
+          tags: (Array.isArray(tags) ? tags : []).filter((tag) => domain.RATING_ALLOWED_TAGS.includes(tag)),
+          comment: row.comment || null, createdAt: row.created_at };
+      });
+    const history = one(`SELECT MAX(level_index) max_level,
+        (SELECT COUNT(*) FROM rank_history h2 WHERE h2.captain_id=rank_history.captain_id
+          AND h2.level_index=(SELECT MAX(level_index) FROM rank_history h3 WHERE h3.captain_id=rank_history.captain_id)) reached
+      FROM rank_history WHERE captain_id=?`, captain.id);
+    const highestLevel = history?.max_level === null || history?.max_level === undefined
+      ? null : domain.ACTIVITY_RANK_LEVELS.captain[history.max_level] || null;
+    return {
+      id: captain.id,
+      firstName: domain.publicOfferCaptainName(captain.name),
+      profilePhotoDataUrl: photo?.data_url || null,
+      avatar3dId: captain.avatar3d_id || null,
+      activityRank: { level: rank.level, label: rank.label, levelIndex: rank.levelIndex,
+        completedOrders: rank.completedOrders, progressPercent: rank.progressPercent,
+        nextLevel: rank.nextLevel, ordersToNextLevel: rank.ordersToNextLevel },
+      completedOrders: { total: counts.total || 0, monthly: counts.monthly || 0, weekly: counts.weekly || 0 },
+      rating: { averageRating: (ratingAgg.c || 0) >= domain.RATING_DISPLAY_MIN_COUNT
+          ? Math.round(Number(ratingAgg.avg || 0) * 100) / 100 : null,
+        ratingsCount: ratingAgg.c || 0 },
+      ratings,
+      highestActivityRank: highestLevel ? { level: highestLevel.key, label: highestLevel.label,
+        levelIndex: history.max_level, reachedCount: history.reached || 0 } : null,
+      timezone: 'Africa/Cairo',
+    };
   }
   function publicUser(user, options = {}) {
     if (!user) return null;
@@ -2957,6 +3096,8 @@ function createApp(options = {}) {
       rankingScore: statsRole === 'captain' ? domain.captainScore(stats) : trust.score,
       rankingEligible: statsRole === 'captain' && (stats.effectiveCompletedOrders ?? stats.completedOrders) >= domain.RANKING_MIN_COMPLETED,
       notificationPreferences: domain.normalizeNotificationPreferences(user.notification_preferences),
+      profilePhotoVisibility: domain.PROFILE_PHOTO_VISIBILITIES.includes(user.profile_photo_visibility) ? user.profile_photo_visibility : 'hidden',
+      avatar3dId: user.avatar3d_id || null,
       capabilities: capabilitiesFor({ ...user, role: activeRole }), banUntil: user.ban_until || null, banReason: user.ban_reason || null, closedAt: user.closed_at || null, forceProfileCompletion: Boolean(user.force_profile_completion),
     };
   }
@@ -3721,10 +3862,15 @@ function createApp(options = {}) {
       throw httpError(422, 'قيمة تعديل الرسوم غير صحيحة', 'fee_adjustment_amount_invalid');
     }
     const percent = Number(percentInput || 0);
-    const amount = ['reduce','fixed'].includes(mode) ? Number(body.amount || 0) : null;
+    // refund with an entered amount is a partial refund of exactly
+    // that amount (capped at the current fee); refund without an
+    // amount keeps the legacy full-fee meaning. The UI always sends
+    // an amount for refund, so what staff type is what happens.
+    const amount = ['reduce','fixed'].includes(mode) ? Number(body.amount || 0)
+      : mode === 'refund' && body.amount !== undefined && body.amount !== null ? Number(body.amount) : null;
     let reduction = currentFee;
     if (mode === 'percent') reduction = domain.money((user.role === 'support' ? plan.originalFee : currentFee) * percent / 100);
-    if (['reduce','fixed'].includes(mode)) reduction = domain.money(Math.min(currentFee, Math.max(0, amount)));
+    if (['reduce','fixed'].includes(mode) || (mode === 'refund' && amount !== null)) reduction = domain.money(Math.min(currentFee, Math.max(0, amount)));
     const reliefCap = user.role === 'support' ? plan.supportMaxRelief : plan.originalFee;
     const remainingRelief = domain.money(Math.max(0, reliefCap - plan.priorRelief));
     const maxReduction = domain.money(Math.min(currentFee, remainingRelief));
@@ -5238,6 +5384,7 @@ function createApp(options = {}) {
     notify(captain.id, 'اكتمل الطلب', `صافي أجرتك ${domain.money(order.final_fare - chargedFee)} جنيهًا بعد رسوم المنصة.`, order.id);
     notify(customer.id, 'اكتمل الطلب', 'تم تأكيد التسليم بالكود واكتمل الطلب.', order.id);
     maybeGrantReferral(captain.id);
+    recordCaptainRankHistory(captain.id, order.id);
     return getOrder(order.id);
   }
   // Referral reward, Node parity with Worker: once the invited captain is
@@ -5290,7 +5437,7 @@ function createApp(options = {}) {
         JOIN captain_documents d2 ON d2.captain_id=? AND d2.document_type=d1.document_type
           AND d2.sha256=d1.sha256 AND d2.status NOT IN ('superseded','expired')
         WHERE d1.captain_id=? AND d1.status NOT IN ('superseded','expired')
-          AND d1.document_type IN ('national_id','driving_license')`,
+          AND d1.document_type IN ('national_id','national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license')`,
       referrer.id, captain.id)) {
       add('shared_identity_document', `${doc.document_type}:${doc.sha256}`, 'high',
         { documentType: doc.document_type });
@@ -6212,6 +6359,7 @@ function createApp(options = {}) {
         run('DELETE FROM saved_passengers WHERE owner_id=?',user.id);
         run('DELETE FROM saved_addresses WHERE owner_id=?',user.id);
         run('DELETE FROM captain_documents WHERE captain_id=?',user.id);
+        run('DELETE FROM rank_history WHERE captain_id=?',user.id);
         run('DELETE FROM phone_verification_challenges WHERE user_id=?',user.id);
         run('DELETE FROM point_wallets WHERE captain_id=? AND balance=0',user.id);
         // C-20 counterparty-PII redaction, whichever side deletes: exact
@@ -6237,7 +6385,7 @@ function createApp(options = {}) {
           vehicle_type=NULL,vehicle_plate=NULL,gender=NULL,verification_document_reference=NULL,verification_note=NULL,
           verification_reviewed_at=NULL,verification_reviewed_by=NULL,referral_code=NULL,referred_by=NULL,
           order_suspended_until=NULL,suspension_reason=NULL,trust_order_suspended_until=NULL,trust_order_suspension_reason=NULL,trust_probation_until=NULL,trust_restriction='none',trust_restriction_reason=NULL,
-          phone_verified_at=NULL,phone_verification_status='unverified',multi_role_enabled=0,granted_roles=NULL,granted_role_expiries=NULL,active_role=NULL,notification_preferences=NULL WHERE id=? AND status='active'`,
+          phone_verified_at=NULL,phone_verification_status='unverified',multi_role_enabled=0,granted_roles=NULL,granted_role_expiries=NULL,active_role=NULL,notification_preferences=NULL,profile_photo_visibility='hidden',avatar3d_id=NULL WHERE id=? AND status='active'`,
           `deleted:${user.id}`,`deleted:${crypto.randomBytes(24).toString('hex')}`,nowIso(),user.id);
         audit(user.id,'user',user.id,'account_deleted_anonymized',{retained:'order_financial_audit_records',ordersRedacted,pendingOffersRejected});
       });
@@ -6274,7 +6422,7 @@ function createApp(options = {}) {
         destroyCaptainDocumentImages(user.id);
         run(`INSERT INTO captain_documents(id,captain_id,document_type,file_name,mime_type,size_bytes,sha256,data_url,status,image_width,image_height,created_at,updated_at)
              VALUES(?,?,?,?,?,?,?,?, 'pending',?,?,?,?)`,docId,user.id,doc.type,doc.fileName,doc.mimeType,doc.sizeBytes,doc.sha256,doc.dataUrl,doc.width,doc.height,nowIso(),nowIso());
-        if (requiredCaptainDocuments(user.vehicle_type).includes(doc.type)) {
+        if (isRequiredCaptainDocumentType(user.vehicle_type, doc.type)) {
           run("UPDATE users SET verification_status='pending',verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL WHERE id=?",user.id);
           invalidatePendingCaptainOffers(user.id);
         }
@@ -6303,7 +6451,7 @@ function createApp(options = {}) {
       if(!doc) throw httpError(404,'المستند غير موجود');
       tx(()=>{
         run('DELETE FROM captain_documents WHERE id=? AND captain_id=?',doc.id,user.id);
-        if (['approved','pending'].includes(doc.status) && requiredCaptainDocuments(user.vehicle_type).includes(doc.document_type)) {
+        if (['approved','pending'].includes(doc.status) && isRequiredCaptainDocumentType(user.vehicle_type, doc.document_type)) {
           run("UPDATE users SET verification_status='pending',verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL WHERE id=?",user.id);
           invalidatePendingCaptainOffers(user.id);
         }
@@ -6319,6 +6467,26 @@ function createApp(options = {}) {
       run('UPDATE users SET notification_preferences=? WHERE id=?', JSON.stringify(preferences), user.id);
       audit(user.id, 'user', user.id, 'notification_preferences_updated', { preferences });
       return sendJson(res, 200, { notificationPreferences: preferences });
+    }
+    if (pathname === '/api/me/profile-presentation' && method === 'PATCH') {
+      requireRole(user, SWITCHABLE_ROLES);
+      const validated = domain.validateProfilePresentationInput(body);
+      if (!validated.ok) throw httpError(422, 'اختيارات عرض البروفايل غير صحيحة', validated.code);
+      const patch = validated.patch;
+      tx(() => {
+        if (patch.profilePhotoVisibility !== undefined) {
+          run('UPDATE users SET profile_photo_visibility=? WHERE id=?', patch.profilePhotoVisibility, user.id);
+        }
+        if (patch.avatar3dId !== undefined) {
+          run('UPDATE users SET avatar3d_id=? WHERE id=?', patch.avatar3dId, user.id);
+        }
+        audit(user.id, 'user', user.id, 'profile_presentation_updated', { ...patch });
+      });
+      const fresh = one('SELECT profile_photo_visibility, avatar3d_id FROM users WHERE id=?', user.id);
+      return sendJson(res, 200, { profilePresentation: {
+        profilePhotoVisibility: domain.PROFILE_PHOTO_VISIBILITIES.includes(fresh.profile_photo_visibility)
+          ? fresh.profile_photo_visibility : 'hidden',
+        avatar3dId: fresh.avatar3d_id || null } });
     }
     if (pathname === '/api/me/notifications' && method === 'GET') {
       requireRole(user, SWITCHABLE_ROLES);
@@ -6829,7 +6997,7 @@ function createApp(options = {}) {
         // and the earnings summary below is captain-only.
         where.push('id IN (SELECT id FROM orders WHERE captain_id=? UNION SELECT order_id FROM offers WHERE captain_id=?)');
         params.push(user.id, user.id);
-      } else if (!(user.role === 'admin' && hasCap(user, 'orders.view'))) {
+      } else if (!(['admin', 'developer'].includes(user.role) && hasCap(user, 'orders.view'))) {
         // Staff mode: only this account's OWN orders under either hat,
         // so an active order stays first after switching to support/
         // developer; no earnings summary is attached in staff mode.
@@ -7774,6 +7942,18 @@ function createApp(options = {}) {
           : 'تم تسجيل طلب شراء النقاط. ستُضاف النقاط بعد تأكيد الدفع أو مراجعة الإدارة.' });
     }
 
+    const captainProfile = pathname.match(/^\/api\/captains\/([^/]+)\/profile$/);
+    if (method === 'GET' && captainProfile) {
+      rateLimit(req, 'public-captain-profile', user?.id || '');
+      let captainId = captainProfile[1];
+      try { captainId = decodeURIComponent(captainId); } catch { /* malformed id simply matches nobody */ }
+      const captain = one('SELECT * FROM users WHERE id=?', captainId);
+      if (!captain || captain.status !== 'active' || captain.deleted_at || captain.closed_at
+        || !hasGrantedRole(captain, 'captain')) {
+        throw httpError(404, 'الكابتن غير موجود', 'captain_not_found');
+      }
+      return sendJson(res, 200, { captain: publicCaptainProfile(captain) });
+    }
     if (method === 'GET' && pathname === '/api/rankings/captains') {
       rateLimit(req, 'public-rankings', user?.id || '');
       if (rankingsCache.captains && Date.now() - rankingsCache.captains.at < 60000) {
@@ -8869,7 +9049,8 @@ function createApp(options = {}) {
         const legacyReference = `fee_adjustment:${key}`;
         const operation = { operation: 'fee_adjustment', mode,
           percent: mode === 'percent' ? percent : null,
-          amount: ['reduce','fixed'].includes(mode) ? Number(body.amount || 0) : null,
+          amount: ['reduce','fixed'].includes(mode) ? Number(body.amount || 0)
+            : mode === 'refund' && body.amount !== undefined && body.amount !== null ? Number(body.amount) : null,
           reason, managerNote: managerNote || null, by: user.id, orderId: order.id,
           type: mode === 'refund' ? 'fee_refund' : mode === 'waive' ? 'fee_waiver' : 'fee_reduction' };
         // Exact retry matches the landed operation (even when the fee is now
@@ -9514,7 +9695,21 @@ function createApp(options = {}) {
           ${usersPage.cursor ? 'WHERE (created_at<? OR (created_at=? AND id<?))' : ''}
           ORDER BY created_at DESC, id DESC LIMIT ?`,
           ...(usersPage.cursor ? [usersPage.cursor[0], usersPage.cursor[0], usersPage.cursor[1]] : []), usersPage.limit + 1);
-        const dashboardOrderRows = !dashWantOrders ? [] : all(`SELECT * FROM orders
+        // Support scope (section path must match the full payload):
+        // without orders.view, support sees only orders linked to its
+        // visible complaints (assigned to it, or unassigned and open),
+        // never every order in a limited DTO. Admin/developer with
+        // orders.view keep the full list.
+        const supportOrdersScope = dashSection === 'orders' && user.role === 'support' && !dashCaps.has('orders.view');
+        const dashboardOrderRows = !dashWantOrders ? [] : supportOrdersScope
+          ? (dashCaps.has('complaints.view') ? all(`SELECT * FROM orders
+              WHERE id IN (SELECT order_id FROM complaints WHERE order_id IS NOT NULL
+                AND (assigned_to=? OR (assigned_to IS NULL AND status IN ('open','reviewing'))))
+              ${ordersPage.cursor ? 'AND (created_at<? OR (created_at=? AND id<?))' : ''}
+              ORDER BY created_at DESC, id DESC LIMIT ?`,
+              user.id,
+              ...(ordersPage.cursor ? [ordersPage.cursor[0], ordersPage.cursor[0], ordersPage.cursor[1]] : []), ordersPage.limit + 1) : [])
+          : all(`SELECT * FROM orders
           ${ordersPage.cursor ? 'WHERE (created_at<? OR (created_at=? AND id<?))' : ''}
           ORDER BY created_at DESC, id DESC LIMIT ?`,
           ...(ordersPage.cursor ? [ordersPage.cursor[0], ordersPage.cursor[0], ordersPage.cursor[1]] : []), ordersPage.limit + 1);

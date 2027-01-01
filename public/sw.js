@@ -1,4 +1,4 @@
-const CACHE = 'ingobia-v18-ba6fac73';
+const CACHE = 'ingobia-v18-292652b8';
 // The app cannot start offline without every CORE_SHELL entry, so a failed
 // core precache must fail installation instead of activating a broken shell.
 // '/' is not listed separately: navigation fallback already serves the
@@ -7,8 +7,8 @@ const CACHE = 'ingobia-v18-ba6fac73';
 // but must not block an otherwise usable update: on a weak phone the
 // optional icons alone are ~73 KB gzip, so they are fetched one by one in
 // the background only after activation, never awaited by install/activate.
-const CORE_SHELL = ['/index.html', '/assets/styles.48c23df2ba68.min.css', '/assets/app.58ee09709d87.min.js', '/api-config.js', '/firebase-config.js', '/google-auth.js'];
-const OPTIONAL_SHELL = ['/assets/legal.0013c752aa9a.min.js', '/assets/admin-legacy.04e46a348da2.min.js', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/account-deletion', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg', '/logo-lockup-dark.svg'];
+const CORE_SHELL = ['/index.html', '/assets/styles.c68e8bd2f3f1.min.css', '/assets/app.14f9f9314bfe.min.js', '/api-config.js', '/firebase-config.js', '/google-auth.js'];
+const OPTIONAL_SHELL = ['/assets/legal.0013c752aa9a.min.js', '/assets/admin-legacy.395b5be5e71b.min.js', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/account-deletion', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg', '/logo-lockup-dark.svg'];
 const NAVIGATION_TIMEOUT_MS = 2500;
 
 self.addEventListener('install', (event) => {
@@ -52,7 +52,7 @@ const MAX_CACHE_ENTRIES = 80;
 const NETWORK_FIRST_PATHS = new Set(['/google-auth.js', '/api-config.js', '/firebase-config.js', '/native-notifications.js']);
 const NAVIGATION_PATHS = new Set(['/', '/index.html', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/trust/', '/account-deletion', '/account-deletion/']);
 const STATIC_PATHS = new Set([...CORE_SHELL, ...OPTIONAL_SHELL,
-  '/sw.js', '/assets/staff.6faa00cbbcda.min.js', '/manifest.webmanifest',
+  '/sw.js', '/assets/staff.9d48a5902c47.min.js', '/manifest.webmanifest',
   '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png',
   '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg', '/logo-lockup-dark.svg']);
 const HASHED_ASSET = /^\/assets\/[a-z][a-z-]*\.[a-f0-9]{12}\.min\.(?:js|css)$/;

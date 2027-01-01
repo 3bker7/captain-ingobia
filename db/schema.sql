@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS users (
   active_role TEXT CHECK(active_role IS NULL OR active_role IN ('customer','captain','admin','support','developer')),
   ban_until TIMESTAMPTZ, ban_reason TEXT, closed_at TIMESTAMPTZ, force_profile_completion BOOLEAN NOT NULL DEFAULT FALSE,
   notification_preferences JSONB,
+  profile_photo_visibility TEXT NOT NULL DEFAULT 'hidden' CHECK(profile_photo_visibility IN ('public','hidden')),
+  avatar3d_id TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -371,7 +373,7 @@ CREATE TABLE IF NOT EXISTS consent_records (
 );
 CREATE TABLE IF NOT EXISTS captain_documents (
   id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id),
-  document_type TEXT NOT NULL CHECK(document_type IN ('national_id','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit')),
+  document_type TEXT NOT NULL CHECK(document_type IN ('national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit','profile_photo','national_id')),
   file_name TEXT, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
   data_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','superseded','expired')),
   review_note TEXT, reviewed_by TEXT, reviewed_at TIMESTAMPTZ, expires_at TIMESTAMPTZ, superseded_at TIMESTAMPTZ,
@@ -563,3 +565,16 @@ CREATE INDEX IF NOT EXISTS idx_notification_deliveries_user_created ON notificat
 CREATE INDEX IF NOT EXISTS idx_ratings_ratee ON ratings(ratee_id);
 CREATE INDEX IF NOT EXISTS idx_complaints_status_created ON complaints(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_complaints_against_status ON complaints(against_id, status);
+
+-- Captain activity-rank history (migration 0043): one row when the
+-- captain's activity level changes after a completed order (first
+-- completion after shipping records the then-current level; no backfill).
+CREATE TABLE IF NOT EXISTS rank_history (
+  id TEXT PRIMARY KEY, captain_id TEXT NOT NULL REFERENCES users(id),
+  order_id TEXT UNIQUE REFERENCES orders(id),
+  level TEXT NOT NULL, level_index INTEGER NOT NULL CHECK(level_index >= 0),
+  weighted_orders DOUBLE PRECISION NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_rank_history_captain_created ON rank_history(captain_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_rank_history_captain_level ON rank_history(captain_id, level_index DESC);

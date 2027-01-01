@@ -2,7 +2,7 @@
 
 - **التاريخ:** 2026-12-31
 - **المصدر الحاكم:** `src/route-registry.js`؛ هذه الوثيقة مولدة منه بـ`node scripts/check-route-registry.mjs --write` ولا تُحرر يدويًا.
-- **الجرد:** 140 صف method+path، 94 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
+- **الجرد:** 142 صف method+path، 96 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
 - **بوابة fail-closed:** أي route pattern جديد أو محذوف أو action بديل جديد في أي خادم دون صف سجل يفشل `scripts/check-route-registry.mjs` واختبار `tests/route-capability-ownership.test.js`.
 - **ملاحظة:** `cap:*` تعني قدرة فوق دور مميز نشط (support/admin/developer) ما لم يُذكر غير ذلك. الملكية قاعدة object-level مستقلة عن الدور.
 
@@ -30,6 +30,7 @@
 | GET | `/api/config` | public | none | public config, no secrets/codes | none |
 | GET | `/api/rankings/captains` | public | none; allowlist DTO | captains[] first-name/trust only | none |
 | GET | `/api/rankings/customers` | public | none; allowlist DTO | customers[] first-name/trust only | none |
+| GET | `/api/captains/:id/profile` | public | active captain-role account only; allowlist DTO, photo only if owner-public + approved | captain first-name/photo/avatar/activity/completed periods/revealed ratings/highest rank | none |
 | POST | `/api/webhooks/payment/:provider` | signed-webhook | provider event/checkout match | duplicate/conflict/processed JSON | claim, points/ledger/audit on valid event |
 | POST | `/api/support/appeal` | public-appeal | identifier only; response does not confirm account | generic ok JSON | appeal thread/message/audit/notifications if suspended target exists |
 | POST | `/api/auth/register` | public | new customer/captain only | auth payload; 409 duplicate identity | user/session/audit/referral pending |
@@ -39,6 +40,7 @@
 | POST | `/api/auth/refresh` | signed-in | own refresh credential | rotated auth payload; 409 race | session rotation/audit |
 | PATCH|POST | `/api/me/phone` | role:customer,captain,support,admin,developer | self only | own publicUser | profile/audit; offer invalidation on gender change |
 | PATCH|POST | `/api/me/profile` | role:customer,captain,support,admin,developer | self only | own publicUser | profile/audit; offer invalidation on gender change |
+| PATCH | `/api/me/profile-presentation` | role:customer,captain,support,admin,developer | self only; visibility/avatar3dId validated, no unknown keys | profilePresentation | presentation/audit |
 | POST | `/api/me/active-role` | role:customer,captain,support,admin,developer | self; granted unexpired role only | rotated auth payload | active role/session rotation/audit |
 | GET | `/api/me` | role:customer,captain,support,admin,developer | self only | own user/points/notifications | none |
 | GET | `/api/me/referral` | role:captain | self; aggregate only | counts, no invitee PII | none |
@@ -75,7 +77,7 @@
 | GET | `/api/places/search` | role:customer,captain,support,admin,developer | self; per-account cache | places[]/manual fallback | cache/gate; rate limit |
 | GET | `/api/places/reverse` | role:customer,captain,support,admin,developer | self; per-account cache | address/manual fallback | cache/gate; rate limit |
 | POST | `/api/orders` | role:customer | customer=self; saved refs owner=self; idempotency per customer | order or duplicatePrevented/conflict | order/audit/fraud flag |
-| GET | `/api/orders/mine` | role:customer,captain,support,admin,developer | customer own; captain assigned/offered; support/developer own-as-party; admin all only with orders.view, else own-as-party | orders[] masked by viewer + captain summary | none |
+| GET | `/api/orders/mine` | role:customer,captain,support,admin,developer | customer own; captain assigned/offered; support own-as-party (limited even with orders.view); admin/developer all only with orders.view, else own-as-party | orders[] masked by viewer + captain summary | none |
 | GET | `/api/orders/open` | role:captain | verified eligible captain; not own order; gender/vehicle/trust gates | masked open orders[] | offer expiry sweep |
 | GET | `/api/orders/:id` | role:customer,captain,support,admin,developer | party, orders.view, or eligible captain for open order | order masked by viewer or 403 | none |
 | POST | `/api/orders/:id/offers` | role:captain | eligible verified captain; not customer; idempotency per captain/order/fare | offer/points or named refusal with no debit | offer/point use/audit/notification |

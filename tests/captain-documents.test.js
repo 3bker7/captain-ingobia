@@ -96,7 +96,7 @@ async function exerciseDocuments({ req, admin, register }, label) {
   let result = await req(`/api/admin/users/${captain.user.id}/verify`, { method: 'POST', token: admin.token, body: {} });
   assert.equal(result.status, 409, `${label}: verify without documents blocked`);
   assert.equal(result.data.code, 'captain_documents_incomplete');
-  assert.deepEqual(result.data.missingDocuments, ['national_id','driving_license','vehicle_license','vehicle_photo']);
+  assert.deepEqual(result.data.missingDocuments, ['national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo']);
 
   result = await req('/api/me/documents', { method: 'POST', token: captain.token, body: {
     documentType: 'national_id', dataUrl: pngDataUrl(100, 100), fileName: 'small.png',
@@ -177,11 +177,11 @@ async function exerciseDocuments({ req, admin, register }, label) {
 
   // Replacement supersedes the approved copy and immediately un-verifies.
   result = await req('/api/me/documents', { method: 'POST', token: captain.token, body: {
-    documentType: 'national_id', dataUrl: pngDataUrl(800, 500), fileName: 'new-id.png',
+    documentType: 'national_id_front', dataUrl: pngDataUrl(800, 500), fileName: 'new-id.png',
   } });
   assert.equal(result.status, 201, JSON.stringify(result.data));
   const replacement = result.data.document;
-  assert.deepEqual(result.data.missingDocuments, ['national_id']);
+  assert.deepEqual(result.data.missingDocuments, ['national_id_front']);
   result = await req('/api/me', { token: captain.token });
   assert.equal(result.data.user.verificationStatus, 'pending', `${label}: replacement requires re-review`);
   result = await req('/api/me/documents', { token: captain.token });
@@ -231,7 +231,7 @@ async function exerciseExpiryContinuation({ req, admin, register }, label, sqlit
   // Expiry passes while assigned, without any document endpoint/cleanup
   // observing it first. The assigned order must still finish; new work
   // must stop as soon as eligibility is checked.
-  const nationalId = documents.find((doc) => doc.documentType === 'national_id');
+  const nationalId = documents.find((doc) => doc.documentType === 'national_id_front');
   sqlite.prepare('UPDATE captain_documents SET expires_at=? WHERE id=?')
     .run(new Date(Date.now() - 1000).toISOString(), nationalId.id);
   result = await req(`/api/orders/${assigned.id}/transition`, { method: 'POST', token: captain.token,
@@ -263,8 +263,8 @@ async function exerciseExpiryContinuation({ req, admin, register }, label, sqlit
   assert.equal(result.data.order.status, 'completed', label);
 
   result = await req('/api/me/documents', { token: captain.token });
-  assert.equal(result.data.documentStatuses.national_id, 'expired', label);
-  assert.deepEqual(result.data.missingDocuments, ['national_id'], label);
+  assert.equal(result.data.documentStatuses.national_id_front, 'expired', label);
+  assert.deepEqual(result.data.missingDocuments, ['national_id_front'], label);
   result = await req('/api/me', { token: captain.token });
   assert.equal(result.data.user.verificationStatus, 'pending', `${label}: new work stays stopped`);
 
@@ -274,7 +274,7 @@ async function exerciseExpiryContinuation({ req, admin, register }, label, sqlit
   assert.equal(result.status, 200, `${label}: owner deletes expired document`);
   assert.equal(sqlite.prepare('SELECT COUNT(*) c FROM captain_documents WHERE id=?').get(nationalId.id).c, 0, label);
   result = await req('/api/me/documents', { method: 'POST', token: captain.token, body: {
-    documentType: 'national_id', dataUrl: pngDataUrl(640, 400, label === 'Node' ? 777001 : 777002),
+    documentType: 'national_id_front', dataUrl: pngDataUrl(640, 400, label === 'Node' ? 777001 : 777002),
     fileName: 'renewed-id.png',
   } });
   assert.equal(result.status, 201, `${label}: re-upload after deletion ${JSON.stringify(result.data)}`);
@@ -303,7 +303,7 @@ async function exerciseExpiryContinuation({ req, admin, register }, label, sqlit
     body: { offerId: result.data.offer.id } });
   assert.equal(result.status, 200, `${label}: second assignment`);
   result = await req('/api/me/documents', { method: 'POST', token: captain.token, body: {
-    documentType: 'national_id', dataUrl: pngDataUrl(640, 400, label === 'Node' ? 777003 : 777004),
+    documentType: 'national_id_front', dataUrl: pngDataUrl(640, 400, label === 'Node' ? 777003 : 777004),
     fileName: 'replacement-id.png',
   } });
   assert.equal(result.status, 201, `${label}: pending replacement uploaded`);
@@ -322,7 +322,7 @@ test('Node captain documents gate verification, replacement, expiry state and au
 
   let result = await setup.req('/api/me/documents', { token: captain.token });
   assert.equal(result.data.documents.find((doc) => doc.id === replacement.id).status, 'expired');
-  assert.deepEqual(result.data.missingDocuments, ['national_id']);
+  assert.deepEqual(result.data.missingDocuments, ['national_id_front']);
   result = await setup.req('/api/me', { token: captain.token });
   assert.equal(result.data.user.verificationStatus, 'pending', 'expired required document un-verifies account');
 
@@ -376,7 +376,7 @@ test('Worker captain documents parity, self-review block, quota and rate limit',
   assert.equal(result.data.code, 'captain_document_quota_exceeded');
 
   const rateCaptain = await setup.register('captain', { vehicleType: 'taxi', vehiclePlate: 'ق 2' });
-  for (let i = 0; i < 12; i += 1) {
+  for (let i = 0; i < 24; i += 1) {
     result = await setup.req('/api/me/documents', { method: 'POST', token: rateCaptain.token, body: {
       documentType: 'national_id', dataUrl: pngDataUrl(640, 400, 5000 + i), fileName: `rate-${i}.png`,
     } });

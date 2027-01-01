@@ -496,7 +496,7 @@ const state = {
   sessions: null, sessionsLoading: false, sessionsError: '',
   supportThreads: null, supportThread: null, supportMessages: [], supportCannedReplies: [],
   supportLoading: false, supportError: '', supportQuery: '', supportStatusFilter: 'all',
-  supportDraft: '', supportInternal: false, supportNewSending: false,
+  supportDraft: '', supportInternal: false, supportScopeFilter: 'all', termHelp: '', cardLimits: {}, supportNewSending: false,
   supportLastReadKey: '', supportPendingRender: false,
   supportNewDraft: readSupportNewDraft(cachedProfile?.id) || emptySupportNewDraft(),
   powerOverview: null, powerAccounting: null, powerLegacyReport: null, powerLoading: false, powerError: '',
@@ -533,6 +533,8 @@ const state = {
   supportPagesLoaded: 1, supportOlderPagesLoaded: 0,
   deliveryCodes: {}, invoiceLoadingIds: [], offerSelectionBusyOrderId: '', cancelPanelOrderId: '', cancelCategory: 'other', cancelReason: '', cancelBusy: false,
   disputePanelOrderId: '', disputeReason: '', disputeBusy: false, myCoupons: null, myReferral: null, couponRedeemAttempt: null, pointPurchaseAttempt: null, pointPurchaseUncertain: false, pointPurchaseChecking: false, pointPurchaseCheckedMissing: false, savedPassengers: [], savedAddresses: [], recentPlaces: [], rankings: null, rankingsLoading: false, rankingsError: '', admin: null, adminLoadedSections: [], adminListLoading: '', places: [], placesAttribution: '', placesQuery: '', placesLoading: false, placesMessage: '', geoStatus: {}, addressPin: null,
+  captainProfileId: '', captainProfile: null, captainProfileLoading: false, captainProfileError: '', captainProfileReturn: 'rankings',
+  captainApplicationsLoading: false, captainApplicationsError: '',
   createStep: canResumeCreate ? createResume.step : 1, reorderReview: false, draft: { ...emptyDraft(), ...(savedDraft || {}), ...({ purchase: { type: 'purchase' }, ride: { type: 'ride', purchaseEstimate: '0' } }[new URLSearchParams(location.search).get('service')] || {}) },
   pendingCreate: canResumeCreate ? createResume.pendingCreate : false, locationEdit: false, location: savedLocation,
   ordersFilter: 'active', captainOrderTypeFilter: 'all', captainOrderSort: 'newest', ordersRefreshing: false, ordersRefreshedAt: 0, online: navigator.onLine !== false,
@@ -643,6 +645,9 @@ function clearRoleScopedCache() {
   state.places = []; state.placesAttribution = ''; state.placesQuery = '';
   state.placesLoading = false; state.placesMessage = ''; state.loadingMore = '';
   state.rankings = null; state.rankingsError = ''; state.rankingsLoading = false;
+  state.captainProfileId = ''; state.captainProfile = null; state.captainProfileLoading = false;
+  state.captainProfileError = ''; state.captainProfileReturn = 'rankings';
+  state.captainApplicationsLoading = false; state.captainApplicationsError = '';
   state.homeQuery = ''; state.geoStatus = {}; state.addressPin = null;
   state.orderCreateAttempt = null; state.cancelPanelOrderId = ''; state.cancelCategory = 'other';
   state.cancelReason = ''; state.cancelBusy = false; state.disputePanelOrderId = '';
@@ -1314,6 +1319,7 @@ const viewRoutes = { privacy: '/privacy', customerTerms: '/customer-terms', capt
 // without this, browser Back from orders/profile/support fell through to
 // home (or out of the app) instead of the previous internal screen.
 const KNOWN_VIEWS = new Set(['home', 'auth', 'create', 'orders', 'points', 'rankings', 'profile', 'admin',
+  'captainProfile', 'captainApplications',
   'privacy', 'customerTerms', 'captainGuide', 'trust', 'accountDeletion', 'profileData', 'profileAddresses',
   'profilePassengers', 'notifications', 'myComplaints', 'myTrust', 'referral', 'coupons', 'helpPolicies',
   'privacyData', 'support', 'sessions']);
@@ -1464,6 +1470,14 @@ function orderAgeHtml(order, { open = false } = {}) {
 // Age of the last recorded order update, from the server's updatedAt —
 // shown beside every tracked status so an old state is never presented
 // as live. Missing/invalid timestamps say so instead of guessing.
+// A published order has no automatic expiry in product law (only offers
+// expire), so an old order still waiting for offers must say so plainly
+// and offer the existing next steps instead of looking live forever.
+function staleWaitingHtml(order) {
+  const m = orderAgeMinutes(order?.createdAt);
+  return m >= 120 && ['published', 'offers_available', 'negotiating'].includes(order.status)
+    ? `<div class="notice-card compact" role="status"><b>الطلب مستني ${esc(elapsed(order.createdAt))}</b><p>لسه مفيش كابتن اتختار؛ سيبه أو راجعه من الطلبات.</p></div>` : '';
+}
 function orderUpdatedHtml(order) {
   const time = new Date(order?.updatedAt).getTime();
   if (!Number.isFinite(time)) return '<p class="tracking-updated">وقت آخر تحديث للطلب غير ظاهر.</p>';
@@ -2297,9 +2311,13 @@ async function loadOrdersOnce({ extras = true } = {}) {
         ? (state.myOrdersSummary
           ? 'مش قادرين نحدّث أرباحك دلوقتي. اللي ظاهر آخر أرقام وصلتنا من عندنا.'
           : 'مش قادرين نجيب أرباحك دلوقتي.')
-        : (state.ordersLoaded
-          ? 'مش قادرين نحدّث طلباتك دلوقتي. اللي ظاهر آخر طلبات وصلتنا.'
-          : 'مش قادرين نجيب طلباتك دلوقتي. الخدمات تحت شغالة، وجرّب تحدّث طلباتك.');
+        : ['admin', 'developer'].includes(state.user?.role)
+          ? (state.ordersLoaded
+            ? 'مش قادرين نحدّث كل الطلبات دلوقتي. اللي ظاهر آخر طلبات وصلتنا.'
+            : 'مش قادرين نجيب كل الطلبات دلوقتي. جرّب تحدّث القائمة.')
+          : (state.ordersLoaded
+            ? 'مش قادرين نحدّث طلباتك دلوقتي. اللي ظاهر آخر طلبات وصلتنا.'
+            : 'مش قادرين نجيب طلباتك دلوقتي. الخدمات تحت شغالة، وجرّب تحدّث طلباتك.');
     } else if (mine?.data) {
       const mineData = mine.data;
       state.myOrdersError = '';
@@ -2544,7 +2562,8 @@ async function refresh(message) {
 
 function navItems() {
   if (PRIVILEGED_ROLES.includes(state.user?.role)) return [
-    ['home', 'الرئيسية', 'home'], ['orders', 'الطلبات', 'orders'],
+    ['home', 'الرئيسية', 'home'],
+    ['orders', ['admin', 'developer'].includes(state.user.role) ? 'كل الطلبات' : 'الطلبات', 'orders'],
     ['admin', ROLE_LABELS[state.user.role], roleIcon(state.user.role)], ['profile', 'حسابي', 'user'],
   ];
   if (state.user?.role === 'captain') return [
@@ -2709,7 +2728,10 @@ function marketingPromptChoice(promptId, choice) {
 function shell(content) {
   const unread = state.unreadNotifications || 0;
   const authScreen = state.view === 'auth' || (!state.user && ['orders', 'profile', 'points', 'admin', 'support', 'sessions'].includes(state.view));
-  const navView = ['support','sessions','profileData','profileAddresses','profilePassengers','notifications','myComplaints','myTrust','referral','coupons','helpPolicies','privacyData'].includes(state.view) ? 'profile' : state.view;
+  const navView = ['support','sessions','profileData','profileAddresses','profilePassengers','notifications','myComplaints','myTrust','referral','coupons','helpPolicies','privacyData'].includes(state.view) ? 'profile'
+    : state.view === 'captainApplications' ? 'admin'
+    : state.view === 'captainProfile' ? (state.captainProfileReturn === 'orders' ? 'orders' : 'rankings')
+    : state.view;
   return `<div class="app-shell ${authScreen ? 'auth-shell' : ''}">
     <header class="topbar">
       <button type="button" class="brand" data-view="home" aria-label="انجوبيا — الرئيسية"><img class="brand-lockup" src="${currentTheme() === 'dark' ? '/logo-lockup-dark.svg' : '/logo-lockup.svg'}" alt=""><span class="sr-only">انجوبيا — الرئيسية</span></button>
@@ -2718,7 +2740,7 @@ function shell(content) {
         ${state.user ? `<button class="icon-btn" data-view="notifications" aria-label="الإشعارات${unread ? `، ${unread} غير مقروءة` : ''}" title="الإشعارات">${icon('bell')}<span class="sr-only">الإشعارات</span>${unread ? `<span class="dot">${unread}</span>` : ''}</button>` : ''}
       </div>
     </header>
-    ${connectionBannerHtml()}
+    ${connectionBannerHtml()}${state.termHelp ? `<div class="term-help-bar" role="status"><span>${esc(state.termHelp)}</span><button type="button" class="ghost small-btn" data-action="term-help-close" aria-label="قفل الشرح">تمام</button></div>` : ''}
     ${updateBanner()}
     ${!authScreen && state.view === 'home' && installPromptEligible() && !onboardingVisible() ? `<div class="install-banner" role="status"><span><b>تحب تضيف انجوبيا على الشاشة؟</b><small>بيفتح أسرع من شاشة موبايلك</small></span><button class="btn small-btn" data-action="install-app">ضيفه</button><button class="ghost small-btn" data-action="dismiss-install" aria-label="تأجيل اقتراح التثبيت">مش دلوقتي</button></div>` : ''}
     <main class="wrap ${authScreen ? 'auth-main' : ''}" id="main-content" tabindex="-1">${content}
@@ -2738,11 +2760,8 @@ function shell(content) {
 // Plain-Arabic glossary: every hard term gets a short «؟» explanation
 // (owner order 2026-12-31: complex terms with no ?). Tap shows one line.
 const TERM_HELP = {
-  'إعفاء': 'يعني الكابتن مش هيدفع رسوم المنصة على طلب أو أكثر.',
   'رسوم المنصة': 'مبلغ صغير يدفعه الكابتن للمنصة بعد طلب ناجح، مش العميل.',
   'نقاط التفاوض': 'كل كابتن له 3 محاولات سعر مجانًا في اليوم، وبعدها النقطة بـ5 جنيه.',
-  'نزاع': 'مشكلة على طلب: الفلوس بتتجمّد لحد ما الدعم يقرر.',
-  'تسوية': 'تصحيح مبلغ في الحساب بسجل واضح، مش حذف.',
   'صلاحية': 'إذن لشخص من الفريق يعمل حاجة معينة بس.',
   'صلاحيات الفريق': 'مين من الفريق يقدر يعمل إيه، ولمدة قد إيه.',
   'حظر': 'منع حساب من الاستخدام لمدة محددة أو نهائيًا بسبب مخالفة.',
@@ -2750,38 +2769,27 @@ const TERM_HELP = {
   'إسناد': 'توجيه المحادثة لموظف دعم معين يتابعها.',
   'اعتماد': 'قبول الكابتن بعد مراجعة مستنداته عشان يستقبل طلبات.',
   'مطابقة': 'التأكد إن الأرقام المسجلة زي اللي حصل فعلًا.',
-  'فلوس وحركات': 'كل الفلوس اللي دخلت وخرجت، بسجل ما بيتمسحش.',
-  'سجل المال': 'قائمة بكل حركة فلوس: مين، كام، وليه.',
-  'سجل التدقيق': 'قائمة بكل إجراء إداري: مين عمل إيه وإمتى.',
   'حالة النظام والمخطط': 'هل الخدمة شغالة وقاعدة البيانات سليمة ولا فيه نقص.',
   'إيقاف جزئي وقت الحوادث': 'زر طوارئ يوقف جزء من الخدمة مؤقتًا وقت مشكلة كبيرة.',
   'التشغيل اليومي': 'أرقام النهارده: طلبات وشكاوى وانتظار.',
-  'وقائع الثقة': 'حوادث مثبتة أثرت على ثقة حساب.',
-  'مخالفات سلامة وصلني': 'محاولات كسر قاعدة الراكب والكابتن في الموتوسيكل.',
-  'حالة الخدمات': 'هل الإشعارات والدفع والرسائل شغالة.',
-  'شرائح رسوم المنصة': 'رسوم الكابتن حسب الأجرة: لحد 49 صفر، 50–100 عشرة، 101–200 خمسة عشر.',
   'ثقتي': 'نقاط من طلبات حقيقية وتقييمات، ما بتتشريش.',
   'الكوبونات': 'خصومات أو إعفاءات يعملها المدير أو المطور بس.',
   'إدارة المحادثة': 'أدوات الدعم: حل، حظر مؤقت، أو تصعيد لمدير.',
-  'صندوق المحادثات': 'كل محادثات العملاء والكباتن مع الدعم.',
   'أقسام الإدارة': 'كل أدوات المدير في مكان واحد، ابحث بالفعل اللي عاوزه.',
-  'حسابات الناس': 'كل الحسابات: عميل وكابتن ودعم ومدير.',
-  'إعفاءات الكباتن': 'إعفاءات وخصومات رسوم كابتن معين وتعديلها.',
-  'تقارير وتصدير': 'تنزيل ملخصات أرقام لمراجعتها بره الموقع.',
-  'الشكاوى والاحتيال': 'بلاغات العملاء وحسابات مشكوك فيها للمراجعة البشرية.',
-  'قياس الفريق': 'سرعة رد الدعم وحل المشاكل في الفترة المختارة.',
-  'شغل الفريق': 'سرعة رد الدعم وحل المشاكل، ومهمتك الحالية.',
-  'SLA': 'الوقت المستهدف لأول رد.',
-  'وسيط': 'القيمة اللي في النص: نص الحالات أسرع ونصها أبطأ.',
-  'عكس قيد': 'إلغاء أثر حركة مالية بحركة عكسية من غير حذف القديم.',
-  'المخطط': 'شكل جداول قاعدة البيانات اللي النسخة محتاجاه.',
   'حسابات الناس': 'ابحث عن عميل أو كابتن وكلّمه أو عدّل حسابه.',
   'مشكلة في طلب': 'اختر طلبًا وبعدين إلغاء أو تغيير كابتن أو تخفيض رسوم.',
   'فلوس وحركات': 'كل حركة فلوس مسجلة وما بتتمسحش.',
-  'محادثات العملاء': 'محادثات العملاء والكباتن مع الدعم.',
   'إعفاءات الكباتن': 'إعفاء كابتن من رسوم المنصة أو تخفيضها.',
   'مين يقدر يعمل إيه': 'صلاحيات كل واحد في الفريق ولمدة قد إيه.',
-  'مستندات تحقق الكباتن': 'بطاقة ورخص الكباتن لمراجعتها وقبولهم.',
+  'طلبات توظيف كابتن': 'ناس قدمت تبقى كباتن ومستنية مراجعة صورها وبياناتها.',
+  'كل الطلبات': 'طلبات كل العملاء والكباتن، مش طلباتك أنت بس.',
+  'ملف الكابتن': 'صفحة الكابتن العامة: طلباته وتقييمات الناس له.',
+  'أعلى رتبة': 'أعلى مستوى نشاط وصله الكابتن قبل كده.',
+  'صورتك اللي الناس تشوفها': 'اختار صورتك الحقيقية تظهر للناس ولا تفضل مخفية.',
+  'الأفاتار': 'صورة كرتونية تختارها، بتظهر بدل صورتك لو خفيتها.',
+  'صافيك': 'اللي يفضل لك من الأجرة بعد رسوم المنصة.',
+  'قرارك': 'الخطوة اللي مستنية اختيارك دلوقتي.',
+  'مستندات التحقق المطلوبة': 'صور لازم ترفعها عشان الإدارة تتأكد إنك صاحب الحساب.',
 };
 function helpBtn(term) {
   const text = TERM_HELP[term];
@@ -2826,7 +2834,7 @@ function pinConfirmation(prefix, label) {
   return `${geoStatusHtml(prefix)}
     ${hasPin(d, prefix) ? `<label class="pin-confirm check-row">
       <input type="checkbox" id="${prefix}-pin-confirmed" name="${prefix}PinConfirmed" value="true" ${pinIsConfirmed(d, prefix) ? 'checked' : ''}>
-      <span><b>تأكيد موقع ${label}</b><small>${Number(d[`${prefix}Lat`]).toFixed(5)}, ${Number(d[`${prefix}Lng`]).toFixed(5)}${d[`${prefix}Accuracy`] ? ` · دقة الموقع حوالي ${Math.round(Number(d[`${prefix}Accuracy`]))} متر` : ''}. راجع العنوان المكتوب قبل التأكيد.</small></span>
+      <span><b>تأكيد موقع ${label}</b><small>الدبوس على العنوان المكتوب${d[`${prefix}Accuracy`] ? ` · دقة الموقع حوالي ${Math.round(Number(d[`${prefix}Accuracy`]))} متر` : ''}. راجع العنوان المكتوب قبل التأكيد.</small></span>
     </label>` : `<input type="hidden" name="${prefix}PinConfirmed" value="">`}`;
 }
 function savedAddressChoice(prefix, label) {
@@ -2890,8 +2898,8 @@ function activeOrderCard(order) {
     <div class="active-top"><span class="live-dot"></span><b>${statusLabel(order)}${pendingStagesForOrder(order.id).length ? ' · تحديث مستني النت' : ''}</b>${orderAgeHtml(order)}</div>
     <h3>${esc(order.details || orderTypeLabel(order))}</h3>
     <p>${esc(order.type === 'ride' ? order.pickupAddress : order.placeName)} ← ${esc(order.dropoffAddress)}</p>
-    <div class="active-money">${order.type === 'purchase' ? `<span>حد الحاجة <b>${egp(order.authorizedPurchaseLimit ?? order.purchaseLimit ?? order.purchaseEstimate)}</b></span>` : ''}<span>${order.type === 'purchase' ? 'الكابتن' : 'الأجرة'} <b>${egp(order.finalFare || order.proposedFare)}</b></span>${offers.length ? `<span class="offer-count">${offers.length} عرض</span>` : ''}</div>
-    ${orderUpdatedHtml(order)}${unknownOrderStatusHtml(order)}${customerApprovalTrackingHtml(order)}${orderProblemLine(order)}
+    <div class="active-money">${order.type === 'purchase' ? `<span>سعر الحاجة لحد <b>${egp(order.authorizedPurchaseLimit ?? order.purchaseLimit ?? order.purchaseEstimate)}</b></span>` : ''}<span>${order.type === 'purchase' ? 'أجرة الكابتن' : 'الأجرة'} <b>${egp(order.finalFare || order.proposedFare)}</b></span>${offers.length ? `<span class="offer-count">${offers.length} عرض</span>` : ''}</div>
+    ${staleWaitingHtml(order)}${orderUpdatedHtml(order)}${unknownOrderStatusHtml(order)}${customerApprovalTrackingHtml(order)}${orderProblemLine(order)}
     <button class="btn amber wide" data-view="orders">${offers.length || order.status === 'awaiting_customer_approval' ? 'شوف العروض وقرر' : order.status === 'awaiting_price_approval' ? 'راجع موافقة السعر' : 'تابع الطلب'}</button>
   </article>`;
 }
@@ -3080,6 +3088,31 @@ function captainHome() {
       <button data-view="support">${icon('headset')}<span><b>خدمة العملاء</b><small>ابعت مشكلتك من هنا</small></span></button>
     </section>${marketingPromptCard()}</div>`;
 }
+
+function captainDecisionBox(order) {
+  const calc = captainFeePreview(Number(order.proposedFare));
+  const ownOffer = ownOfferStateHtml(order);
+  if (ownOffer.pending) return ownOffer.html;
+  return `${ownOffer.html}<div class="captain-offer-box decision-box">
+      <div class="net-line"><span>أجرة العميل <b>${egp(order.proposedFare)}</b></span><span>${calc ? captainFeePreviewText(calc) : 'الصافي غير محدد حاليًا لأن مفيش شريحة رسوم للأجرة دي.'}${helpBtn('صافيك')}</span></div>
+      <button class="btn wide" data-action="direct-accept" data-order="${esc(order.id)}">اقبل مجانًا بـ${egp(order.proposedFare)}</button>
+      <form class="negotiate-form" data-order="${esc(order.id)}" data-proposed="${order.proposedFare}">
+        <label for="negotiate-fare-${esc(order.id)}">أو فاوض بمحاولة واحدة</label>
+        <div class="fare-chips">${[5, 10, 20].map((plus) => `<button type="button" data-negotiate-plus="${plus}">+${plus} ج</button>`).join('')}</div>
+        <p class="one-line" id="negotiate-hint-${esc(order.id)}">الحد الأدنى ${egp(state.config?.minCaptainFare ?? 30)}. العرض بيبقى صالح 10 دقائق من إرساله، والعميل هو اللي بيختار — مفيش ضمان إن عرض أعلى يتقبل.</p>
+        <div class="inline-form"><input id="negotiate-fare-${esc(order.id)}" name="fare" type="number" min="${state.config?.minCaptainFare ?? 30}" max="100000" step="0.01" required placeholder="أجرتك" inputmode="decimal" aria-describedby="negotiate-hint-${esc(order.id)}">
+        <button class="btn amber">تفاوض</button></div>
+        <small class="negotiate-net" aria-live="polite"></small>
+      </form>
+      <p class="one-line">القبول المباشر من غير نقاط. ${negotiationCostText()} لو الأوردر اتاخد أو العرض ما اتبعتش ما بتتخصمش محاولة.</p>
+      <p class="one-line">مجاني اليوم: ${state.points?.freeRemaining ?? '—'} · نقاط مدفوعة: ${state.points?.paidBalance ?? '—'}</p>
+    </div>`;
+}
+function firstCards(list, key) {
+  const limit = state.cardLimits?.[key] || 10;
+  return { shown: list.slice(0, limit), more: list.length > limit
+    ? `<button type="button" class="btn light wide" data-action="show-more-cards" data-key="${key}">عرض 10 كمان (${list.length - limit} باقي)</button>` : '' };
+}
 function openOrderPreview(order) {
   const calc = captainFeePreview(Number(order.proposedFare));
   const fromLabel = order.type === 'ride' ? 'الركوب من' : order.type === 'purchase' ? 'الشراء من' : 'الاستلام من';
@@ -3094,9 +3127,9 @@ function openOrderPreview(order) {
     <div class="preview-money">
       <span><small>الأجرة</small><b>${egp(order.proposedFare)}</b></span>
       <span><small>${calc?.relief > 0 ? 'صافيك المتوقع' : 'صافيك'}</small><b>${calc ? egp(calc.net) : 'غير محدد'}</b></span>
-      <span><small>${calc?.relief > 0 ? 'رسوم متوقعة بعد الإعفاء' : 'رسوم المنصة'}</small><b>${calc ? egp(calc.fee) : 'غير محددة'}</b></span>
+      <span><small>${calc?.relief > 0 ? 'رسوم متوقعة بعد الإعفاء' : 'رسوم المنصة'}${helpBtn('رسوم المنصة')}</small><b>${calc ? egp(calc.fee) : 'غير محددة'}</b></span>
     </div>
-    <button class="btn small-btn" data-view="orders">شوف الطلب واقبل أو فاوض</button></article>`;
+    ${captainDecisionBox(order)}</article>`;
 }
 function adminHome() {
   const d = { users: [], orders: [], complaints: [], fraudFlags: [], stats: {}, ...(state.admin || {}) };
@@ -3112,10 +3145,10 @@ function adminHome() {
     ? `<button class="stat-card" data-view="support"><b>${d.stats.waitingSupportThreads ?? '—'}</b><small>محادثات مستنية رد</small></button>
       <button class="stat-card" data-view="support"><b>${d.stats.openComplaints ?? '—'}</b><small>شكاوى مفتوحة</small></button>`
     : role === 'developer'
-      ? `<button class="stat-card" data-view="admin"><b>${d.stats.pendingCaptains ?? '—'}</b><small>تحقق مستني</small></button>
-      <button class="stat-card" data-view="support"><b>${d.stats.waitingSupportThreads ?? '—'}</b><small>محادثات مستنية رد</small></button>
-      <button class="stat-card" data-view="support"><b>${d.stats.openComplaints ?? '—'}</b><small>شكاوى مفتوحة</small></button>`
-      : `<button class="stat-card" data-view="admin"><b>${d.stats.pendingCaptains ?? '—'}</b><small>تحقق مستني</small></button>
+      ? `<button class="stat-card" data-view="captainApplications"><b>${d.stats.pendingCaptains ?? '—'}</b><small>طلبات توظيف كابتن</small></button>
+      <button class="stat-card" data-view="orders"><b>${d.stats.orders ?? '—'}</b><small>كل الطلبات</small></button>
+      <button class="stat-card" data-view="support"><b>${d.stats.waitingSupportThreads ?? '—'}</b><small>محادثات مستنية رد</small></button>`
+      : `<button class="stat-card" data-view="captainApplications"><b>${d.stats.pendingCaptains ?? '—'}</b><small>طلبات توظيف كابتن</small></button>
       <button class="stat-card" data-view="support"><b>${d.stats.openComplaints ?? '—'}</b><small>شكاوى مفتوحة</small></button>
       <button class="stat-card" data-view="orders"><b>${d.stats.orders ?? '—'}</b><small>كل الطلبات</small></button>`;
   const lead = role === 'support' ? chatButton : role === 'developer' ? workspaceButton : '';
@@ -3888,10 +3921,16 @@ function offerCard(order, offer) {
   const totalBreakdown = order.type === 'purchase'
     ? `حد المشتريات ${egp(purchaseLimit)} + أجرة الكابتن ${egp(offer.fare)}`
     : 'أجرة فقط، من غير قيمة مشتريات';
+  const captainId = offer.captainId || offer.captain?.id || '';
   return `<article class="offer-card ${expired ? 'expired' : ''}" aria-label="عرض ${esc(offer.captain?.name || 'كابتن')}، ${esc(vehicle)}، التقييم ${esc(rating)}، الأجرة ${esc(egp(offer.fare))}، ${esc(totalLabel)} ${esc(egp(total))}، ${esc(expiry)}">
-    <div class="captain-line"><span class="avatar">${esc((offer.captain?.name || 'ك').trim().charAt(0))}</span>
+    <div class="captain-line">${captainId ? `<button type="button" class="captain-open" data-action="captain-profile-open" data-id="${esc(captainId)}" aria-label="شوف ملف الكابتن ${esc(offer.captain?.name || 'كابتن')}">
+      ${captainAvatarHtml(offer.captain, offer.captain?.name)}
+      <span class="captain-open-text"><b>${esc(offer.captain?.name || 'كابتن')}</b>
+      <small>${esc(rating)} · ${stats.completedOrders || 0} طلب خلص · ${esc(vehicle)}</small>
+      <small class="captain-open-hint">دوس عشان تشوف ملفه وتقييماته</small></span>${icon('chevron')}</button>`
+    : `${captainAvatarHtml(offer.captain, offer.captain?.name)}
       <div><b>${esc(offer.captain?.name || 'كابتن')}</b>
-      <small>${esc(rating)} · ${stats.completedOrders || 0} طلب خلص · ${esc(vehicle)}</small></div></div>
+      <small>${esc(rating)} · ${stats.completedOrders || 0} طلب خلص · ${esc(vehicle)}</small></div>`}</div>
     ${trustSummary(offer.captain, 'ثقة الكابتن')}
     <div class="offer-money"><div><small>${offer.kind === 'accept' ? 'قبل أجرتك' : 'عرض الكابتن'}</small><b>${egp(offer.fare)}</b></div>
       <span class="${delta > 0 ? 'delta up' : delta < 0 ? 'delta down' : 'delta'}">${delta === 0 ? 'نفس أجرتك' : `فرق ${egp(Math.abs(delta))} ${delta > 0 ? 'أعلى' : 'أقل'}`}</span></div>
@@ -4122,12 +4161,12 @@ function orderCard(order, context = 'mine') {
   const calc = captainFeePreview(Number(order.proposedFare));
   const actionNeeded = isCustomer && (offers.length || ['awaiting_customer_approval', 'awaiting_price_approval', 'delivered'].includes(order.status));
   const cardState = actionNeeded ? 'is-action-needed' : waiting || isUnknownOrderStatus(order) ? 'is-waiting' : order.status === 'completed' ? 'is-completed' : ['cancelled', 'disputed'].includes(order.status) ? 'is-closed' : isActive(order) ? 'is-active' : '';
-  return `<article class="order-card ${cardState}">
+  return `<article class="order-card compact-card ${cardState}">${actionNeeded ? `<div class="decision-strip" role="status"><b>قرارك دلوقتي${helpBtn('قرارك')}</b><span>${offers.length ? `${offers.length} عرض مستني اختيارك تحت` : 'راجع الطلب واختار الخطوة اللي تحت'}</span></div>` : context === 'open' && isCaptain ? `<div class="decision-strip" role="status"><b>قرارك دلوقتي${helpBtn('قرارك')}</b><span>اقبل مجانًا أو فاوض من آخر البطاقة</span></div>` : ''}
     <div class="order-head"><div><span class="order-type">${icon(order.type === 'ride' ? 'car' : order.type === 'purchase' ? 'bag' : 'box')}${orderTypeLabel(order)}${order.preferredCaptainGender && order.preferredCaptainGender !== 'any' ? ` · كابتن ${order.preferredCaptainGender === 'female' ? 'ست' : 'راجل'}` : ''}</span>
       <h3>${esc(order.details || orderTypeLabel(order))}</h3>${orderAgeHtml(order, { open: context === 'open' })}</div>
       <span class="badge ${['cancelled', 'disputed'].includes(order.status) ? 'bad' : waiting || actionNeeded ? 'warn' : ''}">${actionNeeded ? 'محتاج قرارك · ' : ''}${statusLabel(order)}${pendingStagesForOrder(order.id).length ? ' · تحديث مستني النت' : ''}</span></div>
     <div class="route">
-      <div>${icon('pin')}<span><small>${order.type === 'ride' ? 'الركوب من' : order.type === 'purchase' ? 'من' : 'استلام من'}</small><b>${esc(order.type === 'ride' ? order.pickupAddress : order.placeName)}</b>${order.type === 'ride' ? `<small>${order.passengerCount || 1} راكب${order.stops ? ` · توقف: ${esc(order.stops)}` : ''}</small>` : `<small>${esc(order.pickupAddress)}${order.locationExact && order.pickupAccuracy ? ` · دقة الموقع حوالي ${Math.round(Number(order.pickupAccuracy))} متر` : ''}</small>`}</span></div>
+      <div>${icon('pin')}<span><small>${order.type === 'ride' ? 'الركوب من' : order.type === 'purchase' ? 'من' : 'استلام من'}</small><b>${esc(order.type === 'ride' ? order.pickupAddress : order.placeName)}</b>${order.type === 'ride' ? `<small>${order.passengerCount || 1} راكب${order.stops ? ` · توقف: ${esc(order.stops)}` : ''}</small>` : `<small>${order.pickupAddress && order.pickupAddress !== order.placeName ? esc(order.pickupAddress) : ''}${order.locationExact && order.pickupAccuracy ? ` · دقة الموقع حوالي ${Math.round(Number(order.pickupAccuracy))} متر` : ''}</small>`}</span></div>
       <div>${icon('home')}<span><small>${order.type === 'ride' ? 'الوجهة' : 'توصيل إلى'}</small><b>${esc(order.dropoffAddress)}</b>${order.locationExact && order.dropoffAccuracy ? `<small>دقة الموقع حوالي ${Math.round(Number(order.dropoffAccuracy))} متر</small>` : ''}${order.distanceKm !== null && order.distanceKm !== undefined ? `<small>${approximateKmText(order.distanceKm)} مستقيمة تقريبية، ليست مسافة الطريق أو وقت الوصول</small>` : ''}</span></div>
     </div>
     ${order.type==='ride' && order.vehicleType==='motorcycle' && order.passengerGender ? `<p class="order-note">${esc(passengerGenderLabel(order.passengerGender))} · الموتسيكل لنفس النوع فقط</p>` : ''}${order.passengerName || order.passengerRelationship ? `<p class="order-note">الراكب: ${esc([passengerRelationshipLabel(order.passengerRelationship),order.passengerName,order.passengerPhone].filter(Boolean).join(' · '))}</p>` : ''}${order.recipientName || order.recipientPhone ? `<p class="order-note">المستلم: ${esc([order.recipientName,order.recipientPhone].filter(Boolean).join(' · '))}</p>` : ''}
@@ -4138,11 +4177,11 @@ function orderCard(order, context = 'mine') {
       <div class="total"><small>الإجمالي</small><b>${egp(order.customerDueTotal ?? (order.finalFare || order.proposedFare))}</b><small>${order.fareCreditApplied ? `بعد رصيد كوبون ${egp(order.fareCreditApplied)} من المنصة` : 'أجرة فقط'}</small></div>
     </div>` : `<div class="money-split">
       <div><small>${order.finalPurchaseAmount !== null && order.finalPurchaseAmount !== undefined ? 'سعر الشراء النهائي' : 'حد المشتريات'}</small><b>${egp(order.finalPurchaseAmount ?? order.authorizedPurchaseLimit ?? order.purchaseLimit ?? order.purchaseEstimate)}</b><small>${order.finalPurchaseAmount !== null && order.finalPurchaseAmount !== undefined ? 'نهائي' : order.status === 'awaiting_price_approval' ? 'لسه مستني موافقتك على الزيادة' : 'أعلى مبلغ من غير موافقة جديدة'}</small></div>
-      <div><small>الكابتن</small><b>${egp(order.finalFare || order.proposedFare)}</b><small>${order.finalFare ? 'نهائية' : 'مقترحة'}</small></div>
+      <div><small>أجرة الكابتن</small><b>${egp(order.finalFare || order.proposedFare)}</b><small>${order.finalFare ? 'نهائية' : 'مقترحة'}</small></div>
       <div class="total"><small>الإجمالي</small><b>${egp(order.customerDueTotal ?? ((order.finalPurchaseAmount ?? order.authorizedPurchaseLimit ?? order.purchaseLimit ?? order.purchaseEstimate) + (order.finalFare || order.proposedFare)))}</b><small>${order.fareCreditApplied ? `بعد رصيد كوبون ${egp(order.fareCreditApplied)} من المنصة` : order.finalPurchaseAmount !== null && order.finalPurchaseAmount !== undefined ? 'حالي' : 'أعلى إجمالي من غير موافقة جديدة'}</small></div>
     </div>`}
     ${stageStepper(order)}
-    ${orderUpdatedHtml(order)}${promisedMinutesHtml(order)}${unknownOrderStatusHtml(order)}${cancellationHtml(order)}
+    ${staleWaitingHtml(order)}${orderUpdatedHtml(order)}${promisedMinutesHtml(order)}${unknownOrderStatusHtml(order)}${cancellationHtml(order)}
     ${customerApprovalTrackingHtml(order)}${orderProblemLine(order)}
     ${waiting ? `<div class="waiting-line ${offers.length ? 'has-offers' : 'no-offers'}" role="status">${icon(offers.length ? 'bell' : 'clock')}<span><b>${offers.length ? `${offers.length} عرض وصل — القرار عندك` : 'لسه مفيش عروض على طلبك'}</b><small>${offers.length ? 'قارن الأجرة والتقييم، واختار الكابتن المناسب.' : `${elapsed(order.createdAt)} · ده معناه إن لسه مفيش كابتن بعت عرض، مش إن الطلب ضاع. العروض هتظهر هنا أول ما توصل. تقدر تحدّث دلوقتي، أو تراجع العنوان والتفاصيل والأجرة وتلغي وتعمل طلب جديد لو في حاجة غلط، أو تكلّم الدعم عن الطلب.`}</small>${offers.length ? '' : `<span class="actions"><button type="button" class="btn light small-btn" data-action="orders-refresh" ${state.ordersRefreshing ? 'disabled aria-busy="true"' : ''}>${state.ordersRefreshing ? 'بنحدّث…' : 'حدّث العروض'}</button><button type="button" class="btn light small-btn" data-action="support-for-order" data-order="${esc(order.id)}" data-reason="لسه مفيش عروض على الطلب ومحتاج مساعدة.">كلّم خدمة العملاء</button></span>`}</span></div>` : ''}
     ${order.captain ? `<div class="person-line"><span class="avatar">${esc((order.captain.name || 'كابتن').trim().charAt(0))}</span><div><b>${esc(order.captain.name || 'كابتن')}</b><small>${esc(ratingSummaryText(order.captain.stats))} · ${order.captain.vehicleType ? esc(order.captain.vehicleType) : 'كابتنك'}${order.captain.vehiclePlate ? ` · لوحة ${esc(order.captain.vehiclePlate)}` : ''}${order.captain.phone ? ` · <span dir="ltr">${esc(order.captain.phone)}</span>` : ''}</small></div></div>` : ''}
@@ -4152,20 +4191,7 @@ function orderCard(order, context = 'mine') {
     ${order.type === 'purchase' && order.substituteText && order.status !== 'awaiting_price_approval' ? `<p class="order-note">بديل مقترح: ${esc(order.substituteText)}</p>` : ''}
     ${order.type === 'purchase' && safeImageDataUrl(order.invoiceData) ? `<figure class="invoice-figure"><img src="${esc(safeImageDataUrl(order.invoiceData))}" alt="صورة الفاتورة" loading="lazy" decoding="async"><figcaption>صورة الفاتورة المسجلة مع السعر النهائي</figcaption></figure>` : order.type === 'purchase' && order.hasInvoice ? `<button type="button" class="btn light small-btn" data-action="load-invoice" data-order="${esc(order.id)}" ${state.invoiceLoadingIds.includes(order.id) ? 'disabled aria-busy="true"' : ''}>${state.invoiceLoadingIds.includes(order.id) ? 'بنحمّل الفاتورة…' : 'شوف صورة الفاتورة'}</button>` : ''}
     ${isCustomer && visibleOffers(order).length ? `<section class="offers-list">${sectionHead('عروض الكباتن')}${visibleOffers(order).map((offer) => offerCard(order, offer)).join('')}</section>` : ''}
-    ${context === 'open' && isCaptain ? (() => { const ownOffer = ownOfferStateHtml(order); return `${ownOffer.html}${ownOffer.pending ? '' : `<div class="captain-offer-box">
-      <div class="net-line"><span>أجرة العميل <b>${egp(order.proposedFare)}</b></span><span>${calc ? captainFeePreviewText(calc) : 'الصافي غير محدد حاليًا لأن مفيش شريحة رسوم للأجرة دي.'}</span></div>
-      <button class="btn wide" data-action="direct-accept" data-order="${esc(order.id)}">اقبل مجانًا بـ${egp(order.proposedFare)}</button>
-      <form class="negotiate-form" data-order="${esc(order.id)}" data-proposed="${order.proposedFare}">
-        <label for="negotiate-fare-${esc(order.id)}">أو فاوض بمحاولة واحدة</label>
-        <div class="fare-chips">${[5, 10, 20].map((plus) => `<button type="button" data-negotiate-plus="${plus}">+${plus} ج</button>`).join('')}</div>
-        <p class="one-line" id="negotiate-hint-${esc(order.id)}">الحد الأدنى ${egp(state.config?.minCaptainFare ?? 30)}. العرض بيبقى صالح 10 دقائق من إرساله، والعميل هو اللي بيختار — مفيش ضمان إن عرض أعلى يتقبل.</p>
-        <div class="inline-form"><input id="negotiate-fare-${esc(order.id)}" name="fare" type="number" min="${state.config?.minCaptainFare ?? 30}" max="100000" step="0.01" required placeholder="أجرتك" inputmode="decimal" aria-describedby="negotiate-hint-${esc(order.id)}">
-        <button class="btn amber">تفاوض</button></div>
-        <small class="negotiate-net" aria-live="polite"></small>
-      </form>
-      <p class="one-line">القبول المباشر من غير نقاط. ${negotiationCostText()} لو الأوردر اتاخد أو العرض ما اتبعتش ما بتتخصمش محاولة.</p>
-      <p class="one-line">مجاني اليوم: ${state.points?.freeRemaining ?? 0} · نقاط مدفوعة: ${state.points?.paidBalance ?? 0}</p>
-    </div>`}`; })() : ''}
+    ${context === 'open' && isCaptain ? captainDecisionBox(order) : ''}
     ${isAssignedCaptain ? captainActions(order) : ''}
     ${isCustomer ? customerActions(order) : ''}
     ${order.status === 'completed' && (isCustomer || isAssignedCaptain) ? ratingComplaintForms(order) : ''}
@@ -4204,7 +4230,7 @@ function captainOpenOrdersView() {
     </div>
     ${state.openOrdersError ? `<div class="notice-card compact" role="alert"><b>الطلبات المتاحة ما اتحدّثتش</b><p>${esc(state.openOrdersError)}</p><button type="button" class="btn light small-btn" data-action="orders-refresh">حاول تاني</button></div>` : ''}
     ${!state.openOrdersLoaded && !state.openOrdersError ? skeletonCards(2, 'بنحمّل الطلبات المتاحة')
-      : sorted.length ? sorted.map((order) => orderCard(order, 'open')).join('') + loadMoreButton('open', state.openOrdersHasMore, 'عرض طلبات متاحة أكتر')
+      : sorted.length ? (() => { const f = firstCards(sorted, 'open'); return f.shown.map((order) => orderCard(order, 'open')).join('') + f.more; })() + loadMoreButton('open', state.openOrdersHasMore, 'عرض طلبات متاحة أكتر')
       : state.openOrders.length ? emptyState('search', `مفيش طلبات «${filters.find(([value]) => value === type)?.[1] || 'النوع ده'}» ${state.openOrdersHasMore ? 'في المحمّلة دلوقتي' : 'دلوقتي'}`, state.openOrdersHasMore ? 'في طلبات أقدم لسه ما اتحمّلتش، فممكن يكون فيها النوع ده. حمّل الأقدم أو غيّر فلتر النوع.' : 'غيّر فلتر النوع أو حدّث القائمة، والطلبات الجديدة هتظهر هنا.', '<button type="button" class="btn light" data-captain-order-type="all">شوف كل الأنواع</button>' + loadMoreButton('open', state.openOrdersHasMore, 'عرض طلبات متاحة أقدم'))
       : state.openOrdersError ? '' : captainEmptyOrdersHtml('خليك جاهز؛ أول طلب جديد هيظهر هنا.')}`;
 }
@@ -4226,23 +4252,24 @@ function ordersView() {
   // pending, never claim none exist at all.
   const olderNote = state.myOrdersHasMore
     ? ' ده في الطلبات المحمّلة بس؛ في أقدم لسه ما اتحمّلش، حمّله من الزرار اللي تحت.' : '';
+  const seesAllOrders = ['admin', 'developer'].includes(state.user.role);
   const empty = state.ordersFilter === 'active'
-    ? emptyState('orders', state.myOrdersHasMore ? 'مفيش طلب شغال في المحمّلة' : 'مفيش طلب شغال', (state.user.role === 'customer' ? 'ابدأ طلب جديد، وهتتابعه من هنا خطوة بخطوة.' : 'طلباتك اللي قبلتها هتظهر هنا لحد ما تخلص.') + olderNote, state.user.role === 'customer' ? '<button class="btn" data-view="create">اطلب دلوقتي</button>' : '<button type="button" class="btn light" data-action="orders-refresh">حدّث القائمة</button>')
+    ? emptyState('orders', state.myOrdersHasMore ? 'مفيش طلب شغال في المحمّلة' : 'مفيش طلب شغال', (state.user.role === 'customer' ? 'ابدأ طلب جديد، وهتتابعه من هنا خطوة بخطوة.' : seesAllOrders ? 'أي طلب شغال لأي عميل أو كابتن هيظهر هنا.' : 'طلباتك اللي قبلتها هتظهر هنا لحد ما تخلص.') + olderNote, state.user.role === 'customer' ? '<button class="btn" data-view="create">اطلب دلوقتي</button>' : '<button type="button" class="btn light" data-action="orders-refresh">حدّث القائمة</button>')
     : state.ordersFilter === 'done'
-      ? emptyState('repeat', state.myOrdersHasMore ? 'مفيش طلبات سابقة في المحمّلة' : 'لسه مفيش طلبات سابقة', 'الطلبات اللي تخلص أو تتلغي هتظهر هنا، وتقدر تطلبها تاني بعد مراجعة الموقع والسعر.' + olderNote, state.user.role === 'customer' ? '<button class="btn" data-view="create">ابدأ أول طلب</button>' : '<button type="button" class="btn light" data-action="orders-refresh">حدّث القائمة</button>')
+      ? emptyState('repeat', state.myOrdersHasMore ? 'مفيش طلبات سابقة في المحمّلة' : 'لسه مفيش طلبات سابقة', (seesAllOrders ? 'الطلبات اللي خلصت أو اتلغت هتظهر هنا.' : 'الطلبات اللي تخلص أو تتلغي هتظهر هنا، وتقدر تطلبها تاني بعد مراجعة الموقع والسعر.') + olderNote, state.user.role === 'customer' ? '<button class="btn" data-view="create">ابدأ أول طلب</button>' : '<button type="button" class="btn light" data-action="orders-refresh">حدّث القائمة</button>')
       : emptyState('orders', 'مفيش طلبات هنا', 'أي طلب جديد هيظهر في القائمة دي. حدّث من الزرار اللي فوق لو مستني طلب.' + olderNote, '<button type="button" class="btn light" data-action="orders-refresh">حدّث القائمة</button>');
-  return `<section class="page-title orders-title"><div><h1>${state.user.role === 'captain' ? 'الطلبات' : state.user.role === 'admin' && userCapabilities().includes('orders.view') ? 'كل الطلبات' : 'طلباتي'}</h1><small>${refreshed}</small></div>
+  return `<section class="page-title orders-title"><div><h1>${state.user.role === 'captain' ? 'الطلبات' : seesAllOrders ? 'كل الطلبات' : 'طلباتي'}</h1>${seesAllOrders ? helpBtn('كل الطلبات') : ''}<small>${refreshed}</small></div>
       <button type="button" class="btn light refresh-btn ${state.ordersRefreshing || state.ordersLoading ? 'is-refreshing' : ''}" data-action="orders-refresh" ${state.ordersRefreshing ? 'disabled aria-busy="true"' : ''}>${icon('refresh')}<span>${state.ordersRefreshing ? 'بنحدّث…' : 'تحديث'}</span></button>
     </section>
     ${state.user.role === 'captain' ? `
       ${state.user.verificationStatus !== 'verified' ? '<div class="notice-card"><b>قيد المراجعة</b><p>سنراجع بياناتك، ثم تظهر لك الطلبات المتاحة.</p><button class="btn wide" data-view="profileData">بيانات التحقق</button></div>'
       : `<section>${sectionHead('متاحة دلوقتي')}${captainOpenOrdersView()}</section>`}` : ''}
-    <div class="filter-tabs" role="tablist" aria-label="طلباتي">
+    <div class="filter-tabs" role="tablist" aria-label="${seesAllOrders ? 'كل الطلبات' : 'طلباتي'}">
       ${tabs.map(([value, label, count]) => `<button type="button" role="tab" id="orders-tab-${value}" data-orders-filter="${value}" class="${state.ordersFilter === value ? 'active' : ''}" aria-selected="${state.ordersFilter === value}" aria-controls="orders-panel" tabindex="${state.ordersFilter === value ? '0' : '-1'}">${label}<span class="tab-count">${count}</span></button>`).join('')}
     </div>
-    <section id="orders-panel" role="tabpanel" aria-labelledby="orders-tab-${state.ordersFilter}" tabindex="0">${sectionHead(state.user.role === 'captain' ? 'طلباتي' : state.ordersFilter === 'done' ? 'طلباتك السابقة' : 'سجل الطلبات')}
-    ${state.myOrdersError ? `<div class="notice-card compact" role="alert"><b>طلباتك ما اتحدّثتش</b><p>${esc(state.myOrdersError)}</p><button type="button" class="btn light small-btn" data-action="orders-refresh">حاول تاني</button></div>` : ''}
-    ${!state.ordersLoaded && !state.myOrdersError ? skeletonCards(3, 'بنحمّل طلباتك') : mine.length ? mine.map((order) => orderCard(order)).join('') : state.ordersLoaded ? empty : ''}
+    <section id="orders-panel" role="tabpanel" aria-labelledby="orders-tab-${state.ordersFilter}" tabindex="0">${sectionHead(state.user.role === 'captain' ? 'طلباتي' : seesAllOrders ? 'كل الطلبات' : state.ordersFilter === 'done' ? 'طلباتك السابقة' : 'سجل الطلبات')}
+    ${state.myOrdersError ? `<div class="notice-card compact" role="alert"><b>${seesAllOrders ? 'كل الطلبات ما اتحدّثتش' : 'طلباتك ما اتحدّثتش'}</b><p>${esc(state.myOrdersError)}</p><button type="button" class="btn light small-btn" data-action="orders-refresh">حاول تاني</button></div>` : ''}
+    ${!state.ordersLoaded && !state.myOrdersError ? skeletonCards(3, 'بنحمّل طلباتك') : mine.length ? (() => { const f = firstCards(mine, 'mine'); return f.shown.map((order) => orderCard(order)).join('') + f.more; })() : state.ordersLoaded ? empty : ''}
     ${state.ordersLoaded ? loadMoreButton('mine', state.myOrdersHasMore, 'عرض طلبات أقدم') : ''}</section>`;
 }
 
@@ -4373,11 +4400,16 @@ function pointsView() {
 function rankingsView() {
   const captains = Array.isArray(state.rankings) ? state.rankings.slice(0, 100) : null;
   const ratingText = (c) => ratingSummaryText(c.stats);
-  const list = captains?.length ? `<ol class="rank-list" aria-label="ترتيب أفضل الكباتن">${captains.map((c, i) => `<li class="rank-line" aria-label="المركز ${i + 1}: ${esc(c.name)}، نقاط الثقة ${Number.isFinite(Number(c.trust?.score ?? c.rankingScore)) ? (c.trust?.score ?? c.rankingScore) : 'غير ظاهرة'} من 100، ${c.stats?.completedOrders ?? 0} طلب خلص، ${esc(ratingText(c))}">
-      <span class="rank-num" aria-hidden="true">${i + 1}</span><span class="avatar" aria-hidden="true">${esc(String(c.name || 'ك').trim().charAt(0))}</span>
+  const list = captains?.length ? `<ol class="rank-list" aria-label="ترتيب أفضل الكباتن">${captains.map((c, i) => `<li class="rank-line">
+      <span class="rank-num" aria-hidden="true">${i + 1}</span>
+      ${c.id ? `<button type="button" class="rank-open" data-action="captain-profile-open" data-id="${esc(c.id)}" aria-label="المركز ${i + 1}: ${esc(c.name)}، ${c.stats?.completedOrders ?? 0} طلب خلص، ${esc(ratingText(c))}. دوس عشان تشوف ملف الكابتن">
+        ${captainAvatarHtml(c, c.name)}
+        <span class="rank-open-text"><b>${esc(c.name)}</b><small>${c.stats?.completedOrders ?? 0} طلب خلص · ${esc(ratingText(c))}${c.trust?.label ? ` · ${esc(c.trust.label)}` : ''}</small>
+        ${(c.trust?.badges || []).slice(0, 3).map((b) => `<span class="trust-chip">${esc(b.label)}</span>`).join('')}<small class="captain-open-hint">دوس عشان تشوف ملفه</small></span>
+      </button>` : `${captainAvatarHtml(c, c.name)}
       <div><b>${esc(c.name)}</b><small>${c.stats?.completedOrders ?? 0} طلب خلص · ${esc(ratingText(c))}${c.trust?.label ? ` · ${esc(c.trust.label)}` : ''}</small>
-      ${(c.trust?.badges || []).slice(0, 3).map((b) => `<span class="trust-chip">${esc(b.label)}</span>`).join('')}</div>
-      <b>${Number.isFinite(Number(c.trust?.score ?? c.rankingScore)) ? `${c.trust?.score ?? c.rankingScore}/100` : '—'}</b></li>`).join('')}</ol>` : '';
+      ${(c.trust?.badges || []).slice(0, 3).map((b) => `<span class="trust-chip">${esc(b.label)}</span>`).join('')}</div>`}
+      <b aria-label="نقاط الثقة ${Number.isFinite(Number(c.trust?.score ?? c.rankingScore)) ? (c.trust?.score ?? c.rankingScore) : 'غير ظاهرة'} من 100">${Number.isFinite(Number(c.trust?.score ?? c.rankingScore)) ? `${c.trust?.score ?? c.rankingScore}/100` : '—'}</b></li>`).join('')}</ol>` : '';
   const body = captains === null && !state.rankingsError
     ? skeletonCards(3, 'بنحمّل أفضل الكباتن')
     : captains === null && state.rankingsError
@@ -4390,6 +4422,213 @@ function rankingsView() {
     <p>الترتيب بنقاط الثقة أولًا، وهي من طلبات مكتملة وتقييم وإلغاء ذاتي والتزام بالوقت وتحقق ووقائع مثبتة. عند التعادل: الطلبات الفعّالة، ثم متوسط التقييم وعدد التقييمات، ثم الطلبات المكتملة، ثم الاسم الأول بترتيب ثابت ما بيتبدلش بين تحديثين.</p>
     <p>مفيش ترتيب مدفوع ولا اشتراك ولا كابتن مميز، وشراء نقاط التفاوض لا يرفع الترتيب.</p></section>
     <section class="form-card" ${state.rankingsLoading && captains === null ? 'aria-busy="true"' : ''}>${body}</section>`;
+}
+/* ----- Captain public face: photo choice, light CSS/SVG 3D avatars,
+   full public profile, and the admin/developer hiring queue ----- */
+// Required identity set (P1 contract) plus the optional public photo.
+// Older vehicle/licence uploads stay available as optional fields so an
+// already-uploaded document is never stranded, but they no longer block.
+const CAPTAIN_REQUIRED_DOCUMENTS = [
+  ['national_id_front', 'وش البطاقة الشخصية', 'صوّر وش البطاقة، وخلي الاسم والصورة واضحين'],
+  ['national_id_back', 'ضهر البطاقة الشخصية', 'صوّر ضهر البطاقة كله من غير ما تقص حاجة'],
+  ['selfie_front', 'صورة وشك من قدام', 'بص للكاميرا على طول، وخلي وشك كله باين'],
+  ['selfie_left', 'صورة وشك من الشمال', 'لف وشك شمال شوية وصوّر نفسك'],
+  ['selfie_right', 'صورة وشك من اليمين', 'لف وشك يمين شوية وصوّر نفسك'],
+  ['driving_license', 'رخصة القيادة ', 'صورة واضحة وسارية'],
+  ['vehicle_license', 'رخصة الوسيلة ', 'صورة واضحة وسارية'],
+  ['vehicle_photo', 'صورة الوسيلة ', 'صورة واضحة لوسيلتك من بره'],
+];
+const CAPTAIN_OPTIONAL_DOCUMENTS = [
+  ['driver_operation_card', 'كارت تشغيل السائق (اختياري حاليًا)', 'ارفعها لو معاك، ومش هتوقف اعتماد حسابك'],
+  ['vehicle_operation_permit', 'تصريح تشغيل المركبة (اختياري حاليًا)', 'ارفعها لو معاك، ومش هتوقف اعتماد حسابك'],
+  ['profile_photo', 'صورة حسابك (اختياري)', 'دي الصورة اللي ممكن تظهر للناس، لو اخترت كده من تحت'],
+];
+const CAPTAIN_ALL_DOCUMENT_TYPES = [...CAPTAIN_REQUIRED_DOCUMENTS, ...CAPTAIN_OPTIONAL_DOCUMENTS]
+  .map(([type]) => type);
+// Eight hand-drawn SVG captains (gradients + shading give the 3D feel;
+// no library, no image download, a few hundred bytes each).
+const AVATAR_3D_OPTIONS = [
+  { id: 'avatar-1', label: 'الكابتن الأخضر', bg: ['#bfe8dd', '#5fb3a1'], shirt: '#0f766e', cap: '#0b4f49', skin: '#c98a5e', hair: '#2b2118', style: 'cap' },
+  { id: 'avatar-2', label: 'الكابتن الأزرق', bg: ['#c7ddf7', '#6f9fd8'], shirt: '#2563eb', cap: '#1e40af', skin: '#8a5a3b', hair: '#171310', style: 'cap', beard: true },
+  { id: 'avatar-3', label: 'الكابتن البرتقالي', bg: ['#fde3bd', '#f2a65a'], shirt: '#ea580c', cap: '#9a3412', skin: '#e0aa7e', hair: '#4a2c14', style: 'helmet' },
+  { id: 'avatar-4', label: 'الكابتن البنفسجي', bg: ['#e3d4f7', '#9a7fd4'], shirt: '#7c3aed', cap: '#5b21b6', skin: '#a9714b', hair: '#241a12', style: 'hair', glasses: true },
+  { id: 'avatar-5', label: 'الكابتن الأحمر', bg: ['#f8cfc9', '#e07a6b'], shirt: '#dc2626', cap: '#991b1b', skin: '#d99c72', hair: '#33241a', style: 'cap', glasses: true },
+  { id: 'avatar-6', label: 'الكابتن الذهبي', bg: ['#f7ecc4', '#dfb84f'], shirt: '#b45309', cap: '#92400e', skin: '#7c4f30', hair: '#120e0a', style: 'helmet', beard: true },
+  { id: 'avatar-7', label: 'الكابتن الوردي', bg: ['#f9d7e8', '#e58bb8'], shirt: '#db2777', cap: '#9d174d', skin: '#e8b48c', hair: '#3a2417', style: 'hair' },
+  { id: 'avatar-8', label: 'الكابتن الرمادي', bg: ['#dbe4ea', '#8fa6b5'], shirt: '#475569', cap: '#334155', skin: '#b57e56', hair: '#1d1712', style: 'cap', beard: true, glasses: true },
+];
+function avatar3dVariant(avatar3dId) {
+  const found = AVATAR_3D_OPTIONS.find((option) => option.id === avatar3dId);
+  if (found) return found;
+  // An id this build does not know still renders a stable captain
+  // instead of a blank hole.
+  const seed = [...String(avatar3dId || 'avatar-1')]
+    .reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+  return AVATAR_3D_OPTIONS[seed % AVATAR_3D_OPTIONS.length];
+}
+function avatar3dSvg(avatar3dId, label = '') {
+  const v = avatar3dVariant(avatar3dId);
+  const gid = `av3d-${v.id}`;
+  const headgear = v.style === 'helmet'
+    ? `<path d="M28 42a20 19 0 0 1 40 0z" fill="${v.cap}"/><rect x="25" y="41" width="46" height="6" rx="3" fill="${v.cap}"/><ellipse cx="40" cy="31" rx="8" ry="4.5" fill="#fff" opacity=".35" transform="rotate(-18 40 31)"/>`
+    : v.style === 'hair'
+      ? `<path d="M28 44c-1-13 8-21 20-21s21 8 20 21c-4-8-10-11-20-11s-16 3-20 11z" fill="${v.hair}"/>`
+      : `<path d="M29 41a19 17 0 0 1 38 0z" fill="${v.cap}"/><path d="M24 42h48a4 4 0 0 1-4 6H28a4 4 0 0 1-4-6z" fill="${v.cap}"/><circle cx="48" cy="25" r="3.4" fill="${v.shirt}"/><ellipse cx="40" cy="32" rx="7" ry="3.6" fill="#fff" opacity=".3" transform="rotate(-16 40 32)"/>`;
+  return `<svg class="avatar-3d" viewBox="0 0 96 96" role="img" aria-label="${esc(label || v.label)}" focusable="false">
+    <defs><radialGradient id="${gid}" cx="35%" cy="28%" r="85%">
+      <stop offset="0%" stop-color="${v.bg[0]}"/><stop offset="100%" stop-color="${v.bg[1]}"/>
+    </radialGradient></defs>
+    <rect width="96" height="96" fill="url(#${gid})"/>
+    <ellipse cx="48" cy="90" rx="26" ry="5" fill="#000" opacity=".16"/>
+    <path d="M18 96c2-16 14-24 30-24s28 8 30 24z" fill="${v.shirt}"/>
+    <path d="M18 96c2-16 14-24 30-24v24z" fill="#fff" opacity=".12"/>
+    <path d="M40 72h16l-8 10z" fill="#fff" opacity=".85"/>
+    <rect x="42" y="60" width="12" height="14" rx="5" fill="${v.skin}"/>
+    <rect x="42" y="60" width="12" height="7" rx="3.5" fill="#000" opacity=".14"/>
+    <circle cx="28.5" cy="48" r="4.6" fill="${v.skin}"/><circle cx="67.5" cy="48" r="4.6" fill="${v.skin}"/>
+    <ellipse cx="48" cy="47" rx="19.5" ry="21" fill="${v.skin}"/>
+    <ellipse cx="40" cy="38" rx="9" ry="12" fill="#fff" opacity=".16"/>
+    ${v.beard ? `<path d="M31 52c1 13 8 19 17 19s16-6 17-19c-4 6-9 8-17 8s-13-2-17-8z" fill="${v.hair}"/>` : ''}
+    ${headgear}
+    <circle cx="41" cy="49" r="2.1" fill="#241a12"/><circle cx="55" cy="49" r="2.1" fill="#241a12"/>
+    ${v.glasses ? `<g fill="none" stroke="#241a12" stroke-width="2"><rect x="34" y="44" width="13" height="10" rx="3.5"/><rect x="49" y="44" width="13" height="10" rx="3.5"/><path d="M47 48h2"/></g>` : ''}
+    <path d="M48 51v4" stroke="#00000033" stroke-width="2" stroke-linecap="round"/>
+    <path d="M42 60c2 2.6 10 2.6 12 0" fill="none" stroke="#7c3f21" stroke-width="2.4" stroke-linecap="round"/>
+    <circle cx="35" cy="57" r="3" fill="#e8836b" opacity=".35"/><circle cx="61" cy="57" r="3" fill="#e8836b" opacity=".35"/>
+  </svg>`;
+}
+// A public photo may arrive as an inline data image or an https URL;
+// anything else (javascript:, protocol-relative, quotes) never renders.
+function safeProfilePhotoSrc(value) {
+  const dataUrl = safeImageDataUrl(value);
+  if (dataUrl) return dataUrl;
+  const text = String(value || '').trim();
+  if (/^https:\/\/[^\s"'<>]+$/.test(text)) return text;
+  if (/^\/(?!\/)[^\s"'<>]*$/.test(text)) return text;
+  return '';
+}
+function captainAvatarHtml(person, name = '', sizeClass = '') {
+  const photo = person?.profilePhoto || person?.profilePhotoDataUrlVisibility === 'hidden'
+    ? '' : safeProfilePhotoSrc(person?.profilePhoto || person?.profilePhotoDataUrl);
+  if (photo) {
+    return `<span class="avatar avatar-photo ${sizeClass}"><img src="${esc(photo)}" alt="صورة الكابتن ${esc(name || '')}" loading="lazy" decoding="async"></span>`;
+  }
+  if (person?.avatar3dId) {
+    return `<span class="avatar avatar-photo ${sizeClass}" aria-hidden="true">${avatar3dSvg(person.avatar3dId)}</span>`;
+  }
+  return `<span class="avatar ${sizeClass}" aria-hidden="true">${esc(String(name || 'ك').trim().charAt(0) || 'ك')}</span>`;
+}
+async function loadCaptainProfile(id) {
+  if (!id || state.captainProfileLoading) return;
+  state.captainProfileLoading = true;
+  state.captainProfileError = '';
+  try {
+    const data = await api(`/api/captains/${encodeURIComponent(id)}/profile`);
+    if (String(state.captainProfileId) !== String(id)) return;
+    if (!data?.captain) throw new Error('captain_profile_unavailable');
+    state.captainProfile = data.captain;
+  } catch (error) {
+    if (String(state.captainProfileId) !== String(id)) return;
+    state.captainProfileError = friendlyErrorMessage(error, 'مش قادرين نجيب ملف الكابتن دلوقتي.');
+  } finally {
+    if (String(state.captainProfileId) === String(id)) state.captainProfileLoading = false;
+    if (state.view === 'captainProfile') render(false);
+  }
+}
+function captainStarsHtml(stars) {
+  const value = Math.max(0, Math.min(5, Math.round(Number(stars) || 0)));
+  return `<span class="captain-stars" role="img" aria-label="${value} من 5 نجوم"><span aria-hidden="true">${value}/5</span></span>`;
+}
+function captainProfileView() {
+  // Public face: a guest browsing أفضل الكباتن can open it too; if the
+  // service refuses, the error card below says so honestly.
+  const backView = KNOWN_VIEWS.has(state.captainProfileReturn)
+    && state.captainProfileReturn !== 'captainProfile'
+    ? state.captainProfileReturn : 'rankings';
+  const back = `<section class="page-title subview-head"><button type="button" class="ghost small-btn" data-view="${backView}">رجوع</button><h1>ملف الكابتن${helpBtn('ملف الكابتن')}</h1></section>`;
+  const captain = state.captainProfile;
+  if (!state.captainProfileId) {
+    return back + '<div class="empty-card"><b>اختر كابتن الأول</b><small>دوس على أي كابتن في أفضل الكباتن أو في عرض وصلّك، وملفه هيفتح هنا.</small><button type="button" class="btn light" data-view="rankings">أفضل الكباتن</button></div>';
+  }
+  if (!captain && state.captainProfileLoading) {
+    return back + skeletonCards(3, 'بنحمّل ملف الكابتن');
+  }
+  if (!captain) {
+    return back + `<div class="empty-card" role="alert"><b>مش قادرين نجيب ملف الكابتن دلوقتي</b><small>${esc(state.captainProfileError || 'جرّب تاني بعد شوية.')}</small><button type="button" class="btn light" data-action="captain-profile-retry">جرّب تاني</button></div>`;
+  }
+  const firstName = captain.firstName || String(captain.name || 'كابتن').trim().split(/\s+/)[0];
+  const rank = captain.activityRank;
+  const rankLabel = typeof rank === 'string' ? rank : rank?.label;
+  const rankProgress = Number(rank?.progressPercent);
+  const orders = captain.completedOrders || {};
+  const rating = captain.rating || {};
+  const ratingCount = Number(rating.count ?? rating.ratingsCount ?? 0);
+  const ratingAverageRaw = rating.average ?? rating.averageRating;
+  const ratingAverage = ratingAverageRaw === null || ratingAverageRaw === undefined ? null : Number(ratingAverageRaw);
+  const highest = captain.highestRank || captain.highestActivityRank;
+  const ratings = asArray(captain.ratings);
+  return `${back}
+    <section class="form-card captain-profile-hero">
+      ${captainAvatarHtml(captain, firstName, 'large captain-profile-avatar')}
+      <div class="captain-profile-name"><h2>${esc(firstName)}</h2>
+        ${rankLabel ? `<span class="badge">${esc(rankLabel)}</span>` : ''}
+        ${highest?.label ? `<small>أعلى رتبة وصلها${helpBtn('أعلى رتبة')}: <b>${esc(highest.label)}</b>${Number(highest.times ?? highest.reachedCount) > 0 ? ` · وصلها ${Number(highest.times ?? highest.reachedCount)} ${Number(highest.times ?? highest.reachedCount) === 1 ? 'مرة' : 'مرات'}` : ''}</small>` : ''}
+      </div>
+      ${Number.isFinite(rankProgress) ? `<div class="activity-progress captain-profile-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, rankProgress))}" aria-label="تقدم مستوى النشاط"><span style="width:${Math.max(0, Math.min(100, rankProgress))}%"></span></div>` : ''}
+      <p class="one-line">بنعرض الاسم الأول بس، عشان خصوصية الكابتن.</p>
+    </section>
+    <section class="stat-grid captain-profile-stats" aria-label="طلبات الكابتن اللي خلصها">
+      <div class="stat-card"><b>${Number(orders.total || 0)}</b><small>طلب خلصه كله</small></div>
+      <div class="stat-card"><b>${Number(orders.monthly || 0)}</b><small>طلب الشهر ده</small></div>
+      <div class="stat-card"><b>${Number(orders.weekly || 0)}</b><small>طلب الأسبوع ده</small></div>
+    </section>
+    <section class="form-card"><h2>تقييم الناس له</h2>
+      ${ratingCount && ratingAverage !== null && Number.isFinite(ratingAverage)
+        ? `<p class="captain-rating-summary">${captainStarsHtml(ratingAverage)} <b>${ratingAverage.toFixed(1)} من 5</b> · من ${ratingCount} ${ratingCount === 1 ? 'تقييم' : 'تقييمات'}</p>`
+        : ratingCount
+          ? `<p class="one-line">عنده ${ratingCount} ${ratingCount === 1 ? 'تقييم ظاهر' : 'تقييمات ظاهرة'}، والمتوسط لسه مش ظاهر.</p>`
+          : '<p class="one-line">لسه مفيش تقييمات ظاهرة للكابتن ده.</p>'}
+      ${ratings.length ? `<div class="captain-ratings">${ratings.map((item) => `<article class="captain-rating">
+          <div class="captain-rating-head">${captainStarsHtml(item.stars)}${item.createdAt ? `<small>${esc(formatDateOnly(item.createdAt))}</small>` : ''}</div>
+          ${asArray(item.tags).length ? `<div class="trust-chips">${asArray(item.tags).slice(0, 5).map((tag) => `<span class="trust-chip">${esc(tag)}</span>`).join('')}</div>` : ''}
+          ${item.comment ? `<p>${esc(item.comment)}</p>` : ''}
+        </article>`).join('')}</div>`
+        : '<p class="one-line">تعليقات الناس على الكابتن هتظهر هنا أول ما توصله تقييمات.</p>'}
+    </section>`;
+}
+function captainPresentationCard() {
+  if (state.user?.role !== 'captain') return '';
+  const visibility = state.user.profilePhotoVisibility === 'public' ? 'public' : 'hidden';
+  const currentAvatarId = state.user.avatar3dId || 'avatar-1';
+  const avatarOptions = AVATAR_3D_OPTIONS.some((option) => option.id === currentAvatarId)
+    ? AVATAR_3D_OPTIONS
+    : [{ ...avatar3dVariant(currentAvatarId), id: currentAvatarId, label: 'أفاتارك الحالي' }, ...AVATAR_3D_OPTIONS];
+  const photoDoc = state.captainDocuments.find((doc) => doc.documentType === 'profile_photo'
+    && ['pending', 'approved'].includes(doc.status));
+  const hasPhoto = Boolean(photoDoc || safeProfilePhotoSrc(state.user.profilePhoto));
+  return `<section class="form-card captain-presentation">
+    <h2>صورتك اللي الناس تشوفها${helpBtn('صورتك اللي الناس تشوفها')}</h2>
+    <p class="one-line">العميل بيشوفك في العرض وفي ملفك. اختار صورتك الحقيقية تظهر، ولا تفضل مخفية ويظهر الأفاتار مكانها.</p>
+    ${hasPhoto ? '' : '<p class="one-line">لسه ما رفعتش صورة حسابك. ارفعها من «صورة حسابك (اختياري)» فوق، وبعدين اختار تظهر ولا لأ.</p>'}
+    <form id="profile-presentation-form">
+      <span class="field-label">صورتك الحقيقية</span>
+      <div class="presentation-choice" role="radiogroup" aria-label="صورتك الحقيقية تظهر للناس ولا تفضل مخفية">
+        <label class="presentation-option"><input type="radio" name="profilePhotoVisibility" value="public" ${visibility === 'public' ? 'checked' : ''} required>
+          <span><b>تظهر للناس</b><small>العميل هيشوف صورتك الحقيقية في العرض وملفك</small></span></label>
+        <label class="presentation-option"><input type="radio" name="profilePhotoVisibility" value="hidden" ${visibility === 'hidden' ? 'checked' : ''} required>
+          <span><b>تفضل مخفية</b><small>محدش هيشوف صورتك، والأفاتار هيظهر مكانها</small></span></label>
+      </div>
+      <span class="field-label">اختار الأفاتار بتاعك${helpBtn('الأفاتار')}</span>
+      <div class="avatar-choice-grid" role="radiogroup" aria-label="اختار الأفاتار بتاعك">
+        ${avatarOptions.map((option) => `<label class="avatar-choice">
+          <input type="radio" name="avatar3dId" value="${esc(option.id)}" ${option.id === currentAvatarId ? 'checked' : ''} required>
+          <span class="avatar-choice-art">${avatar3dSvg(option.id, option.label)}</span>
+          <small>${esc(option.label)}</small>
+        </label>`).join('')}
+      </div>
+      <button class="btn wide">حفظ شكلي للناس</button>
+    </form>
+  </section>`;
 }
 function menuRow(view, ic, title, sub = '') {
   return `<button class="menu-row" data-view="${view}">${icon(ic)}<span><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}</span>${icon('chevron')}</button>`;
@@ -4422,29 +4661,27 @@ function customerProfileCard() {
   </section>`;
 }
 function captainDocumentFields() {
-  const types = [['national_id', 'البطاقة الشخصية'], ['driving_license', 'رخصة القيادة'], ['vehicle_license', 'رخصة الوسيلة'], ['vehicle_photo', 'صورة الوسيلة']];
-  const optionalTypes = [['driver_operation_card', 'كارت تشغيل السائق (اختياري حاليًا)'], ['vehicle_operation_permit', 'تصريح تشغيل المركبة (اختياري حاليًا)']];
   const byType = {}; for (const doc of state.captainDocuments) if (doc.status !== 'superseded' && !byType[doc.documentType]) byType[doc.documentType] = doc;
   if (!state.captainDocumentUploadsEnabled) {
-    return `<label for="document-reference">رقم مستند التحقق</label>
-      <input id="document-reference" name="documentReference" required maxlength="120" value="${esc(state.user.verificationDocumentReference || '')}" placeholder="رقم البطاقة أو الرخصة">
-      <p class="one-line">اكتب رقم المستند دلوقتي، والإدارة هتراجع بياناتك قبل اعتماد الحساب.</p>`;
+    return `<label for="document-reference">رقم البطاقة الشخصية</label>
+      <input id="document-reference" name="documentReference" required maxlength="120" value="${esc(state.user.verificationDocumentReference || '')}" placeholder="رقم البطاقة">
+      <p class="one-line">اكتب رقم البطاقة دلوقتي، والإدارة هتراجع بياناتك قبل اعتماد الحساب. الصور المطلوبة: وش وضهر البطاقة، وصورة وشك من قدام والشمال واليمين.</p>`;
   }
-  const documentField = ([value, label], optional = false) => {
+  const documentField = ([value, label, hint], optional = false) => {
     const doc = byType[value];
     const needsUpload = !optional && (!doc || ['rejected', 'expired'].includes(doc.status));
     const statusText = doc
       ? `${documentStatusLabel(doc.status)}${doc.expiresAt ? ` · ينتهي ${String(doc.expiresAt).slice(0, 10)}` : ''}${doc.status === 'rejected' && doc.reviewNote ? ` · سبب الرفض: ${doc.reviewNote}` : ''}`
       : 'لسه ما اترفعش';
-    return `<div class="document-upload"><label for="document-${value}"><span><b>${label}</b><small>صورة واضحة JPG أو PNG أو WebP، لا تقل عن 300×200 ولا تزيد عن 2 ميجا${optional ? ' · اختياري حاليًا ولا يوقف اعتماد حسابك' : ''}</small><small class="document-upload-status" data-document-upload-status="${value}" aria-live="polite">${esc(statusText)}</small></span>
+    return `<div class="document-upload"><label for="document-${value}"><span><b>${label}</b><small>${hint}</small><small>صورة واضحة JPG أو PNG أو WebP، لا تقل عن 300×200 ولا تزيد عن 2 ميجا${optional ? ' · اختياري ولا يوقف اعتماد حسابك' : ''}</small><small class="document-upload-status" data-document-upload-status="${value}" aria-live="polite">${esc(statusText)}</small></span>
       <input id="document-${value}" type="file" name="document_${value}" accept="image/jpeg,image/png,image/webp" ${needsUpload ? 'required' : ''}></label>
       ${doc ? `<button type="button" class="btn danger small-btn" data-action="delete-captain-document" data-id="${esc(doc.id)}">حذف الصورة</button>` : ''}</div>`;
   };
-  return `<p class="one-line">لو انتهى مستند مطلوب، الطلبات الجديدة هتتوقف لحد ما تجدده ويُعتمد، والطلب المسند ليك والجاري فعلًا بيكمل لحد التسليم أو الوصول.</p><span class="field-label">مستندات التحقق المطلوبة</span>
-    <div class="document-grid">${types.map((type) => documentField(type)).join('')}</div>
-    <span class="field-label">مستندات تشغيل اختيارية حاليًا</span>
-    <p class="one-line">رفعها اختياري دلوقتي ولا يوقف اعتماد حسابك؛ هنوضح لو بقت مطلوبة قانونًا لنوع وسيلتك.</p>
-    <div class="document-grid">${optionalTypes.map((type) => documentField(type, true)).join('')}</div>
+  return `<p class="one-line">صور البطاقة ووشك دي للإدارة بس عشان تتأكد إنك صاحب الحساب، ومش بتظهر للعملاء. لو انتهى مستند مطلوب، الطلبات الجديدة هتتوقف لحد ما تجدده ويُعتمد، والطلب الجاري فعلًا بيكمل لحد التسليم أو الوصول.</p><span class="field-label">مستندات التحقق المطلوبة${helpBtn('مستندات التحقق المطلوبة')}</span>
+    <div class="document-grid">${CAPTAIN_REQUIRED_DOCUMENTS.map((type) => documentField(type)).join('')}</div>
+    <span class="field-label">صور اختيارية</span>
+    <p class="one-line">رفعها اختياري ولا يوقف اعتماد حسابك. صورة حسابك هي اللي ممكن تظهر للناس لو اخترت كده تحت.</p>
+    <div class="document-grid">${CAPTAIN_OPTIONAL_DOCUMENTS.map((type) => documentField(type, true)).join('')}</div>
     <input type="hidden" name="documentReference" value="${esc(state.user.verificationDocumentReference || '')}">`;
 }
 function captainProfileCard() {
@@ -4475,7 +4712,7 @@ function documentStatusLabel(status) {
   return ({ pending: 'قيد المراجعة', approved: 'مقبول', rejected: 'مرفوض', superseded: 'مستبدل', expired: 'منتهي الصلاحية' }[status] || 'بنتأكد من حالة المستند…');
 }
 function captainDocumentTypeLabel(type) {
-  return ({ national_id: 'البطاقة الشخصية', driving_license: 'رخصة القيادة', vehicle_license: 'رخصة الوسيلة', vehicle_photo: 'صورة الوسيلة', driver_operation_card: 'كارت تشغيل السائق (اختياري حاليًا)', vehicle_operation_permit: 'تصريح تشغيل المركبة (اختياري حاليًا)' }[type] || 'مستند تحقق');
+  return ({ national_id_front: 'وش البطاقة الشخصية', national_id_back: 'ضهر البطاقة الشخصية', selfie_front: 'صورة وش الكابتن من قدام', selfie_left: 'صورة وش الكابتن من الشمال', selfie_right: 'صورة وش الكابتن من اليمين', driving_license: 'رخصة القيادة', vehicle_license: 'رخصة الوسيلة', vehicle_photo: 'صورة الوسيلة', driver_operation_card: 'كارت تشغيل السائق (اختياري)', vehicle_operation_permit: 'تصريح تشغيل المركبة (اختياري)', profile_photo: 'صورة حساب الكابتن', national_id: 'البطاقة الشخصية' }[type] || 'مستند تحقق');
 }
 function complaintStatusLabel(status) {
   return ({ open: 'مفتوحة', reviewing: 'قيد المراجعة', proven: 'مثبتة', rejected: 'مرفوضة', resolved: 'اتحلت' }[status] || 'بنتأكد من الحالة');
@@ -4492,11 +4729,12 @@ function consentCard() {
   const docs = (consent.missing || []).map((key) => {
     const [label, view] = legalDocumentMeta[key] || ['مستند', 'privacy'];
     const version = consent.currentVersions?.[key]?.version;
-    return `<button type="button" class="btn light small-btn" data-view="${view}">${label}${version ? ` · نسخة <span dir="ltr">${esc(version)}</span>` : ''}</button>`;
+    return `<button type="button" class="btn light consent-doc" data-view="${view}"><span>${label}</span>${version ? `<small>نسخة <bdi dir="ltr">${esc(version.replaceAll('-', '\u2011'))}</bdi></small>` : ''}</button>`;
   }).join('');
   return `<section class="notice-card" aria-label="موافقة على النسخة الحالية"><b>في تحديث للبنود محتاج موافقتك</b>
     <p>راجع النسخة الحالية، وبعدين أكّد الموافقة عشان نكمل استخدام حسابك بصورة صحيحة.</p>
-    <div class="actions wrap-actions">${docs}<button type="button" class="btn" data-action="accept-consent">راجعت وموافق</button></div></section>`;
+    <div class="consent-docs">${docs}</div>
+    <button type="button" class="btn wide" data-action="accept-consent">راجعت وموافق</button></section>`;
 }
 function myComplaintsCard() {
   if (!['customer','captain'].includes(state.user?.role)) return '';
@@ -4557,7 +4795,7 @@ function savedAddressesCard() { return `<section class="form-card"><h2>عناو�
         <button type="button" class="ghost wide" data-action="geo-address">${icon('pin')} استخدم موقعي الحالي للدبوس</button>
       ${geoHintHtml()}
         ${geoStatusHtml('address')}
-        ${state.addressPin ? `<label class="pin-confirm check-row"><input type="checkbox" name="pinConfirmed" value="true"><span><b>أكّد دبوس العنوان</b><small>${Number(state.addressPin.lat).toFixed(5)}, ${Number(state.addressPin.lng).toFixed(5)}${state.addressPin.accuracy ? ` · دقة الموقع حوالي ${Math.round(Number(state.addressPin.accuracy))} متر` : ''}. راجع العنوان المكتوب قبل التأكيد.</small></span></label>` : '<p class="one-line">تقدر تحفظ العنوان من غير دبوس وتكتبه يدويًا في كل طلب.</p>'}
+        ${state.addressPin ? `<label class="pin-confirm check-row"><input type="checkbox" name="pinConfirmed" value="true"><span><b>أكّد دبوس العنوان</b><small>الدبوس على العنوان المكتوب${state.addressPin.accuracy ? ` · دقة الموقع حوالي ${Math.round(Number(state.addressPin.accuracy))} متر` : ''}. راجع العنوان المكتوب قبل التأكيد.</small></span></label>` : '<p class="one-line">تقدر تحفظ العنوان من غير دبوس وتكتبه يدويًا في كل طلب.</p>'}
         <label class="check-row"><input type="checkbox" name="isDefault" value="true"> اجعله العنوان الأساسي</label>
         <button class="btn light wide">احفظ العنوان</button></form></details></section>`; }
 function savedPassengersCard() { return `<section class="form-card"><h2>ركاب محفوظين</h2>
@@ -4596,7 +4834,7 @@ function profileDataView() {
   // «كمّل بياناتي» into a loop back to the account index.
   if (!['customer', 'captain'].includes(state.user.role) && !hasAccountSection('profileData')) return profileView();
   return subviewHead(state.user.role === 'captain' ? 'بياناتي والتحقق' : 'بياناتي')
-    + (state.user.role === 'customer' ? customerProfileCard() : state.user.role === 'captain' ? captainProfileCard() : '')
+    + (state.user.role === 'customer' ? customerProfileCard() : state.user.role === 'captain' ? captainProfileCard() + captainPresentationCard() : '')
     + (state.user.authProvider !== 'google' ? `<section class="form-card"><h2>تسجيل أسرع</h2>${googleButton('ربط حساب Google')}</section>` : '');
 }
 function profileAddressesView() { if (!state.user) return authView(); if (!hasAccountSection('profileAddresses')) return profileView(); return subviewHead('عناويني') + savedAddressesCard(); }
@@ -4770,6 +5008,9 @@ function profileView() {
   } else {
     const all = renderRows(accountSections());
     groups = all ? `<section class="menu-card profile-group">${all}</section>` : '';
+    if (['admin', 'developer'].includes(state.user.role)) {
+      groups += `<section class="menu-card profile-group"><h2>شغل الإدارة</h2>${menuRow('captainApplications', 'user', 'طلبات توظيف كابتن', 'راجع المتقدمين وصورهم واعتمدهم')}${menuRow('orders', 'orders', 'كل الطلبات', 'طلبات كل العملاء والكباتن')}</section>`;
+    }
   }
   return `<section class="profile-head"><span class="avatar large">${esc(state.user.name.trim().charAt(0))}</span>
       <div><h1>${esc(state.user.name)}</h1><p>${roleLabel}${state.user.phoneMasked ? ` · <span dir="ltr">${esc(state.user.phoneMasked)}</span>` : ''}</p>
@@ -4907,6 +5148,13 @@ function ensureViewData(view) {
   }
   if (view === 'sessions' && state.sessions === null) loadSessions().catch(() => {});
   if (view === 'rankings') loadRankings().then(() => { if (state.view === 'rankings') render(false); }).catch(() => {});
+  if (view === 'captainProfile' && state.captainProfileId && !state.captainProfile
+    && !state.captainProfileLoading && !state.captainProfileError) {
+    loadCaptainProfile(state.captainProfileId).catch(() => {});
+  }
+  if (view === 'captainApplications' && ['admin', 'developer'].includes(state.user.role)) {
+    loadCaptainApplications({ force: true }).catch(() => {});
+  }
   if (view === 'support') {
     if (state.supportThreads === null) loadSupportThreads().catch(() => {});
     // Staff transfer picker needs only the users slice, not the whole
@@ -5300,6 +5548,9 @@ function filteredSupportThreads() {
   const query = staff ? state.supportQuery : '';
   return asArray(state.supportThreads).filter((thread) => {
     if (staff && state.supportStatusFilter !== 'all' && thread.status !== state.supportStatusFilter) return false;
+    if (staff && state.supportScopeFilter === 'mine' && String(thread.assigneeId || thread.assignee?.id || '') !== String(state.user?.id || '')) return false;
+    if (staff && state.supportScopeFilter === 'unassigned' && (thread.assigneeId || thread.assignee?.id)) return false;
+    if (staff && state.supportScopeFilter === 'unread' && !(thread.unreadCount || thread.unread)) return false;
     return matchesArabicSearch([thread.subject, supportRequesterName(thread),
       SUPPORT_CATEGORY_LABELS[thread.category] || 'سؤال عام', thread.orderId,
       thread.lastMessage, thread.preview], query);
@@ -5329,14 +5580,14 @@ function supportThreadListHtml() {
     }
     return `<div class="empty-card support-empty" role="status"><b>${state.supportThreads?.length ? 'مفيش محادثات مطابقة' : staff ? 'مفيش محادثات لسه' : 'لسه مفيش محادثات سابقة'}</b><small>${staff ? 'محادثات العملاء والكباتن هتظهر هنا أول ما توصل.' : 'رسالتك هتظهر هنا بعد ما تبعتها، وردنا هيكون في نفس المحادثة.'}</small></div>`;
   }
-  return `${staff ? `<p class="search-result-count" role="status">ظاهر ${threads.length} من ${asArray(state.supportThreads).length} محادثة محمّلة${state.supportHasMore ? ' · وفي أقدم لسه ما اتحمّلش' : ''} · المفتوحة والمنتظرة الأول، وبعدها الأحدث تحديثًا</p>` : ''}<div class="support-thread-list${staff ? '' : ' compact'}">${threads.map((thread) => `<button type="button" class="support-thread-row" data-action="open-support-thread" data-id="${esc(thread.id)}">
+  return `${staff ? `<p class="search-result-count" role="status">ظاهر ${threads.length} من ${asArray(state.supportThreads).length} محادثة محمّلة${state.supportHasMore ? ' · وفي أقدم لسه ما اتحمّلش' : ''} · المفتوحة والمنتظرة الأول، وبعدها الأحدث تحديثًا</p>` : ''}<div class="support-thread-list${staff ? '' : ' compact'}">${firstCards(threads, 'support').shown.map((thread) => `<button type="button" class="support-thread-row" data-action="open-support-thread" data-id="${esc(thread.id)}">
     <span class="support-thread-main"><b>${esc(thread.subject || 'محادثة دعم')}</b>
     ${staff ? `<small>${[supportRequesterName(thread), SUPPORT_CATEGORY_LABELS[thread.category] || thread.category, thread.orderId ? `طلب ${thread.orderId}` : '', supportAssigneeName(thread) ? `مع ${supportAssigneeName(thread)}` : '' ].filter(Boolean).map(esc).join(' · ')}</small>` : ''}
     <small class="support-preview">${esc(thread.lastMessage || thread.preview || thread.body || '')}</small></span>
     <span class="support-thread-side"><span class="badge ${['resolved','closed'].includes(thread.status) ? '' : 'warn'}">${esc(supportThreadStatus(thread))}</span>
     <small>${esc(formatDateTime(thread.updatedAt || thread.lastMessageAt || thread.createdAt))}</small>
     ${thread.unreadCount || thread.unread ? `<span class="unread-pill">${esc(thread.unreadCount || thread.unread)} جديد</span>` : ''}</span>
-  </button>`).join('')}</div>`;
+  </button>`).join('')}</div>${firstCards(threads, 'support').more}`;
 }
 function supportInboxHtml(embedded = false) {
   const staff = isSupportStaff();
@@ -5355,6 +5606,7 @@ function supportInboxHtml(embedded = false) {
         <button type="button" class="support-chip${state.supportStatusFilter === 'all' ? ' active' : ''}" data-action="support-status-chip" data-status="all" aria-pressed="${state.supportStatusFilter === 'all'}">الكل <span>${asArray(state.supportThreads).length}</span></button>
         ${Object.entries(SUPPORT_STATUS_LABELS).map(([value, label]) => `<button type="button" class="support-chip${state.supportStatusFilter === value ? ' active' : ''}" data-action="support-status-chip" data-status="${value}" aria-pressed="${state.supportStatusFilter === value}">${label} <span>${statusCounts[value] || 0}</span></button>`).join('')}
       </div>
+      <div class="support-status-chips" role="group" aria-label="فلترة سريعة">${[['all','الكل'],['mine','المسندة ليا'],['unassigned','من غير مسؤول'],['unread','فيها جديد']].map(([v,l])=>`<button type="button" class="support-chip${state.supportScopeFilter===v?' active':''}" data-action="support-scope-chip" data-scope="${v}" aria-pressed="${state.supportScopeFilter===v}">${l}</button>`).join('')}</div>
       <div id="support-active-chips">${supportActiveChipsHtml()}</div>
     </div>` : '';
   return `<section class="form-card support-inbox" aria-busy="${state.supportLoading}">
@@ -5449,7 +5701,7 @@ function supportThreadHtml() {
         ${canAssignSupport ? `<form id="support-transfer-form" class="power-form">
           <div><label for="support-assignee">حوّل لموظف</label>
           ${staffUsers.length ? `<select id="support-assignee" name="assigneeId" required><option value="">اختر موظفًا</option>${staffUsers.map((user) => `<option value="${esc(user.id)}">${esc(user.name)} · ${esc(ROLE_LABELS[user.role] || 'حساب')}</option>`).join('')}</select>`
-            : '<input id="support-assignee" name="assigneeId" required placeholder="رقم حساب الموظف">'}</div>
+            : '<p class="one-line">قائمة الموظفين لسه ما اتحمّلتش؛ حدّث الصفحة واختار بالاسم.</p>'}</div>
           <button class="btn light">حوّل المحادثة</button>
         </form>` : ''}
         ${canDecideAppeal ? `<form id="support-appeal-form" class="power-form">
@@ -5483,7 +5735,7 @@ function supportThreadHtml() {
         ${internalOnly ? '<p class="one-line">الرد على العميل مش متاح لحسابك، لكن تقدر تحفظ ملاحظة داخلية للفريق.</p>' : ''}
         <textarea id="support-message-body" name="body" required maxlength="4000" autocomplete="off" autocapitalize="sentences" enterkeyhint="send" placeholder="${effectiveInternal ? 'اكتب ملاحظة للفريق بس…' : 'اكتب رسالتك…'}" ${closed && !effectiveInternal ? 'disabled' : ''}>${esc(state.supportDraft)}</textarea>
         <small>حتى 4000 حرف.</small>
-        ${canInternal ? `<label class="check-row internal-toggle"><input type="checkbox" id="support-internal" name="internal" value="true" ${effectiveInternal ? 'checked' : ''} ${internalOnly ? 'disabled' : ''}> ملاحظة داخلية للفريق بس، مش هتوصل للعميل</label>` : ''}
+        ${canInternal ? `<div class="reply-mode-switch" role="group" aria-label="نوع الرسالة"><button type="button" class="support-chip${!effectiveInternal?' active':''}" data-action="support-mode" data-mode="reply" aria-pressed="${!effectiveInternal}" ${internalOnly?'disabled':''}>رد للعميل</button><button type="button" class="support-chip${effectiveInternal?' active':''}" data-action="support-mode" data-mode="note" aria-pressed="${effectiveInternal}">ملاحظة للفريق بس</button></div><input type="checkbox" id="support-internal" name="internal" value="true" class="sr-only" ${effectiveInternal ? 'checked' : ''} ${internalOnly ? 'disabled' : ''} tabindex="-1" aria-hidden="true">` : ''}
         <button class="btn wide" ${closed && !effectiveInternal ? 'disabled' : ''}>${effectiveInternal ? 'احفظ الملاحظة الداخلية' : 'ابعت الرسالة'}</button>
       </form>
     </section>` : `<section class="form-card support-composer"><div class="notice-card compact" role="status"><p>الرد في المحادثة دي مش متاح لحسابك. لو ده غلط، كلّم المدير.</p></div></section>`}</div>`;
@@ -5759,19 +6011,23 @@ function powerSummaryCards(summary) {
     openTrustIncidents: 'حالات ثقة مفتوحة', probationUsers: 'تحت المراقبة',
   };
   const entries = Object.entries(summary || {})
-    .filter(([key, value]) => labels[key] && ['number', 'string'].includes(typeof value)).slice(0, 16);
+    .filter(([key, value]) => labels[key] && ['number', 'string'].includes(typeof value));
+  const priority = ['waitingSupportThreads','openComplaints','orders','pendingCaptains','users','captains','completedOrders','platformFees'];
+  const rank = (k) => { const i = priority.indexOf(k); return i < 0 ? 99 : i; };
+  entries.sort((a,b)=>rank(a[0])-rank(b[0]));
   if (!entries.length) return '';
-  return `<section class="stat-grid power-stats">${entries.map(([key, value]) => `<div class="stat-card"><b>${esc(/fee|revenue|balance|refund|amount/i.test(key) && Number.isFinite(Number(value)) ? egp(value) : value)}</b><small>${esc(labels[key] || key)}</small></div>`).join('')}</section>`;
+  const cardHtml = ([key, value]) => `<div class="stat-card"><b>${esc(/fee|revenue|balance|refund|amount/i.test(key) && Number.isFinite(Number(value)) ? egp(value) : value)}</b><small>${esc(labels[key] || key)}</small></div>`;
+  return `<section class="stat-grid power-stats overview-four">${entries.slice(0,4).map(cardHtml).join('')}</section>${entries.length>4?`<details class="more-details"><summary>أرقام تانية (${entries.length-4})</summary><section class="stat-grid power-stats">${entries.slice(4).map(cardHtml).join('')}</section></details>`:''}`;
 }
 function adminOperationsHtml() {
   const role = state.user?.role;
   const accounting = role !== 'support' || userCapabilities().includes('accounting.view');
   const groups = [
-    ['التحقق والمستخدمون', ['users'], role !== 'developer'],
+    ['التحقق والمستخدمون', ['users'], role !== 'support'],
     ['الرسوم والكوبونات', ['fee-tiers', 'coupons'], role !== 'support'],
     ['شراء النقاط', ['purchases'], role !== 'developer' && accounting],
     ['الشكاوى والاحتيال', accounting ? ['complaints', 'fraud'] : ['complaints'], role !== 'developer'],
-    ['مستندات الكباتن', ['documents'], !['developer','support'].includes(role) && userCapabilities().includes('documents.view')],
+    ['مستندات الكباتن', ['documents'], role !== 'support' && hasAnyCapability(['documents.view'])],
     ['الثقة والسلامة', ['trust', 'safety'], role !== 'support'],
     ['حالة الخدمات', ['providers', 'provider-events', 'phone-challenges', 'notification-deliveries'], accounting],
     ['المال والتدقيق', role === 'developer' ? ['audit'] : ['ledger', 'audit'], accounting],
@@ -5840,7 +6096,7 @@ function teamMetricsHtml() {
       ${task.status !== 'closed' ? `<button type="button" class="btn small-btn" data-action="team-task-close" data-id="${esc(task.id)}">إغلاق المهمة</button>` : ''}
     </span></article>`).join('');
   return `${periodChips}
-    <p class="one-line">${metrics.scope === 'team' ? 'بتشوف قياس الفريق كله.' : 'بتشوف قياسك إنت بس.'} الفترة من ${esc(formatDateTime(measurement.periodStart))} لحد ${esc(formatDateTime(metrics.generatedAt))} بتوقيت القاهرة، والمحادثات اللي اتفتحت في الفترة وكل أحداث دوراتها المسجلة. SLA أول رد هدفه ${sla.targetHours || 24} ساعة، ومقامه الدورات اللي اترد عليها أو اتقفلت، والمستني اللي عدّى الوقت ظاهر لوحده. محادثات آخر الفترة لسه ممكن تتحل أو تتفتح تاني، فمعدلات الحل وإعادة الفتح للمتابعة التشغيلية مش مقارنة ناضجة.</p>
+    <details class="more-details team-explain"><summary>الأرقام دي معناها إيه؟</summary><p class="one-line">${metrics.scope === 'team' ? 'بتشوف قياس الفريق كله.' : 'بتشوف قياسك إنت بس.'} الفترة من ${esc(formatDateTime(measurement.periodStart))} لحد ${esc(formatDateTime(metrics.generatedAt))} بتوقيت القاهرة، والمحادثات اللي اتفتحت في الفترة وكل أحداث دوراتها المسجلة. SLA أول رد هدفه ${sla.targetHours || 24} ساعة، ومقامه الدورات اللي اترد عليها أو اتقفلت، والمستني اللي عدّى الوقت ظاهر لوحده. محادثات آخر الفترة لسه ممكن تتحل أو تتفتح تاني، فمعدلات الحل وإعادة الفتح للمتابعة التشغيلية مش مقارنة ناضجة.</p></details>
     ${partial ? '<p class="one-line" role="status">البيانات وصلت لحد القياس، فالأرقام دي جزئية ومش صالحة لقرار لحد ما الفترة تتقسم أو الحد يتراجع.</p>' : ''}
     <div class="team-metric-grid">
       ${card('محادثات الدعم', sup.threads || 0, `مفتوحة ${sup.open || 0} · من غير إسناد ${sup.unassigned || 0}`)}
@@ -6018,7 +6274,7 @@ function powerUsersListHtml() {
     : state.powerUserQuery.trim() ? searchNoResultsHtml(state.powerUserQuery,
       'جرّب اسم تاني أو امسح البحث. البحث بيتم في كل الحسابات، وأرقام الهاتف في القوائم مموهة.')
       : '<div class="empty-card" role="status"><b>لسه مفيش حسابات ظاهرة</b><small>الحسابات هتظهر هنا أول ما توصل؛ ولو مستني حساب معين ابحث باسمه.</small></div>');
-  return `${chips}${status}${error}<p class="search-result-count" role="status">ظاهر ${Math.min(users.length, 100)} من ${found.total} حساب مطابق · مرتبة الأحدث تسجيلًا أولًا</p><div class="power-user-list">${users.slice(0, 100).map((user) => `<article class="power-user-row ${String(state.powerSelectedUserId) === String(user.id) ? 'selected' : ''}">
+  return `${chips}${status}${error}<p class="search-result-count" role="status">ظاهر ${Math.min(users.length, state.cardLimits?.powerUsers || 10)} من ${found.total} حساب مطابق · مرتبة الأحدث تسجيلًا أولًا</p><div class="power-user-list">${firstCards(users, 'powerUsers').shown.map((user) => `<article class="power-user-row ${String(state.powerSelectedUserId) === String(user.id) ? 'selected' : ''}">
     <span class="avatar">${esc(String(user.name || '؟').trim().charAt(0))}</span>
     <span class="power-user-main"><b>${esc(user.name || 'من غير اسم')}</b>
     <small>${esc([ROLE_LABELS[user.role] || 'حساب', powerUserStatusLabel(user), user.phone, user.email].filter(Boolean).join(' · '))}</small>
@@ -6046,8 +6302,7 @@ function powerSelectedUserHtml() {
         <label for="power-contact-body">الرسالة</label>
         <textarea id="power-contact-body" name="body" required maxlength="4000" placeholder="اكتب رسالة واضحة هتوصل للمستخدم في شات خدمة العملاء"></textarea><small>حتى 4000 حرف.</small>
         <label for="power-contact-order">طلب مرتبط <small>(اختياري)</small></label>
-        <input id="power-contact-order" name="orderId" list="power-contact-order-ids" placeholder="رقم الطلب إن وجد">
-        <datalist id="power-contact-order-ids">${powerOrders().slice(0, 100).map((order) => `<option value="${esc(order.id)}">${esc(order.details || '')}</option>`).join('')}</datalist>
+        <select id="power-contact-order" name="orderId"><option value="">من غير طلب مرتبط</option>${powerOrders().slice(0, 100).map((order) => `<option value="${esc(order.id)}">${esc(order.details || orderTypeLabel(order))} · ${esc(statusLabel(order))}</option>`).join('')}</select><p class="one-line preview-line">معاينة: الرسالة هتوصل لـ${esc(user.name || 'المستخدم')} في شات خدمة العملاء.</p>
         <button class="btn">تواصل</button>
       </form>
     </details>` : ''}
@@ -6089,7 +6344,7 @@ function powerSelectedUserHtml() {
         </div>
         <label for="power-action-reason">السبب</label>
         <input id="power-action-reason" name="reason" maxlength="300" placeholder="سبب واضح يظهر في السجل">
-        <button class="btn danger">تنفيذ الإجراء</button>
+        <p class="one-line preview-line">معاينة: الإجراء هيتنفذ على ${esc(user.name || 'الحساب ده')} (${esc(ROLE_LABELS[user.role] || 'حساب')}) والسبب هيتسجل.</p><button class="btn danger">تنفيذ الإجراء على ${esc(user.name || 'الحساب')}</button>
       </form>
     </details>` : ''}
   </section>`;
@@ -6515,9 +6770,8 @@ function powerAccountingHtml() {
         <div><label for="accounting-user">الحساب</label>
         <select id="accounting-user" name="userId"><option value="">من غير حساب محدد</option>
         ${users.map((user) => `<option value="${esc(user.id)}" ${String(draft.userId) === String(user.id) ? 'selected' : ''}>${esc(user.name)} · ${esc(ROLE_LABELS[user.role] || 'حساب')}</option>`).join('')}</select></div>
-        <div><label for="accounting-order">رقم الطلب <small>(اختياري)</small></label>
-        <input id="accounting-order" name="orderId" list="power-order-ids" placeholder="رقم الطلب" value="${esc(draft.orderId)}">
-        <datalist id="power-order-ids">${powerOrders().slice(0, 100).map((order) => `<option value="${esc(order.id)}">${esc(order.details || '')}</option>`).join('')}</datalist></div>
+        <div><label for="accounting-order">الطلب بالاسم <small>(اختياري)</small></label>
+        <select id="accounting-order" name="orderId"><option value="">من غير طلب</option>${powerOrders().slice(0, 100).map((order) => `<option value="${esc(order.id)}" ${String(draft.orderId)===String(order.id)?'selected':''}>${esc(order.details || orderTypeLabel(order))} · ${esc(order.customer?.name || 'عميل')}</option>`).join('')}</select></div>
       </div>
       <div class="two-cols">
         <div><label for="accounting-type">نوع التسوية</label>
@@ -6557,19 +6811,17 @@ function powerOrderActionsHtml() {
       <div class="admin-chip-row" role="group" aria-label="إجراء الطلب">
         ${actions.map(([value,label]) => `<button type="button" class="admin-chip ${selectedAction === value ? 'active' : ''}" data-action="power-order-action-type" data-type="${value}" aria-pressed="${selectedAction === value}">${label}</button>`).join('')}
       </div>
-      <label for="power-order-action-order">رقم الطلب</label>
-      <input id="power-order-action-order" name="orderId" required list="power-order-action-ids" placeholder="رقم الطلب" value="${esc(state.powerOrderActionOrderId)}">
-      <datalist id="power-order-action-ids">${powerOrders().slice(0, 100).map((order) => `<option value="${esc(order.id)}">${esc(order.details || '')}</option>`).join('')}</datalist>
+      <label for="power-order-action-order">اختار الطلب بالاسم</label>
+      <select id="power-order-action-order" name="orderId" required><option value="">اختار طلبًا</option>${powerOrders().slice(0, 100).map((order) => `<option value="${esc(order.id)}" ${String(state.powerOrderActionOrderId)===String(order.id)?'selected':''}>${esc(order.details || orderTypeLabel(order))} · ${esc(order.customer?.name || 'عميل')} · ${esc(statusLabel(order))} · ${egp(order.finalFare || order.proposedFare || 0)}</option>`).join('')}</select>
       ${selectedAction === 'reassign' ? `<label for="power-order-action-captain">الكابتن الجديد</label>
-      <input id="power-order-action-captain" name="captainId" required list="power-captain-ids" placeholder="رقم حساب الكابتن">
-      <datalist id="power-captain-ids">${captains.slice(0, 100).map((user) => `<option value="${esc(user.id)}">${esc(user.name || '')}</option>`).join('')}</datalist>` : '<input type="hidden" name="captainId" value="">'}
+      <select id="power-order-action-captain" name="captainId" required><option value="">اختار كابتن بالاسم</option>${captains.slice(0, 100).map((user) => `<option value="${esc(user.id)}">${esc(user.name || 'كابتن')} · ${esc(verificationLabel(user.verificationStatus))}</option>`).join('')}</select>` : '<input type="hidden" name="captainId" value="">'}
       ${selectedAction === 'refund_fee' ? `<label for="power-order-action-percent">نسبة تخفيض الرسوم ٪${support ? ' <small>(الحد الأقصى 50٪)</small>' : ''}</label>
       <input id="power-order-action-percent" name="percent" type="number" min="0" max="${support ? 50 : 100}" step="0.01" required placeholder="${support ? 'لحد 50' : 'مثال: 50'}">` : '<input type="hidden" name="percent" value="">'}
       <label for="power-order-action-reason">السبب</label>
       <input id="power-order-action-reason" name="reason" required maxlength="300" placeholder="سبب واضح يظهر في السجل">
       <label for="power-order-action-manager-note">ملاحظة للمدير${support && selectedAction === 'refund_fee' ? ' <small>(إلزامية عند تخفيض الرسوم)</small>' : ' <small>(اختيارية)</small>'}</label>
       <textarea id="power-order-action-manager-note" name="managerNote" maxlength="500" placeholder="اشرح للمدير ليه الرسوم اتخفضت" ${support && selectedAction === 'refund_fee' ? 'required' : ''}></textarea>
-      <button class="btn">تنفيذ إجراء الطلب</button>
+      <p class="one-line preview-line">معاينة قبل التنفيذ: ${esc(actions.find(([v])=>v===selectedAction)?.[1] || '')} على الطلب المختار، والسبب هيتسجل. راجع الاختيار قبل الضغط.</p><button class="btn">تنفيذ إجراء الطلب</button>
     </form>
   </section>`;
 }
@@ -7185,6 +7437,89 @@ function adminView() {
   </div>`;
 }
 
+async function loadCaptainApplications({ force = false } = {}) {
+  if (!['admin', 'developer'].includes(state.user?.role) || state.captainApplicationsLoading) return;
+  state.captainApplicationsLoading = true;
+  state.captainApplicationsError = '';
+  if (state.view === 'captainApplications') render(false);
+  try {
+    await loadAdminListSections(['users', 'documents'], { force });
+  } catch (error) {
+    state.captainApplicationsError = friendlyErrorMessage(error, 'مش قادرين نجيب طلبات التوظيف دلوقتي.');
+  } finally {
+    state.captainApplicationsLoading = false;
+    if (state.view === 'captainApplications') render(false);
+  }
+}
+function captainApplicationsView() {
+  if (!state.user) return authView();
+  if (!['admin', 'developer'].includes(state.user.role)) {
+    return '<div class="empty-card"><b>الشاشة دي للمدير والمطور بس</b><small>طلبات توظيف الكباتن فيها بيانات ومستندات خاصة.</small><button type="button" class="btn light" data-view="home">رجوع للرئيسية</button></div>';
+  }
+  const users = asArray(state.admin?.users);
+  const documents = asArray(state.admin?.captainDocuments);
+  const applicants = users.filter((u) => (u.role === 'captain' || asArray(u.grantedRoles).includes('captain'))
+    && u.verificationStatus === 'pending');
+  const loaded = state.adminLoadedSections.includes('users');
+  const canViewDocuments = hasAnyCapability(['documents.view']);
+  const canReviewDocuments = hasAnyCapability(['documents.review']);
+  const applicantCard = (u) => {
+    const ownDocs = documents.filter((doc) => String(doc.captainId || doc.userId || doc.captain_id || '') === String(u.id));
+    const presentTypes = new Set(ownDocs
+      .filter((doc) => ['pending', 'approved'].includes(doc.status))
+      .map((doc) => doc.documentType));
+    const missing = CAPTAIN_REQUIRED_DOCUMENTS.filter(([type]) => !presentTypes.has(type));
+    const vehicle = OFFER_VEHICLE_LABELS[u.vehicleType] || '';
+    return `<article class="form-card applicant-card">
+      <div class="applicant-head"><div><h2>${esc(u.name || 'متقدم')}</h2>
+        <small>${u.gender === 'female' ? 'ست' : u.gender === 'male' ? 'راجل' : 'النوع مش مسجل'}${vehicle ? ` · ${esc(vehicle)}` : ''}${u.vehiclePlate ? ` · لوحة ${esc(u.vehiclePlate)}` : ''}</small>
+        <small>الهاتف: <span dir="ltr">${esc(u.phone || '—')}</span> · حالة الحساب: ${esc(powerUserStatusLabel(u))} · التحقق: ${esc(verificationLabel(u.verificationStatus))}</small>
+        ${u.createdAt || u.created_at ? `<small>قدم الطلب: ${esc(formatDateTime(u.createdAt || u.created_at))}</small>` : ''}
+        ${u.verificationDocumentReference ? `<small>رقم مستند مكتوب: ${esc(u.verificationDocumentReference)}</small>` : ''}
+        ${u.verificationNote ? `<small>آخر ملاحظة: ${esc(u.verificationNote)}</small>` : ''}
+      </div><span class="badge warn">مستني المراجعة</span></div>
+      <h3>مستنداته</h3>
+      ${ownDocs.length ? ownDocs.map((doc) => `<div class="admin-line applicant-document">
+          <span><b>${esc(captainDocumentTypeLabel(doc.documentType))} · ${esc(documentStatusLabel(doc.status))}</b>
+          <small>${esc(doc.fileName || 'صورة')}${doc.sizeBytes ? ` · ${Math.ceil(Number(doc.sizeBytes) / 1024)} كيلوبايت` : ''}${doc.expiresAt ? ` · ينتهي ${esc(String(doc.expiresAt).slice(0, 10))}` : ''}</small>
+          ${doc.reviewNote ? `<small>ملاحظة المراجعة: ${esc(doc.reviewNote)}</small>` : ''}
+          ${doc.imageDestroyedAt ? '<small>الصورة اتلفت، والسجل الوصفي بس هو اللي باقي.</small>' : ''}</span>
+          ${canViewDocuments && !doc.imageDestroyedAt ? `<span class="actions"><button type="button" class="btn light small-btn" data-action="admin-view-document" data-id="${esc(doc.id)}">عرض الصورة</button></span>` : ''}
+          ${canReviewDocuments && doc.status === 'pending' ? `<form class="admin-document-review-form inline-form" data-id="${esc(doc.id)}">
+            <div><label for="applicant-document-status-${esc(doc.id)}">قرار المستند</label><select id="applicant-document-status-${esc(doc.id)}" name="status"><option value="approved">قبول</option><option value="rejected">رفض</option></select></div>
+            <div><label for="applicant-document-note-${esc(doc.id)}">ملاحظة</label><input id="applicant-document-note-${esc(doc.id)}" name="note" placeholder="إلزامية عند الرفض"></div>
+            <div><label for="applicant-document-expires-${esc(doc.id)}">ينتهي إمتى؟ (عند القبول)</label><input id="applicant-document-expires-${esc(doc.id)}" name="expiresAt" type="date"></div>
+            <button class="btn light small-btn">حفظ القرار</button>
+          </form>` : ''}
+          ${canViewDocuments && String(state.adminDocumentPreview?.id || '') === String(doc.id) && safeImageDataUrl(state.adminDocumentPreview?.dataUrl)
+            ? `<figure class="admin-document-preview"><img src="${esc(safeImageDataUrl(state.adminDocumentPreview.dataUrl))}" alt="صورة ${esc(captainDocumentTypeLabel(doc.documentType))}" loading="lazy" decoding="async"><figcaption>${esc(captainDocumentTypeLabel(doc.documentType))} · ${esc(documentStatusLabel(doc.status))}</figcaption></figure>` : ''}
+        </div>`).join('')
+        : '<p class="one-line">لسه ما رفعش صور مستندات في اللي وصلنا.</p>'}
+      ${missing.length ? `<p class="one-line">لسه ناقص من المطلوب: ${missing.map(([, label]) => esc(label)).join('، ')}.</p>`
+        : '<p class="one-line">كل المستندات المطلوبة وصلت ومستنية قرارك.</p>'}
+      <div class="actions wrap-actions applicant-actions">
+        <button type="button" class="btn small-btn" data-action="admin-verify" data-user="${esc(u.id)}" data-name="${esc(u.name || '')}">اعتمد الكابتن</button>
+        <button type="button" class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${esc(u.id)}">اطلب تعديل</button>
+        <button type="button" class="btn danger small-btn" data-action="admin-reject-verification" data-user="${esc(u.id)}">ارفض التحقق</button>
+        ${!PRIVILEGED_ROLES.includes(u.baseRole) && !asArray(u.grantedRoles).some((role) => PRIVILEGED_ROLES.includes(role))
+          ? `<button type="button" class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${esc(u.id)}">${u.status === 'active' ? 'إيقاف الحساب' : 'تفعيل الحساب'}</button>` : ''}
+        <button type="button" class="btn light small-btn" data-action="captain-profile-open" data-id="${esc(u.id)}">شوف ملفه العام</button>
+      </div>
+    </article>`;
+  };
+  return `<section class="page-title orders-title"><div><h1>طلبات توظيف كابتن${helpBtn('طلبات توظيف كابتن')}</h1>
+      <small>${loaded ? `${applicants.length} طلب مستني المراجعة في اللي اتحمّل${state.admin?.pagination?.users?.hasMore ? '، وفي حسابات أقدم لسه ما اتحمّلتش' : ''}` : 'بنجهز طلبات التوظيف'}</small></div>
+      <button type="button" class="btn light refresh-btn ${state.captainApplicationsLoading ? 'is-refreshing' : ''}" data-action="captain-applications-retry" ${state.captainApplicationsLoading ? 'disabled aria-busy="true"' : ''}>${icon('refresh')}<span>${state.captainApplicationsLoading ? 'بنحدّث…' : 'تحديث'}</span></button>
+    </section>
+    <p class="one-line">راجع بيانات كل متقدم وصوره، وبعدين اعتمده أو اطلب تعديل أو ارفض. القرار بيوصل للكابتن وبيتسجل.</p>
+    ${state.captainApplicationsError ? `<div class="notice-card compact" role="alert"><b>طلبات التوظيف ما اتحدّثتش</b><p>${esc(state.captainApplicationsError)}</p><button type="button" class="btn light small-btn" data-action="captain-applications-retry">حاول تاني</button></div>` : ''}
+    ${!loaded && state.captainApplicationsLoading ? skeletonCards(3, 'بنحمّل طلبات توظيف الكباتن')
+      : applicants.length ? applicants.map(applicantCard).join('')
+      : loaded ? emptyState('user', 'مفيش طلبات توظيف مستنية المراجعة', state.admin?.pagination?.users?.hasMore ? 'ده في الحسابات المحمّلة بس؛ حمّل الأقدم من الزرار اللي تحت عشان تتأكد.' : 'أول ما كابتن جديد يقدم، طلبه هيظهر هنا بصوره وبياناته.')
+      : ''}
+    ${loadMoreButton('admin-users', Boolean(state.admin?.pagination?.users?.hasMore), 'عرض حسابات أقدم')}
+    ${loadMoreButton('admin-list:documents', Boolean(state.admin?.pagination?.captainDocuments?.hasMore), 'عرض مستندات أقدم')}`;
+}
 // __LAZY_STAFF_END__
 function providerStatusCards(providers = {}) {
   const card = (iconName, title, available, configured, detail) => {
@@ -7215,11 +7550,22 @@ function legacyAdminView() {
   const isAdmin = state.user.role === 'admin';
   const isSupport = state.user.role === 'support';
   const isDeveloper = state.user.role === 'developer';
-  const canViewDocuments = !isSupport && userCapabilities().includes('documents.view');
-  const canReviewDocuments = !isSupport && userCapabilities().includes('documents.review');
+  const canViewDocuments = !isSupport && hasAnyCapability(['documents.view']);
+  const canReviewDocuments = !isSupport && hasAnyCapability(['documents.review']);
   const canManageFeeTiers = !isSupport && hasAnyCapability(['fees.tiers']);
   const canManagePointPurchases = !isSupport && hasAnyCapability(['points.manage']);
   const canManageTrust = hasAnyCapability(['trust.manage']);
+  // This board ships as a lazy chunk whose factory only receives the
+  // deps listed in the build; these four helpers are not among them, so
+  // keep local copies here instead of reaching for core scope (which
+  // does not exist inside the chunk and would throw in production).
+  const LAZY_TERM_HELP = { 'تقارير وتصدير': 'تنزيل ملخصات أرقام لمراجعتها بره الموقع.', 'شرائح رسوم المنصة': 'رسوم الكابتن حسب الأجرة: لحد 49 صفر، 50–100 عشرة، 101–200 خمسة عشر.', 'الشكاوى والاحتيال': 'بلاغات العملاء وحسابات مشكوك فيها للمراجعة البشرية.', 'مستندات تحقق الكباتن': 'بطاقة ورخص الكباتن لمراجعتها وقبولهم.', 'وقائع الثقة': 'حوادث مثبتة أثرت على ثقة حساب.', 'مخالفات سلامة وصلني': 'محاولات كسر قاعدة الراكب والكابتن في الموتوسيكل.', 'حالة الخدمات': 'هل الإشعارات والدفع والرسائل شغالة.', 'سجل المال': 'قائمة بكل حركة فلوس: مين، كام، وليه.', 'سجل التدقيق': 'قائمة بكل إجراء إداري: مين عمل إيه وإمتى.' };
+  const helpBtn = (term) => ` <button type="button" class="help-btn" data-action="term-help" data-term="${esc(term)}" data-help="${esc(LAZY_TERM_HELP[term] || '')}" aria-label="يعني إيه ${esc(term)}؟">؟</button>`;
+  const feeTierAbove200 = (tiers = state.config?.feeTiers || []) => (Array.isArray(tiers) ? tiers : [])
+    .find((tier) => Number(tier.minFare) <= 201
+      && (tier.maxFare === null || tier.maxFare === undefined || Number(tier.maxFare) > 200)) || null;
+  const pointPurchaseStatusLabel = (status) => ({ pending: 'مستني التأكيد', confirmed: 'مؤكد', rejected: 'مرفوض', disputed: 'في نزاع', refunded: 'اتسترد', expired: 'انتهى' }[status] || 'بنتأكد من الحالة');
+  const trustRestrictionLabel = (restriction) => ({ monitoring: 'متابعة فقط', limited_value: 'حد لقيمة المشتريات', orders_paused: 'إيقاف طلبات مؤقت' }[restriction] || 'قيد متابعة');
   return `<section class="page-title"><h1>${ROLE_LABELS[state.user.role]}</h1></section>
     ${!isAdmin ? '' : `<section class="form-card"><h2>تقارير وتصدير${helpBtn('تقارير وتصدير')}</h2><div class="actions wrap-actions">
       ${[['orders','الطلبات'],['users','المستخدمين'],['ledger','سجل المال'],['complaints','الشكاوى']].map(([dataset,label]) => `<button class="btn light small-btn" data-action="admin-export" data-dataset="${dataset}">تنزيل ${label} CSV</button>`).join('')}
@@ -7227,10 +7573,10 @@ function legacyAdminView() {
     ${!loaded('users') ? '' : `<section class="form-card"><h2>المستخدمين</h2><div class="table-scroll"><table>
       <thead><tr><th>الاسم</th><th>الدور</th><th>النوع</th><th>الهاتف</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>
       ${(d.users || []).map((u) => `<tr><td data-label="الاسم">${esc(u.name)}</td><td data-label="الدور">${esc(ROLE_LABELS[u.role] || 'حساب')}${u.multiRoleEnabled ? `<small>أساسي: ${esc(ROLE_LABELS[u.baseRole] || 'حساب')}</small>` : ''}</td><td data-label="النوع">${u.gender === 'female' ? 'أنثى' : u.gender === 'male' ? 'ذكر' : 'غير مسجل'}</td><td data-label="الهاتف"><span dir="ltr">${esc(u.phone || '—')}</span></td><td data-label="الحالة">${esc(powerUserStatusLabel(u))} / ${esc(verificationLabel(u.verificationStatus))}${u.verificationDocumentReference ? `<small>مستند: ${esc(u.verificationDocumentReference)}</small>` : ''}${u.verificationNote ? `<small>${esc(u.verificationNote)}</small>` : ''}${u.orderSuspension ? `<small>إيقاف طلبات حتى ${esc(u.orderSuspension.until)} — ${esc(u.orderSuspension.reason || '')}</small>` : ''}${u.trust ? `<small>الثقة: ${u.trust.score === null ? 'جديد' : `${u.trust.score}/100`} · ${esc(u.trust.label)}${u.trust.probation?.active ? ` · متابعة حتى ${esc(u.trust.probation.until)} (${esc(trustRestrictionLabel(u.trust.probation.restriction))})` : ''}</small>` : ''}</td><td data-label="إجراء">
-        ${isAdmin && (u.role === 'captain' || u.grantedRoles?.includes('captain')) && u.verificationStatus === 'pending' ? `<span class="actions"><button class="btn light small-btn" data-action="admin-verify" data-user="${esc(u.id)}">اعتمد</button><button class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${esc(u.id)}">اطلب تعديل</button><button class="btn danger small-btn" data-action="admin-reject-verification" data-user="${esc(u.id)}">ارفض التحقق</button></span>` : ''}
+        ${(isAdmin || isDeveloper) && (u.role === 'captain' || u.grantedRoles?.includes('captain')) && u.verificationStatus === 'pending' ? `<span class="actions"><button class="btn light small-btn" data-action="admin-verify" data-user="${esc(u.id)}" data-name="${esc(u.name || '')}">اعتمد</button><button class="btn light small-btn" data-action="admin-request-verification-changes" data-user="${esc(u.id)}">اطلب تعديل</button><button class="btn danger small-btn" data-action="admin-reject-verification" data-user="${esc(u.id)}">ارفض التحقق</button></span>` : ''}
         ${isAdmin && u.orderSuspension ? `<button class="btn light small-btn" data-action="admin-lift-order-suspension" data-user="${esc(u.id)}">رفع إيقاف الطلبات</button>` : ''}
         ${isAdmin && u.trust?.probation?.active ? `<button class="btn light small-btn" data-action="admin-lift-trust-probation" data-user="${esc(u.id)}">رفع متابعة الثقة</button>` : ''}
-        ${isAdmin && !PRIVILEGED_ROLES.includes(u.baseRole) && !u.grantedRoles?.some((role) => PRIVILEGED_ROLES.includes(role)) ? `<button class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${esc(u.id)}">${u.status === 'active' ? 'إيقاف' : 'تفعيل'}</button>` : ''}
+        ${(isAdmin || isDeveloper) && !PRIVILEGED_ROLES.includes(u.baseRole) && !u.grantedRoles?.some((role) => PRIVILEGED_ROLES.includes(role)) ? `<button class="btn ${u.status === 'active' ? 'danger' : 'light'} small-btn" data-action="${u.status === 'active' ? 'admin-suspend' : 'admin-activate'}" data-user="${esc(u.id)}">${u.status === 'active' ? 'إيقاف' : 'تفعيل'}</button>` : ''}
       </td></tr>`).join('')}</tbody></table></div>
       ${loadMoreButton('admin-users', Boolean(d.pagination?.users?.hasMore), 'عرض مستخدمين أكتر')}</section>`}
     ${!canManageFeeTiers || !loaded('fee-tiers') ? '' : `<section class="form-card" id="admin-fee-tiers"><h2>شرائح رسوم المنصة${helpBtn('شرائح رسوم المنصة')}</h2>
@@ -7268,7 +7614,7 @@ function legacyAdminView() {
           <p class="one-line">القرار بيسجل المراجعة بس، ومش بيحظر ولا بيخصم ثقة لوحده.</p></form>` : ''}</div>`).join('')}
       ${more('fraud', 'عرض تنبيهات أكتر')}
     </section>`}
-    ${isDeveloper || isSupport || !loaded('documents') ? '' : `<section class="form-card"><h2>مستندات تحقق الكباتن${helpBtn('مستندات تحقق الكباتن')}</h2>
+    ${isSupport || !loaded('documents') ? '' : `<section class="form-card"><h2>مستندات تحقق الكباتن${helpBtn('مستندات تحقق الكباتن')}</h2>
       <p class="one-line">الصورة لا تظهر إلا عند طلب عرضها بصلاحية عرض المستندات، والقرار بصلاحية مراجعة منفصلة، وكل عرض أو قرار بيتسجل في التدقيق. صورة المستند المستبدل أو المنتهي بتتلف ويبقى سجلها الوصفي بس. الرفض لازم له سبب يصل للكابتن.</p>
       ${(d.captainDocuments || []).map((doc) => `<div class="admin-line"><span><b>${esc(captainDocumentTypeLabel(doc.documentType))} · ${esc(documentStatusLabel(doc.status))}</b><small>الكابتن ${esc(doc.captainId)} · ${esc(doc.fileName || 'صورة')} · ${Math.ceil((doc.sizeBytes || 0) / 1024)} كيلوبايت</small>${doc.reviewNote ? `<small>ملاحظة المراجعة: ${esc(doc.reviewNote)}</small>` : ''}${doc.imageDestroyedAt ? `<small>الصورة اتلفت بعد ${doc.imageDestroyedReason === 'expired' ? 'انتهاء المستند' : 'استبدال المستند'}، والسجل الوصفي بس هو اللي باقي.</small>` : ''}</span>
         ${canViewDocuments && !doc.imageDestroyedAt ? `<span class="actions"><button type="button" class="btn light small-btn" data-action="admin-view-document" data-id="${esc(doc.id)}">عرض الصورة</button></span>` : ''}
@@ -7646,6 +7992,7 @@ function render(preserveFocus = true) {
     notifications: notificationsView, myComplaints: myComplaintsView, myTrust: myTrustView,
     referral: referralView, coupons: couponsView, helpPolicies: helpPoliciesView, privacyData: privacyDataView,
     support: supportView, sessions: sessionsView,
+    captainProfile: captainProfileView, captainApplications: captainApplicationsView,
   };
   try {
     if (state.user) {
@@ -8263,7 +8610,11 @@ document.addEventListener('click', async (event) => {
   button.disabled = true;
   button.setAttribute('aria-busy', 'true');
   try {
-    if (action === 'term-help') { toast(TERM_HELP[button.dataset.term] || ''); return; }
+    if (action === 'term-help') { state.termHelp = button.dataset.help || TERM_HELP[button.dataset.term] || ''; render(false); return; }
+    if (action === 'term-help-close') { state.termHelp = ''; render(false); return; }
+    if (action === 'show-more-cards') { const k = button.dataset.key; state.cardLimits[k] = (state.cardLimits[k] || 10) + 10; render(false); return; }
+    if (action === 'support-scope-chip') { state.supportScopeFilter = button.dataset.scope || 'all'; render(false); return; }
+    if (action === 'support-mode') { state.supportInternal = button.dataset.mode === 'note'; render(false); return; }
     if (action === 'reload-app') { location.reload(); return; }
     if (action === 'retry-legal') { window.__ingobiaRetryLegal?.(); return; }
     if (action === 'retry-admin-legacy') { window.__ingobiaRetryAdminLegacy?.(); return; }
@@ -8327,6 +8678,28 @@ document.addEventListener('click', async (event) => {
       render(false);
       await loading;
       render(false);
+      return;
+    }
+    if (action === 'captain-profile-open') {
+      const captainId = button.dataset.id || '';
+      if (!captainId) return;
+      state.captainProfileReturn = state.view === 'captainProfile'
+        ? state.captainProfileReturn : state.view;
+      state.captainProfileId = captainId;
+      state.captainProfile = null;
+      state.captainProfileError = '';
+      setView('captainProfile');
+      await loadCaptainProfile(captainId);
+      return;
+    }
+    if (action === 'captain-profile-retry') {
+      state.captainProfileError = '';
+      render(false);
+      await loadCaptainProfile(state.captainProfileId);
+      return;
+    }
+    if (action === 'captain-applications-retry') {
+      await loadCaptainApplications({ force: true });
       return;
     }
     if (action === 'point-purchase-check') {
@@ -9220,7 +9593,11 @@ document.addEventListener('click', async (event) => {
       await api(`/api/admin/coupons/${button.dataset.id}`, { method: 'DELETE' });
       await refresh('اتحذف أو اتوقف الكوبون');
     }
-    if (action === 'admin-verify') { await api(`/api/admin/users/${button.dataset.user}/verify`, { method: 'POST', body: {} }); await refresh('اعتمدنا الكابتن'); }
+    if (action === 'admin-verify') {
+      const captainName = button.dataset.name || 'الكابتن ده';
+      if (!confirm(`اعتماد ${captainName} ككابتن؟ هيقدر يستقبل طلبات والقرار هيتسجل باسمك.`)) return;
+      await api(`/api/admin/users/${button.dataset.user}/verify`, { method: 'POST', body: {} }); await refresh('اعتمدنا الكابتن');
+    }
     if (action === 'admin-suspend') {
       const reason = prompt('سبب إيقاف الحساب (هيوصل للمستخدم ويتسجل)');
       if (!reason || reason.trim().length < 3) return;
@@ -9847,12 +10224,26 @@ document.addEventListener('submit', async (event) => {
       clearPointPurchaseAttempt();
       toast(safeUserMessage(result.message, 'اتسجل طلب شراء النقاط')); await refresh();
     }
+    if (form.id === 'profile-presentation-form') {
+      const profilePhotoVisibility = data.profilePhotoVisibility === 'public' ? 'public' : 'hidden';
+      const avatar3dId = String(data.avatar3dId || 'avatar-1');
+      const result = await api('/api/me/profile-presentation', { method: 'PATCH',
+        body: { profilePhotoVisibility, avatar3dId } });
+      const saved = result?.user || result || {};
+      state.user = { ...state.user, ...saved,
+        profilePhotoVisibility: saved.profilePhotoVisibility || profilePhotoVisibility,
+        avatar3dId: saved.avatar3dId || avatar3dId };
+      toast(profilePhotoVisibility === 'public'
+        ? 'اتحفظ. صورتك الحقيقية هتظهر للناس.'
+        : 'اتحفظ. صورتك مخفية، والأفاتار هيظهر مكانها.', 'success');
+      render(false);
+    }
     if (form.id === 'verification-form') {
       const { name, phone, gender, vehicleType, vehiclePlate, documentReference } = data;
       const updated = await api('/api/me/profile', { method: 'POST', body: { name, phone, gender } });
       state.user = updated.user;
       if (state.captainDocumentUploadsEnabled) {
-        const documentTypes = ['national_id', 'driving_license', 'vehicle_license', 'vehicle_photo', 'driver_operation_card', 'vehicle_operation_permit'];
+        const documentTypes = CAPTAIN_ALL_DOCUMENT_TYPES;
         const selected = documentTypes
           .map((type) => ({ type, input: form.querySelector(`[name="document_${type}"]`), file: form.querySelector(`[name="document_${type}"]`)?.files?.[0] }))
           .filter((item) => item.file);

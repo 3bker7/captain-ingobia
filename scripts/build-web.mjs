@@ -57,7 +57,7 @@ function loadLegalViews() {
   legalLoadFailed = false;
   legalLoadPromise = new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = '__LEGAL_ASSET_PATH__';
+    script.src = '__LEGAL_ASSET_PATH__?r=2';
     script.async = true;
     script.onload = () => {
       try {
@@ -160,7 +160,7 @@ function loadLegacyAdmin() {
   legacyAdminLoadFailed = false;
   legacyAdminLoadPromise = new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = '__ADMIN_ASSET_PATH__';
+    script.src = '__ADMIN_ASSET_PATH__?r=2';
     script.async = true;
     script.onload = () => {
       try {
@@ -237,19 +237,19 @@ function splitAdmin(coreSource) {
 // between markers. Dependencies are explicit; every function declared in
 // the section is exported back to the wrappers below.
 const STAFF_DEPS = [
-  'state', 'ACCOUNTING_ADJUSTMENT_TYPES', 'ADMIN_LIST_SECTION_KEYS',
+  'state', 'ACCOUNTING_ADJUSTMENT_TYPES', 'CAPTAIN_REQUIRED_DOCUMENTS', 'OFFER_VEHICLE_LABELS', 'captainDocumentTypeLabel', 'documentStatusLabel', 'emptyState', 'loadAdminListSections', 'safeImageDataUrl', 'ADMIN_LIST_SECTION_KEYS',
   'POWER_SECTIONS', 'PRIVILEGED_ROLES', 'ROLE_LABELS',
   'SUPPORT_DEFAULT_CAPABILITIES', 'activeSearchChipsHtml', 'adminErrorHtml',
   'api', 'asArray', 'authView', 'canPowerSection', 'currentRoleContext',
   'downloadApiFile', 'effectivePowerSection', 'egp', 'esc',
-  'feeTierAbove200', 'fieldErrorToast', 'formatDateTime',
+  'feeTierAbove200', 'fieldErrorToast', 'firstCards', 'formatDateTime', 'helpBtn',
   'friendlyErrorMessage', 'hasAnyCapability', 'icon', 'idempotencyKey',
   'invalidateSupportThreadOpen', 'isCurrentRoleContext', 'isSupportRole',
   'legacyAdminView', 'loadMe', 'loadMoreButton', 'loadOrders',
   'loadSupportThreads', 'matchesArabicSearch', 'mergeFirstPage',
   'normalizeAdminSearch', 'orderTypeLabel', 'preferredScrollBehavior',
   'refresh', 'render', 'searchNoResultsHtml', 'skeletonCards',
-  'statusLabel', 'supportInboxHtml', 'toast', 'userCapabilities',
+  'statusLabel', 'supportInboxHtml', 'toast', 'userCapabilities', 'verificationLabel',
 ];
 
 function staffLoaderSource() {
@@ -264,7 +264,7 @@ function loadStaffWorkspace() {
   staffLoadFailed = false;
   staffLoadPromise = new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = '__STAFF_ASSET_PATH__';
+    script.src = '__STAFF_ASSET_PATH__?r=2';
     script.async = true;
     script.onload = () => {
       try {
@@ -277,12 +277,12 @@ function loadStaffWorkspace() {
     script.onerror = () => reject(new Error('staff chunk failed'));
     document.head.appendChild(script);
   }).then((workspace) => {
-    if (['admin', 'support'].includes(state.view)) render(false);
+    if (['admin', 'support', 'captainApplications'].includes(state.view)) render(false);
     return workspace;
   }).catch((error) => {
     staffLoadFailed = true;
     staffLoadPromise = null;
-    if (['admin', 'support'].includes(state.view)) render(false);
+    if (['admin', 'support', 'captainApplications'].includes(state.view)) render(false);
     throw error;
   });
   return staffLoadPromise;
@@ -337,6 +337,12 @@ function adminView() {
   return '<section class="form-card" aria-busy="true"><h1>أدوات الإدارة</h1>'
     + '<p role="status">بنحمّل أدوات الإدارة…</p></section>';
 }
+function captainApplicationsView() {
+  if (staffWorkspace) return staffWorkspace.captainApplicationsView();
+  loadStaffWorkspace().catch(() => {});
+  return '<section class="form-card" aria-busy="true"><h1>طلبات توظيف كابتن</h1><p role="status">بنحمّل طلبات التوظيف…</p></section>';
+}
+function loadCaptainApplications(options) { return staffAsync('loadCaptainApplications', undefined, [options]); }
 function canUseAdminCommandPalette() { return ['admin', 'developer'].includes(state.user?.role); }
 function powerUsers() {
   if (staffWorkspace) return staffWorkspace.powerUsers();

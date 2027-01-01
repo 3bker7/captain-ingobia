@@ -118,14 +118,14 @@ test('migrations: bootstrap contract is explicit and reproducible locally', () =
   }, /no such table/i, 'migrations alone are not a bootstrap');
 
   // The supported local bootstrap is worker/schema.sql, and it is
-  // idempotent: applying it twice yields the same 41-table schema
-  // (40 + C-20 deleted_identity_hashes).
+  // idempotent: applying it twice yields the same 42-table schema
+  // (40 + C-20 deleted_identity_hashes + P1 rank_history).
   const boot = new DatabaseSync(':memory:');
   boot.exec(read('worker/schema.sql'));
   boot.exec(read('worker/schema.sql'));
   const tables = boot.prepare(
     "SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().c;
-  assert.equal(tables, 41);
+  assert.equal(tables, 42);
   assert.deepEqual(boot.prepare('PRAGMA foreign_key_check').all(), []);
 
   // Historical migrations over the bootstrap fail on duplicate columns:
@@ -146,7 +146,7 @@ test('migrations: bootstrap contract is explicit and reproducible locally', () =
     const second = createApp({ dbPath });
     const nodeTables = second.db.prepare(
       "SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().c;
-    assert.equal(nodeTables, 41);
+    assert.equal(nodeTables, 42);
     second.db.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

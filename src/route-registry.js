@@ -28,6 +28,7 @@ const ROUTES = [
   row('GET', '/api/config', 'public', 'none', 'public config, no secrets/codes', 'none'),
   row('GET', '/api/rankings/captains', 'public', 'none; allowlist DTO', 'captains[] first-name/trust only', 'none'),
   row('GET', '/api/rankings/customers', 'public', 'none; allowlist DTO', 'customers[] first-name/trust only', 'none'),
+  row('GET', '/api/captains/:id/profile', 'public', 'active captain-role account only; allowlist DTO, photo only if owner-public + approved', 'captain first-name/photo/avatar/activity/completed periods/revealed ratings/highest rank', 'none'),
   row('POST', '/api/webhooks/payment/:provider', 'signed-webhook', 'provider event/checkout match', 'duplicate/conflict/processed JSON', 'claim, points/ledger/audit on valid event'),
   row('POST', '/api/support/appeal', 'public-appeal', 'identifier only; response does not confirm account', 'generic ok JSON', 'appeal thread/message/audit/notifications if suspended target exists'),
 
@@ -39,6 +40,7 @@ const ROUTES = [
   row('POST', '/api/auth/refresh', 'signed-in', 'own refresh credential', 'rotated auth payload; 409 race', 'session rotation/audit'),
   row('PATCH|POST', '/api/me/phone', ALL, 'self only', 'own publicUser', 'profile/audit; offer invalidation on gender change'),
   row('PATCH|POST', '/api/me/profile', ALL, 'self only', 'own publicUser', 'profile/audit; offer invalidation on gender change'),
+  row('PATCH', '/api/me/profile-presentation', ALL, 'self only; visibility/avatar3dId validated, no unknown keys', 'profilePresentation', 'presentation/audit'),
   row('POST', '/api/me/active-role', ALL, 'self; granted unexpired role only', 'rotated auth payload', 'active role/session rotation/audit'),
   row('GET', '/api/me', ALL, 'self only', 'own user/points/notifications', 'none'),
   row('GET', '/api/me/referral', 'role:captain', 'self; aggregate only', 'counts, no invitee PII', 'none'),
@@ -77,7 +79,7 @@ const ROUTES = [
 
   // Orders and captain work
   row('POST', '/api/orders', 'role:customer', 'customer=self; saved refs owner=self; idempotency per customer', 'order or duplicatePrevented/conflict', 'order/audit/fraud flag'),
-  row('GET', '/api/orders/mine', ALL, 'customer own; captain assigned/offered; support/developer own-as-party; admin all only with orders.view, else own-as-party', 'orders[] masked by viewer + captain summary', 'none'),
+  row('GET', '/api/orders/mine', ALL, 'customer own; captain assigned/offered; support own-as-party (limited even with orders.view); admin/developer all only with orders.view, else own-as-party', 'orders[] masked by viewer + captain summary', 'none'),
   row('GET', '/api/orders/open', 'role:captain', 'verified eligible captain; not own order; gender/vehicle/trust gates', 'masked open orders[]', 'offer expiry sweep'),
   row('GET', '/api/orders/:id', ALL, 'party, orders.view, or eligible captain for open order', 'order masked by viewer or 403', 'none'),
   row('POST', '/api/orders/:id/offers', 'role:captain', 'eligible verified captain; not customer; idempotency per captain/order/fare', 'offer/points or named refusal with no debit', 'offer/point use/audit/notification'),
