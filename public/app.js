@@ -4443,6 +4443,7 @@ function pointsView() {
     <section class="stat-grid">
       <div class="stat-card"><b>${p.freeRemaining ?? 0}/${p.freeTotal ?? 3}</b><small>تفاوض مجاني اليوم${p.freeResetsAt ? ` · يرجع ${formatDateTime(p.freeResetsAt)} بتوقيت القاهرة` : ''}</small></div>
       <div class="stat-card"><b>${p.paidBalance ?? 0}</b><small>نقطة مدفوعة</small></div>
+      ${Number(p.heldPoints || 0) ? `<div class="stat-card"><b>${esc(p.heldPoints)}</b><small>نقطة معلقة من شراء متنازع عليه أو مسترد، هتتسوى من نقاطك الجاية</small></div>` : ''}
       <div class="stat-card"><b>${state.user.feeExemptOrders || 0}</b><small>طلب معفى من الرسوم</small></div>
     </section>
     <p class="one-line">${negotiationCostText()}</p>
@@ -6754,6 +6755,8 @@ const LEDGER_TYPE_LABELS = {
   coupon_fare_credit: 'رصيد أجرة من كوبون', coupon_fee_exempt_orders: 'إعفاء رسوم من كوبون',
   coupon_negotiation_points: 'نقاط تفاوض من كوبون', negotiation_points_purchase: 'شراء نقاط تفاوض',
   negotiation_points_refund: 'استرداد نقاط تفاوض', referral_reward: 'مكافأة دعوة',
+  negotiation_points_clawback: 'خصم نقاط متنازع عليها', negotiation_points_release: 'رجوع نقاط بعد نزاع',
+  negotiation_points_held_offset: 'تسوية نقاط معلقة',
 };
 function ledgerTypeLabel(type) {
   return ACCOUNTING_ADJUSTMENT_TYPES.find(([value]) => value === type)?.[1]
@@ -7674,12 +7677,13 @@ function legacyAdminView() {
         <button class="btn">زوّد شريحة</button></form>${more('fee-tiers', 'عرض شرائح أكتر')}</section>`}
     ${loaded('coupons') ? `${adminCouponsCard(d, isAdmin || isDeveloper)}${more('coupons', 'عرض كوبونات أكتر')}` : ''}
     ${isSupport || !loaded('purchases') ? '' : `<section class="form-card"><h2>شراء النقاط</h2>
-      ${d.pointPurchases.length ? d.pointPurchases.map((p) => `<div class="admin-line"><span>${p.points} نقطة · ${egp(p.amount)} · ${esc(pointPurchaseStatusLabel(p.status))}</span>
+      ${d.pointPurchases.length ? d.pointPurchases.map((p) => `<div class="admin-line"><span>${p.points} نقطة · ${egp(p.amount)} · ${esc(pointPurchaseStatusLabel(p.status))}${Number(p.held_points || 0) ? ` · معلقة ${esc(p.held_points)}` : ''}${Number(p.clawed_points || 0) ? ` · مخصومة ${esc(p.clawed_points)}` : ''}</span>
         ${canManagePointPurchases && ['pending','disputed'].includes(p.status) && !p.confirmed_at ? `<span class="actions"><button class="btn small-btn" data-action="admin-confirm-purchase" data-id="${esc(p.id)}" data-points="${esc(p.points)}" data-amount="${esc(p.amount)}" data-reference="${esc(p.payment_reference || '')}">أكّد</button>
         <button class="btn danger small-btn" data-action="admin-reject-purchase" data-id="${esc(p.id)}" data-points="${esc(p.points)}" data-amount="${esc(p.amount)}">ارفض</button>
         ${p.status === 'pending' ? `<button class="btn light small-btn" data-action="admin-dispute-purchase" data-id="${esc(p.id)}" data-points="${esc(p.points)}" data-amount="${esc(p.amount)}">نزاع</button>` : ''}</span>` : ''}
         ${canManagePointPurchases && ['confirmed','disputed'].includes(p.status) && p.confirmed_at ? `<span class="actions"><button class="btn danger small-btn" data-action="admin-refund-purchase" data-id="${esc(p.id)}" data-points="${esc(p.points)}" data-amount="${esc(p.amount)}">استرداد</button>
-        ${p.status === 'confirmed' ? `<button class="btn light small-btn" data-action="admin-dispute-purchase" data-id="${esc(p.id)}" data-points="${esc(p.points)}" data-amount="${esc(p.amount)}">نزاع</button>` : ''}</span>` : ''}</div>`).join('') : '<p class="one-line">مفيش طلبات شراء. طلبات شراء النقاط الجديدة هتظهر هنا للمراجعة.</p>'}${more('purchases', 'عرض عمليات شراء أكتر')}</section>`}
+        ${p.status === 'confirmed' ? `<button class="btn light small-btn" data-action="admin-dispute-purchase" data-id="${esc(p.id)}" data-points="${esc(p.points)}" data-amount="${esc(p.amount)}">نزاع</button>` : ''}
+        ${p.status === 'disputed' ? `<button class="btn light small-btn" data-action="admin-resolve-purchase" data-id="${esc(p.id)}" data-points="${esc(p.points)}" data-amount="${esc(p.amount)}">رجّع مؤكد</button>` : ''}</span>` : ''}</div>`).join('') : '<p class="one-line">مفيش طلبات شراء. طلبات شراء النقاط الجديدة هتظهر هنا للمراجعة.</p>'}${more('purchases', 'عرض عمليات شراء أكتر')}</section>`}
     ${!loaded('complaints') && !loaded('fraud') ? '' : `<section class="form-card"><h2>الشكاوى والاحتيال${helpBtn('الشكاوى والاحتيال')}</h2>
       ${!loaded('complaints') ? '' : d.complaints.map((c) => `<div class="admin-line"><span><b>${esc(trustIncidentTypeLabel(c.category))}</b> — ${esc(c.details)}<small>${esc(complaintStatusLabel(c.status))} · ${esc(complaintSlaLabel(c))}${c.firstResponseAt ? ` · أول رد ${esc(formatDateTime(c.firstResponseAt))}` : ''}</small></span>
         ${c.resolution_note ? `<small>قرار الإدارة: ${esc(c.resolution_note)}${c.resolution_outcome ? ` · ${c.resolution_outcome === 'cancel' ? 'إلغاء الطلب' : 'استكمال الطلب'}` : ''}</small>` : ''}
@@ -9703,18 +9707,23 @@ document.addEventListener('click', async (event) => {
       await api(`/api/admin/point-purchases/${button.dataset.id}/confirm`, { method: 'POST', body: { transferReference } });
       await refresh('أكدنا الشراء وزودنا النقاط');
     }
-    if (action === 'admin-reject-purchase' || action === 'admin-dispute-purchase') {
+    if (action === 'admin-reject-purchase' || action === 'admin-dispute-purchase' || action === 'admin-resolve-purchase') {
       if (!confirm(action === 'admin-reject-purchase'
         ? `رفض شراء ${button.dataset.points || ''} نقطة بـ${egp(button.dataset.amount || 0)}؟ مش هتتضاف نقاط، والسبب هيتسجل.`
-        : `فتح نزاع على شراء ${button.dataset.points || ''} نقطة بـ${egp(button.dataset.amount || 0)}؟ الحالة هتتغير للمراجعة والسبب هيتسجل.`)) return;
-      const note = prompt(action === 'admin-reject-purchase' ? 'سبب رفض طلب الشراء' : 'سبب فتح نزاع الشراء');
+        : action === 'admin-resolve-purchase'
+          ? `إنهاء نزاع شراء ${button.dataset.points || ''} نقطة ورجوعه مؤكدًا؟ النقاط المخصومة هترجع للكابتن والمعلقة هتتلغي.`
+          : `فتح نزاع على شراء ${button.dataset.points || ''} نقطة بـ${egp(button.dataset.amount || 0)}؟ غير المستخدم هيتخصم والمستخدم هيتعلّق لحد القرار.`)) return;
+      const note = prompt(action === 'admin-reject-purchase' ? 'سبب رفض طلب الشراء'
+        : action === 'admin-resolve-purchase' ? 'سبب إنهاء النزاع ورجوع الشراء مؤكدًا' : 'سبب فتح نزاع الشراء');
       if (!note) return;
-      const purchaseAction = action === 'admin-reject-purchase' ? 'reject' : 'dispute';
+      const purchaseAction = action === 'admin-reject-purchase' ? 'reject'
+        : action === 'admin-resolve-purchase' ? 'resolve' : 'dispute';
       await api(`/api/admin/point-purchases/${button.dataset.id}/${purchaseAction}`, { method: 'POST', body: { note } });
-      await refresh(action === 'admin-reject-purchase' ? 'رفضنا طلب الشراء' : 'فتحنا نزاع الشراء للمراجعة');
+      await refresh(action === 'admin-reject-purchase' ? 'رفضنا طلب الشراء'
+        : action === 'admin-resolve-purchase' ? 'رجعنا الشراء مؤكدًا' : 'فتحنا نزاع الشراء للمراجعة');
     }
     if (action === 'admin-refund-purchase') {
-      if (!confirm(`استرداد شراء ${button.dataset.points || ''} نقطة بـ${egp(button.dataset.amount || 0)}؟ لو النقاط لسه موجودة هتتخصم ويتسجل الاسترداد؛ لو اتصرفت هيتفتح نزاع من غير رصيد سالب.`)) return;
+      if (!confirm(`استرداد شراء ${button.dataset.points || ''} نقطة بـ${egp(button.dataset.amount || 0)}؟ غير المستخدم هيتخصم، والمستخدم هيبقى معلّقًا يتسوى من نقاط الكابتن الجاية، من غير رصيد سالب.`)) return;
       const transferReference = prompt('مرجع تحويل الاسترداد');
       if (!transferReference) return;
       const note = prompt('سبب الاسترداد');

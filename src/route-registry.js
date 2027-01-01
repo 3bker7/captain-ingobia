@@ -165,6 +165,7 @@ const ROUTES = [
   row('POST', '/api/admin/point-purchases/:id/expire', 'cap:points.manage', 'admin/developer only in effect; not own purchase', 'purchase', 'purchase state/audit/notification'),
   row('POST', '/api/admin/point-purchases/:id/refund', 'cap:points.manage', 'admin/developer only in effect; not own purchase; reason required', 'purchase', 'refund/dispute/ledger/audit/notification'),
   row('POST', '/api/admin/point-purchases/:id/dispute', 'cap:points.manage', 'admin/developer only in effect; not own purchase; reason required', 'purchase', 'purchase dispute/audit/notification'),
+  row('POST', '/api/admin/point-purchases/:id/resolve', 'cap:points.manage', 'admin/developer only in effect; not own purchase; reason required; credited dispute only', 'purchase', 're-credit clawed points, clear hold, audit/notification'),
   row('POST', '/api/admin/fee-tiers', 'cap:fees.tiers', 'admin/developer only in effect; support hard-denied; reason required', 'fee tier', 'tier/audit'),
   row('POST', '/api/admin/fee-tiers/:id/deactivate', 'cap:fees.tiers', 'admin/developer only in effect; support hard-denied; reason required', 'fee tier', 'tier deactivate/audit'),
   row('GET', '/api/admin/documents/:id', 'cap:documents.view', 'captain document; image only here', 'document + image data', 'audit view'),

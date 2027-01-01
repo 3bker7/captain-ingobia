@@ -100,7 +100,7 @@ const READINESS_COLUMNS = {
   negotiation_usage: ["captain_id","date_key","free_used","paid_used"],
   point_wallets: ["captain_id","balance"],
   negotiation_point_uses: ["id","offer_id","captain_id","order_id","date_key","source","idempotency_key","created_at"],
-  point_purchases: ["id","captain_id","points","amount","status","payment_reference","confirmed_by","provider","provider_checkout_id","provider_status","currency","idempotency_key","checkout_url","expires_at","confirmed_at","transfer_reference","status_reason","refunded_at","disputed_at","fulfillment_token","created_at","updated_at"],
+  point_purchases: ["id","captain_id","points","amount","status","payment_reference","confirmed_by","provider","provider_checkout_id","provider_status","currency","idempotency_key","checkout_url","expires_at","confirmed_at","transfer_reference","status_reason","refunded_at","disputed_at","fulfillment_token","clawed_points","held_points","created_at","updated_at"],
   ledger: ["id","user_id","order_id","type","amount","reference","metadata","created_at"],
   audit_log: ["id","actor_id","entity","entity_id","action","metadata","created_at"],
   notifications: ["id","user_id","title","body","order_id","category","is_read","read_at","created_at"],
@@ -1015,6 +1015,7 @@ function initDb(dbPath, options = {}) {
       currency TEXT NOT NULL DEFAULT 'EGP', idempotency_key TEXT UNIQUE,
       checkout_url TEXT, expires_at TEXT, confirmed_at TEXT,
       transfer_reference TEXT, status_reason TEXT, refunded_at TEXT, disputed_at TEXT, fulfillment_token TEXT,
+      clawed_points INTEGER NOT NULL DEFAULT 0, held_points INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS provider_events (
@@ -1254,6 +1255,7 @@ function initDb(dbPath, options = {}) {
     ['currency',"TEXT NOT NULL DEFAULT 'EGP'"], ['idempotency_key','TEXT'],
     ['checkout_url','TEXT'], ['expires_at','TEXT'], ['confirmed_at','TEXT'],
     ['transfer_reference','TEXT'], ['status_reason','TEXT'], ['refunded_at','TEXT'], ['disputed_at','TEXT'], ['fulfillment_token','TEXT'],
+    ['clawed_points','INTEGER NOT NULL DEFAULT 0'], ['held_points','INTEGER NOT NULL DEFAULT 0'],
   ]) if (!purchaseColumns.includes(name)) db.exec(`ALTER TABLE point_purchases ADD COLUMN ${name} ${definition}`);
   // Widen the captain_documents document_type CHECK on a pre-0043 local
   // DB: CREATE TABLE IF NOT EXISTS cannot change it, and SQLite has no
@@ -1883,6 +1885,40 @@ function createApp(options = {}) {
     }
     return rows.length;
   };
+  // Disputed/refunded point purchases: unused points are clawed back at
+  // once; points already spent become an explicit held amount on the
+  // purchase (never a silent negative wallet) and are settled from the
+  // next point credit (purchase confirmation or coupon points) before
+  // that credit becomes spendable. Resolving a dispute back to confirmed
+  // re-credits everything clawed and clears the hold.
+  const offsetHeldPoints = (captainId, creditPoints, actorId, sourceReference) => {
+    let remaining = Math.max(0, Math.floor(Number(creditPoints) || 0));
+    if (!remaining) return 0;
+    const held = all(`SELECT id, held_points FROM point_purchases
+      WHERE captain_id=? AND held_points>0 ORDER BY created_at ASC, id ASC`, captainId);
+    let settled = 0;
+    for (const row of held) {
+      if (!remaining) break;
+      const take = Math.min(remaining, Number(row.held_points) || 0);
+      if (!take) continue;
+      const changed = run(`UPDATE point_purchases
+        SET held_points=held_points-?, clawed_points=clawed_points+?, updated_at=?
+        WHERE id=? AND held_points>=?`, take, take, nowIso(), row.id, take);
+      if (!changed.changes) continue;
+      const walletChanged = run('UPDATE point_wallets SET balance=balance-? WHERE captain_id=? AND balance>=?',
+        take, captainId, take);
+      if (!walletChanged.changes) throw httpError(409, 'تعذر تسوية النقاط المعلقة', 'held_points_offset_failed');
+      run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), captainId, null,
+        'negotiation_points_held_offset', 0, `point_purchase_held_offset:${row.id}:${id('off')}`,
+        ledgerMetadata({ points: take, sourceReference, unit: 'EGP', pointsUnit: 'negotiation_points' }), nowIso());
+      audit(actorId, 'point_purchase', row.id, 'held_points_settled',
+        { captainId, settledPoints: take, sourceReference });
+      remaining -= take; settled += take;
+    }
+    if (settled) notify(captainId, 'تسوية نقاط معلقة',
+      `اتسوّت ${settled} نقطة كانت معلقة من شراء متنازع عليه أو مسترد من نقاطك الجديدة.`);
+    return settled;
+  };
   // Callers wrap fulfillment/transitions in tx(); the conditional claim plus
   // active-account and unique-reference guards make retries credit once only.
   const confirmPointPurchase = (purchase, actorId, method, reference = null) => {
@@ -1921,7 +1957,10 @@ function createApp(options = {}) {
     run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), current.captain_id, null,
       'negotiation_points_purchase', -current.amount, `point_purchase:${current.id}`,
       ledgerMetadata({ points: current.points, method, unit: 'EGP', pointsUnit: 'negotiation_points' }), stamp);
-    notify(current.captain_id, 'تمت إضافة نقاط التفاوض', `أُضيفت ${current.points} نقطة إلى رصيدك.`);
+    const settledHeld = offsetHeldPoints(current.captain_id, current.points, actorId, `point_purchase:${current.id}`);
+    notify(current.captain_id, 'تمت إضافة نقاط التفاوض', settledHeld
+      ? `أُضيفت ${current.points} نقطة، واتسوّت منها ${settledHeld} نقطة معلقة.`
+      : `أُضيفت ${current.points} نقطة إلى رصيدك.`);
     return true;
   };
   const transitionPointPurchase = (purchase, actorId, action, { reason = null, reference = null, method = 'manual_admin_fallback' } = {}) => {
@@ -1930,38 +1969,100 @@ function createApp(options = {}) {
     if (!current) return { changed: false, purchase: null };
     const stamp = nowIso();
     const cleanReason = String(reason || '').trim().slice(0, 500) || null;
+    const clawedBefore = Number(current.clawed_points) || 0;
+    // Claw back whatever of this purchase is still unused in the wallet;
+    // the spent remainder stays explicitly held on the purchase.
+    const clawUnused = () => {
+      const wallet = one('SELECT balance FROM point_wallets WHERE captain_id=?', current.captain_id) || { balance: 0 };
+      const remaining = Math.max(0, current.points - clawedBefore);
+      const claw = Math.min(Math.max(0, Number(wallet.balance) || 0), remaining);
+      return { claw, held: remaining - claw };
+    };
     if (action === 'refund') {
       const transferReference = method === 'manual_admin_fallback' ? cleanPurchaseReference(reference) : null;
       if (method === 'manual_admin_fallback' && !validPurchaseReference(transferReference)) {
         throw httpError(422, 'مرجع تحويل الاسترداد مطلوب', 'transfer_reference_required');
       }
       if (!['confirmed', 'disputed'].includes(current.status) || !current.confirmed_at) return { changed: false, purchase: current };
-      const wallet = one('SELECT balance FROM point_wallets WHERE captain_id=?', current.captain_id) || { balance: 0 };
-      if (wallet.balance < current.points) {
-        const changed = run(`UPDATE point_purchases SET status='disputed', provider_status='refund_disputed',
-          status_reason='refund_points_already_spent', disputed_at=COALESCE(disputed_at,?), updated_at=?
-          WHERE id=? AND status IN ('confirmed','disputed') AND confirmed_at IS NOT NULL`, stamp, stamp, current.id);
-        if (changed.changes) notify(current.captain_id, 'مراجعة استرداد نقاط', 'تعذر خصم النقاط المستردة لأن جزءًا منها استُخدم، والطلب قيد المراجعة.');
-        return { changed: Boolean(changed.changes), purchase: one('SELECT * FROM point_purchases WHERE id=?', current.id), disputed: true };
-      }
+      const { claw, held } = clawUnused();
       const changed = run(`UPDATE point_purchases SET status='refunded', provider_status=?,
-        status_reason=?, refunded_at=?, updated_at=?, fulfillment_token=?
+        status_reason=?, refunded_at=?, disputed_at=NULL, clawed_points=?, held_points=?,
+        updated_at=?, fulfillment_token=?
         WHERE id=? AND status IN ('confirmed','disputed') AND confirmed_at IS NOT NULL
-          AND EXISTS (SELECT 1 FROM point_wallets WHERE captain_id=point_purchases.captain_id AND balance>=point_purchases.points)`,
-        method === 'provider_webhook' ? 'provider_refunded' : 'manual_refunded', cleanReason, stamp, stamp, id('ful'), current.id);
+          AND clawed_points=?`,
+        method === 'provider_webhook' ? 'provider_refunded' : 'manual_refunded', cleanReason, stamp,
+        clawedBefore + claw, held, stamp, id('ful'), current.id, clawedBefore);
       if (!changed.changes) return { changed: false, purchase: one('SELECT * FROM point_purchases WHERE id=?', current.id) };
-      run('UPDATE point_wallets SET balance=balance-? WHERE captain_id=? AND balance>=?', current.points, current.captain_id, current.points);
+      if (claw) {
+        const walletChanged = run('UPDATE point_wallets SET balance=balance-? WHERE captain_id=? AND balance>=?',
+          claw, current.captain_id, claw);
+        if (!walletChanged.changes) throw httpError(409, 'تعذر خصم النقاط المستردة', 'refund_clawback_failed');
+      }
       run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), current.captain_id, null,
         'negotiation_points_refund', current.amount, `point_purchase_refund:${current.id}`,
-        ledgerMetadata({ points: current.points, method, transferReference, unit: 'EGP', pointsUnit: 'negotiation_points' }), stamp);
-      notify(current.captain_id, 'تم استرداد شراء النقاط', `خُصمت ${current.points} نقطة بعد استرداد مبلغ الشراء.`);
+        ledgerMetadata({ points: claw, totalPoints: current.points, heldPoints: held, method, transferReference, unit: 'EGP', pointsUnit: 'negotiation_points' }), stamp);
+      audit(actorId, 'point_purchase', current.id, 'refunded',
+        { captainId: current.captain_id, points: current.points, amount: current.amount,
+          clawedPoints: clawedBefore + claw, heldPoints: held, method, reason: cleanReason });
+      notify(current.captain_id, 'تم استرداد شراء النقاط', held
+        ? `خُصمت ${claw} نقطة غير مستخدمة بعد استرداد مبلغ الشراء، و${held} نقطة مستخدمة معلقة هتتسوى من نقاطك الجاية.`
+        : `خُصمت ${claw} نقطة بعد استرداد مبلغ الشراء.`);
+      return { changed: true, purchase: one('SELECT * FROM point_purchases WHERE id=?', current.id), heldPoints: held };
+    }
+    if (action === 'dispute' && current.status === 'confirmed' && current.confirmed_at) {
+      const { claw, held } = clawUnused();
+      const changed = run(`UPDATE point_purchases SET status='disputed', provider_status=?,
+        status_reason=?, disputed_at=COALESCE(disputed_at,?), clawed_points=?, held_points=?, updated_at=?
+        WHERE id=? AND status='confirmed' AND confirmed_at IS NOT NULL AND clawed_points=?`,
+        method === 'provider_webhook' ? 'provider_disputed' : 'manual_disputed', cleanReason, stamp,
+        clawedBefore + claw, held, stamp, current.id, clawedBefore);
+      if (!changed.changes) return { changed: false, purchase: one('SELECT * FROM point_purchases WHERE id=?', current.id) };
+      if (claw) {
+        const walletChanged = run('UPDATE point_wallets SET balance=balance-? WHERE captain_id=? AND balance>=?',
+          claw, current.captain_id, claw);
+        if (!walletChanged.changes) throw httpError(409, 'تعذر خصم النقاط المتنازع عليها', 'dispute_clawback_failed');
+        run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), current.captain_id, null,
+          'negotiation_points_clawback', 0, `point_purchase_clawback:${current.id}:${stamp}`,
+          ledgerMetadata({ points: claw, totalPoints: current.points, heldPoints: held, method, unit: 'EGP', pointsUnit: 'negotiation_points' }), stamp);
+      }
+      audit(actorId, 'point_purchase', current.id, 'disputed',
+        { captainId: current.captain_id, points: current.points, amount: current.amount,
+          clawedPoints: clawedBefore + claw, heldPoints: held, method, reason: cleanReason });
+      notify(current.captain_id, 'مراجعة شراء النقاط', held
+        ? `شراء النقاط قيد المراجعة بسبب نزاع على الدفع. اتخصمت ${claw} نقطة غير مستخدمة، و${held} نقطة مستخدمة معلقة لحد قرار المراجعة.`
+        : `شراء النقاط قيد المراجعة بسبب نزاع على الدفع، واتخصمت ${claw} نقطة غير مستخدمة لحد قرار المراجعة.`);
+      return { changed: true, purchase: one('SELECT * FROM point_purchases WHERE id=?', current.id), heldPoints: held };
+    }
+    if (action === 'resolve') {
+      // Return path from a credited dispute to confirmed: re-credit every
+      // clawed point and clear the hold; no new money moves.
+      if (current.status !== 'disputed' || !current.confirmed_at) return { changed: false, purchase: current };
+      const heldBefore = Number(current.held_points) || 0;
+      const changed = run(`UPDATE point_purchases SET status='confirmed', provider_status=?,
+        status_reason=NULL, disputed_at=NULL, clawed_points=0, held_points=0, updated_at=?
+        WHERE id=? AND status='disputed' AND confirmed_at IS NOT NULL AND clawed_points=? AND held_points=?`,
+        method === 'provider_webhook' ? 'provider_confirmed' : 'manual_resolved', stamp,
+        current.id, clawedBefore, heldBefore);
+      if (!changed.changes) return { changed: false, purchase: one('SELECT * FROM point_purchases WHERE id=?', current.id) };
+      if (clawedBefore) {
+        run('INSERT INTO point_wallets VALUES(?,?) ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance',
+          current.captain_id, clawedBefore);
+        run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), current.captain_id, null,
+          'negotiation_points_release', 0, `point_purchase_release:${current.id}:${stamp}`,
+          ledgerMetadata({ points: clawedBefore, heldPointsCleared: heldBefore, method, unit: 'EGP', pointsUnit: 'negotiation_points' }), stamp);
+      }
+      audit(actorId, 'point_purchase', current.id, 'dispute_resolved_confirmed',
+        { captainId: current.captain_id, points: current.points, amount: current.amount,
+          releasedPoints: clawedBefore, heldPointsCleared: heldBefore, method, reason: cleanReason });
+      notify(current.captain_id, 'اتأكد شراء النقاط',
+        `خلصت مراجعة نزاع شراء النقاط ورجع الشراء مؤكدًا${clawedBefore ? `، ورجعت ${clawedBefore} نقطة لرصيدك` : ''}.`);
       return { changed: true, purchase: one('SELECT * FROM point_purchases WHERE id=?', current.id) };
     }
     const rules = {
       reject: { from: ['pending', 'disputed'], credited: false, status: 'rejected', providerStatus: method === 'provider_webhook' ? 'provider_rejected' : 'admin_rejected' },
       fail: { from: ['pending', 'disputed'], credited: false, status: 'failed', providerStatus: method === 'provider_webhook' ? 'provider_failed' : 'admin_failed' },
       expire: { from: ['pending'], credited: false, status: 'expired', providerStatus: 'expired' },
-      dispute: { from: ['pending', 'confirmed'], credited: null, status: 'disputed', providerStatus: method === 'provider_webhook' ? 'provider_disputed' : 'manual_disputed' },
+      dispute: { from: ['pending'], credited: false, status: 'disputed', providerStatus: method === 'provider_webhook' ? 'provider_disputed' : 'manual_disputed' },
     };
     const rule = rules[action];
     if (!rule || !rule.from.includes(current.status)) return { changed: false, purchase: current };
@@ -1979,6 +2080,8 @@ function createApp(options = {}) {
         expired: ['انتهى طلب شراء النقاط', 'انتهت مهلة طلب شراء النقاط دون تأكيد دفع.'],
         disputed: ['مراجعة شراء النقاط', 'طلب شراء النقاط قيد المراجعة بسبب نزاع على الدفع.'],
       }[rule.status];
+      audit(actorId, 'point_purchase', current.id, rule.status,
+        { captainId: current.captain_id, points: current.points, amount: current.amount, method, reason: cleanReason });
       notify(current.captain_id, messages[0], messages[1]);
     }
     return { changed: Boolean(changed.changes), purchase: one('SELECT * FROM point_purchases WHERE id=?', current.id) };
@@ -3263,6 +3366,7 @@ function createApp(options = {}) {
       // The free allowance returns at the next Cairo midnight, DST-safe.
       freeResetsAt: domain.cairoPeriodBuckets('daily', null, at, 1).buckets[0].to,
       paidUsedToday: usage.paid_used, paidBalance: wallet.balance,
+      heldPoints: Number(one('SELECT COALESCE(SUM(held_points),0) total FROM point_purchases WHERE captain_id=? AND held_points>0', captainId)?.total || 0),
       extraPointPrice: domain.EXTRA_NEGOTIATION_PRICE,
       // Exact cost of the NEXT negotiation, stated before sending: a free
       // attempt, one already-paid point from the wallet (no new charge),
@@ -4457,7 +4561,7 @@ function createApp(options = {}) {
   // Non-money coupon rewards (points / exempt orders) are zero-EGP ledger
   // rows with the quantity in metadata; legacy rows carried the quantity in
   // amount, so they (and reversals of them) never enter a money balance.
-  const NON_MONETARY_LEDGER_TYPES = ['coupon_negotiation_points', 'coupon_fee_exempt_orders'];
+  const NON_MONETARY_LEDGER_TYPES = ['coupon_negotiation_points', 'coupon_fee_exempt_orders', 'negotiation_points_clawback', 'negotiation_points_release', 'negotiation_points_held_offset'];
   const ledgerBalanceSql = `type NOT IN (${[...INFORMATIONAL_LEDGER_TYPES, ...NON_MONETARY_LEDGER_TYPES].map((t) => `'${t}'`).join(',')})
     AND NOT (type='reversal' AND EXISTS (SELECT 1 FROM ledger original
       WHERE original.reference=json_extract(ledger.metadata,'$.reversesReference')
@@ -4630,10 +4734,12 @@ function createApp(options = {}) {
         ON l.type='reversal' AND original.reference=json_extract(l.metadata,'$.reversesReference')
       WHERE l.created_at>=? AND l.created_at<?
         AND (l.type IN ('negotiation_points_purchase','negotiation_points_refund',
+                        'negotiation_points_clawback','negotiation_points_release','negotiation_points_held_offset',
                         'coupon_negotiation_points','coupon_fee_exempt_orders')
           OR original.type IN ('negotiation_points_purchase','negotiation_points_refund',
+                        'negotiation_points_clawback','negotiation_points_release','negotiation_points_held_offset',
                         'coupon_negotiation_points','coupon_fee_exempt_orders'))`, from, to);
-    const quantities = { purchasedPoints: 0, refundedPoints: 0, couponPoints: 0, couponExemptOrders: 0 };
+    const quantities = { purchasedPoints: 0, refundedPoints: 0, clawedPoints: 0, releasedPoints: 0, heldOffsetPoints: 0, couponPoints: 0, couponExemptOrders: 0 };
     for (const row of quantityRows) {
       const type = row.type === 'reversal' ? row.original_type : row.type;
       const meta = parseLedgerMetadata(row.type === 'reversal' ? { metadata: row.original_metadata } : row);
@@ -4642,6 +4748,9 @@ function createApp(options = {}) {
       const signed = row.type === 'reversal' ? -quantity : quantity;
       if (type === 'negotiation_points_purchase') quantities.purchasedPoints += signed;
       if (type === 'negotiation_points_refund') quantities.refundedPoints += signed;
+      if (type === 'negotiation_points_clawback') quantities.clawedPoints += signed;
+      if (type === 'negotiation_points_release') quantities.releasedPoints += signed;
+      if (type === 'negotiation_points_held_offset') quantities.heldOffsetPoints += signed;
       if (type === 'coupon_negotiation_points') quantities.couponPoints += signed;
       if (type === 'coupon_fee_exempt_orders') quantities.couponExemptOrders += signed;
     }
@@ -4705,6 +4814,8 @@ function createApp(options = {}) {
         waivedExplained, waivedBySource, adjustments: feeAdjustments, netCollected: netCollectedFees },
       points: { purchasedPoints: quantities.purchasedPoints, purchaseRevenue: pointPurchaseRevenue,
         refundedPoints: quantities.refundedPoints, refundAmount: pointRefundAmount,
+        clawedPoints: quantities.clawedPoints, releasedPoints: quantities.releasedPoints,
+        heldOffsetPoints: quantities.heldOffsetPoints,
         netRevenue: domain.money(pointPurchaseRevenue - pointRefundAmount) },
       coupons: { fareCreditGranted, fareCreditApplied: fareCreditAppliedLedger,
         fareCreditNetGrantedMinusApplied: domain.money(fareCreditGranted - fareCreditAppliedLedger),
@@ -4854,13 +4965,13 @@ function createApp(options = {}) {
     const pointWalletMismatch = all(`SELECT * FROM (
         SELECT w.captain_id user_id, w.balance,
           COALESCE((SELECT SUM((CASE WHEN l.type='reversal' THEN -1 ELSE 1 END)
-              * (CASE WHEN COALESCE(orig.type,l.type)='negotiation_points_refund' THEN -1 ELSE 1 END)
+              * (CASE WHEN COALESCE(orig.type,l.type) IN ('negotiation_points_refund','negotiation_points_clawback','negotiation_points_held_offset') THEN -1 ELSE 1 END)
               * COALESCE(json_extract(CASE WHEN l.type='reversal' THEN orig.metadata ELSE l.metadata END,'$.points'),
                          json_extract(CASE WHEN l.type='reversal' THEN orig.metadata ELSE l.metadata END,'$.rewardAmount'),0))
             FROM ledger l LEFT JOIN ledger orig
               ON l.type='reversal' AND orig.reference=json_extract(l.metadata,'$.reversesReference')
             WHERE l.user_id=w.captain_id
-              AND COALESCE(orig.type,l.type) IN ('negotiation_points_purchase','negotiation_points_refund','coupon_negotiation_points')),0) ledger_points,
+              AND COALESCE(orig.type,l.type) IN ('negotiation_points_purchase','negotiation_points_refund','negotiation_points_clawback','negotiation_points_release','negotiation_points_held_offset','coupon_negotiation_points')),0) ledger_points,
           (SELECT COUNT(*) FROM negotiation_point_uses u
             WHERE u.captain_id=w.captain_id AND u.source='paid') paid_uses
         FROM point_wallets w)
@@ -5932,7 +6043,9 @@ function createApp(options = {}) {
             flag(current.captain_id, null, 'Payment webhook checkout/amount/currency mismatch', 'high');
           } else if (event.status === 'confirmed') {
             try {
-              outcome = confirmPointPurchase(current, null, 'provider_webhook', event.providerCheckoutId) ? 'processed' : 'ignored';
+              outcome = (current.status === 'disputed' && current.confirmed_at
+                ? transitionPointPurchase(current, null, 'resolve', { reason: 'provider_confirmed', method: 'provider_webhook' }).changed
+                : confirmPointPurchase(current, null, 'provider_webhook', event.providerCheckoutId)) ? 'processed' : 'ignored';
             } catch (error) {
               if (error.code !== 'account_not_active') throw error;
               outcome = 'ignored_account_not_active';
@@ -6312,7 +6425,10 @@ function createApp(options = {}) {
         run('INSERT INTO coupon_redemptions(id,coupon_id,user_id,reward_type,amount,idempotency_key,created_at) VALUES(?,?,?,?,?,?,?)', redemptionId, coupon.id, user.id, coupon.reward_type, coupon.amount, idempotencyKey, nowIso());
         run('UPDATE coupons SET redemption_count=redemption_count+1, updated_at=? WHERE id=?', nowIso(), coupon.id);
         if (coupon.reward_type === 'fee_exempt_orders') run('UPDATE users SET fee_exempt_orders=fee_exempt_orders+? WHERE id=?', coupon.amount, user.id);
-        if (coupon.reward_type === 'negotiation_points') run('INSERT INTO point_wallets VALUES(?,?) ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance', user.id, coupon.amount);
+        if (coupon.reward_type === 'negotiation_points') {
+          run('INSERT INTO point_wallets VALUES(?,?) ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance', user.id, coupon.amount);
+          offsetHeldPoints(user.id, coupon.amount, user.id, `coupon_redemption:${redemptionId}`);
+        }
         if (coupon.reward_type === 'fare_credit') run('UPDATE users SET fare_credit_balance=fare_credit_balance+? WHERE id=?', coupon.amount, user.id);
         run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), user.id, null, `coupon_${coupon.reward_type}`, coupon.reward_type === 'fare_credit' ? coupon.amount : 0, `coupon_redemption:${redemptionId}`, ledgerMetadata({ couponId: coupon.id, code: coupon.code, platformFunded: coupon.reward_type === 'fare_credit', unit: coupon.reward_type === 'fare_credit' ? 'EGP' : coupon.reward_type, rewardAmount: coupon.amount, monetaryAmount: coupon.reward_type === 'fare_credit' ? coupon.amount : 0 }), nowIso());
         audit(user.id, 'coupon', coupon.id, 'redeemed', { redemptionId, rewardType: coupon.reward_type, amount: coupon.amount });
@@ -9999,7 +10115,7 @@ function createApp(options = {}) {
         return sendJson(res, 200, { user: actorUserView(user, one('SELECT * FROM users WHERE id=?', userId)) });
       }
 
-      const adminPurchase = pathname.match(/^\/api\/admin\/point-purchases\/([^/]+)\/(confirm|reject|fail|expire|refund|dispute)$/);
+      const adminPurchase = pathname.match(/^\/api\/admin\/point-purchases\/([^/]+)\/(confirm|reject|fail|expire|refund|dispute|resolve)$/);
       if (method === 'POST' && adminPurchase) {
         if (user.role === 'support') throw httpError(403, 'مراجعة شراء النقاط واستردادها للمدير والمطور فقط', 'support_purchase_review_forbidden');
         const [, purchaseId, action] = adminPurchase;
@@ -10022,7 +10138,7 @@ function createApp(options = {}) {
               if (purchase.transfer_reference && purchase.transfer_reference !== transferReference) throw httpError(409, 'مرجع التحويل لا يطابق التأكيد السابق', 'transfer_reference_mismatch');
             } else changed = confirmPointPurchase(purchase, user.id, 'manual_admin_fallback', reference);
           } else {
-            if (['reject', 'fail', 'dispute', 'refund'].includes(action) && note.length < 3) {
+            if (['reject', 'fail', 'dispute', 'refund', 'resolve'].includes(action) && note.length < 3) {
               throw httpError(422, 'اكتب سبب الإجراء', 'purchase_action_reason_required');
             }
             changed = transitionPointPurchase(purchase, user.id, action, { reason: note, reference }).changed;
@@ -10030,8 +10146,11 @@ function createApp(options = {}) {
           const after = one('SELECT * FROM point_purchases WHERE id=?', purchaseId);
           if (changed) audit(user.id, 'point_purchase', purchaseId, `admin_${action}`, { captainId: purchase.captain_id,
             points: purchase.points, amount: purchase.amount, fromStatus: purchase.status, toStatus: after?.status || null,
-            effect: action === 'refund' ? (after?.status === 'refunded' ? 'deducts_points_and_records_refund_ledger' : 'opens_refund_dispute_without_negative_balance')
+            effect: action === 'refund' ? 'claws_back_unused_points_holds_spent_and_records_refund_ledger'
+              : action === 'dispute' && purchase.confirmed_at ? 'claws_back_unused_points_and_holds_spent'
+              : action === 'resolve' ? 'recredits_clawed_points_and_clears_hold'
               : action === 'confirm' ? 'credits_points_once' : 'changes_purchase_status_without_crediting_points',
+            clawedPoints: after?.clawed_points ?? null, heldPoints: after?.held_points ?? null,
             method: 'manual_admin_fallback', note: note || null });
           return after;
         });

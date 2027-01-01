@@ -887,7 +887,7 @@ const READINESS_COLUMNS = {
   negotiation_usage: ["captain_id","date_key","free_used","paid_used"],
   point_wallets: ["captain_id","balance"],
   negotiation_point_uses: ["id","offer_id","captain_id","order_id","date_key","source","idempotency_key","created_at"],
-  point_purchases: ["id","captain_id","points","amount","status","payment_reference","confirmed_by","provider","provider_checkout_id","provider_status","currency","idempotency_key","checkout_url","expires_at","confirmed_at","transfer_reference","status_reason","refunded_at","disputed_at","fulfillment_token","created_at","updated_at"],
+  point_purchases: ["id","captain_id","points","amount","status","payment_reference","confirmed_by","provider","provider_checkout_id","provider_status","currency","idempotency_key","checkout_url","expires_at","confirmed_at","transfer_reference","status_reason","refunded_at","disputed_at","fulfillment_token","clawed_points","held_points","created_at","updated_at"],
   ledger: ["id","user_id","order_id","type","amount","reference","metadata","created_at"],
   audit_log: ["id","actor_id","entity","entity_id","action","metadata","created_at"],
   notifications: ["id","user_id","title","body","order_id","category","is_read","read_at","created_at"],
@@ -3438,6 +3438,7 @@ async function ensureSeedDataOnce(db, env) {
     ['point_purchases','expires_at','TEXT'], ['point_purchases','confirmed_at','TEXT'],
     ['point_purchases','transfer_reference','TEXT'], ['point_purchases','status_reason','TEXT'],
     ['point_purchases','refunded_at','TEXT'], ['point_purchases','disputed_at','TEXT'], ['point_purchases','fulfillment_token','TEXT'],
+    ['point_purchases','clawed_points',"INTEGER NOT NULL DEFAULT 0"], ['point_purchases','held_points',"INTEGER NOT NULL DEFAULT 0"],
     ['orders', 'ride_vehicle_type', "TEXT CHECK(ride_vehicle_type IS NULL OR ride_vehicle_type IN ('taxi','private_car','microbus','motorcycle'))"],
     ['orders', 'preferred_captain_gender', "TEXT NOT NULL DEFAULT 'any' CHECK(preferred_captain_gender IN ('any','male','female'))"], ['orders','passenger_gender',"TEXT CHECK(passenger_gender IS NULL OR passenger_gender IN ('male','female'))"], ['orders','passenger_relationship',"TEXT CHECK(passenger_relationship IS NULL OR passenger_relationship IN ('self','son','daughter','husband','wife','relative','other'))"], ['orders','passenger_name','TEXT'], ['orders','passenger_phone','TEXT'], ['orders','recipient_name','TEXT'], ['orders','recipient_phone','TEXT'], ['orders','pre_dispute_status','TEXT'], ['orders','pickup_pin_confirmed',"INTEGER NOT NULL DEFAULT 0 CHECK(pickup_pin_confirmed IN (0,1))"], ['orders','dropoff_pin_confirmed',"INTEGER NOT NULL DEFAULT 0 CHECK(dropoff_pin_confirmed IN (0,1))"], ['orders','pickup_accuracy','REAL CHECK(pickup_accuracy IS NULL OR (pickup_accuracy>0 AND pickup_accuracy<=100000))'], ['orders','dropoff_accuracy','REAL CHECK(dropoff_accuracy IS NULL OR (dropoff_accuracy>0 AND dropoff_accuracy<=100000))'],
     ['users','verification_document_reference','TEXT'], ['users','verification_note','TEXT'],
@@ -4142,6 +4143,47 @@ class ApiContext {
     }
     return expired;
   }
+  // Node parity: settle explicit held points (spent part of a disputed/
+  // refunded purchase) from a fresh point credit before it is spendable.
+  async offsetHeldPoints(captainId, creditPoints, actorId, sourceReference) {
+    let remaining = Math.max(0, Math.floor(Number(creditPoints) || 0));
+    if (!remaining) return 0;
+    const held = await this.db.all(`SELECT id, held_points FROM point_purchases
+      WHERE captain_id=? AND held_points>0 ORDER BY created_at ASC, id ASC`, captainId);
+    let settled = 0;
+    for (const row of held) {
+      if (!remaining) break;
+      const take = Math.min(remaining, Number(row.held_points) || 0);
+      if (!take) continue;
+      const stamp = nowIso();
+      const token = newId('ful');
+      const results = await this.db.batch([
+        [`UPDATE point_purchases SET held_points=held_points-?, clawed_points=clawed_points+?,
+            fulfillment_token=?, updated_at=? WHERE id=? AND held_points>=?
+            AND EXISTS (SELECT 1 FROM point_wallets WHERE captain_id=? AND balance>=?)`,
+          [take, take, token, stamp, row.id, take, captainId, take]],
+        [`UPDATE point_wallets SET balance=balance-? WHERE captain_id=?
+          AND EXISTS (SELECT 1 FROM point_purchases WHERE id=? AND fulfillment_token=?)`,
+          [take, captainId, row.id, token]],
+        [`INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+          SELECT ?,captain_id,NULL,'negotiation_points_held_offset',0,?,?,?
+          FROM point_purchases WHERE id=? AND fulfillment_token=?`,
+          [newId('led'), `point_purchase_held_offset:${row.id}:${token}`,
+            await ledgerMetadataJson({ points: take, sourceReference, unit: 'EGP', pointsUnit: 'negotiation_points' }),
+            stamp, row.id, token]],
+        [`INSERT INTO audit_log(id,actor_id,entity,entity_id,action,metadata,created_at)
+          SELECT ?,?,'point_purchase',id,'held_points_settled',?,?
+          FROM point_purchases WHERE id=? AND fulfillment_token=?`,
+          [newId('aud'), actorId,
+            JSON.stringify(sanitizeMetadata({ captainId, settledPoints: take, sourceReference })),
+            stamp, row.id, token]],
+      ]);
+      if (changesOf(results?.[0]) > 0) { remaining -= take; settled += take; }
+    }
+    if (settled) await this.notify(captainId, 'تسوية نقاط معلقة',
+      `اتسوّت ${settled} نقطة كانت معلقة من شراء متنازع عليه أو مسترد من نقاطك الجديدة.`);
+    return settled;
+  }
   async confirmPointPurchase(purchase, actorId, method, reference = null) {
     await this.expirePointPurchases(purchase.id);
     const current = await this.db.one('SELECT * FROM point_purchases WHERE id=?', purchase.id);
@@ -4196,7 +4238,11 @@ class ApiContext {
         ...this.purchaseNotificationStatements(current, token, 'تمت إضافة نقاط التفاوض',
           `أُضيفت ${current.points} نقطة إلى رصيدك.`, stamp),
       ]);
-      return changesOf(results?.[0]) > 0;
+      if (changesOf(results?.[0]) > 0) {
+        await this.offsetHeldPoints(current.captain_id, current.points, actorId, `point_purchase:${current.id}`);
+        return true;
+      }
+      return false;
     } catch (error) {
       if (transferReference && await this.db.one(
         'SELECT id FROM point_purchases WHERE transfer_reference=? AND id<>?', transferReference, current.id)) {
@@ -4212,6 +4258,17 @@ class ApiContext {
     const stamp = nowIso();
     const cleanReason = String(reason || '').trim().slice(0, 500) || null;
     const token = newId('ful');
+    const clawedBefore = Number(current.clawed_points) || 0;
+    const auditStatement = (auditAction, metadata) => [
+      `INSERT INTO audit_log(id,actor_id,entity,entity_id,action,metadata,created_at)
+       SELECT ?,?,'point_purchase',id,?,?,? FROM point_purchases WHERE id=? AND fulfillment_token=?`,
+      [newId('aud'), actorId, auditAction, JSON.stringify(sanitizeMetadata(metadata)), stamp, current.id, token]];
+    const clawUnused = async () => {
+      const wallet = await this.db.one('SELECT balance FROM point_wallets WHERE captain_id=?', current.captain_id) || { balance: 0 };
+      const remaining = Math.max(0, current.points - clawedBefore);
+      const claw = Math.min(Math.max(0, Number(wallet.balance) || 0), remaining);
+      return { claw, held: remaining - claw };
+    };
     if (action === 'refund') {
       const transferReference = method === 'manual_admin_fallback' ? this.cleanPurchaseReference(reference) : null;
       if (method === 'manual_admin_fallback' && !this.validPurchaseReference(transferReference)) {
@@ -4220,35 +4277,79 @@ class ApiContext {
       if (!['confirmed', 'disputed'].includes(current.status) || !current.confirmed_at) {
         return { changed: false, purchase: current };
       }
-      const wallet = await this.db.one('SELECT balance FROM point_wallets WHERE captain_id=?', current.captain_id) || { balance: 0 };
-      if (wallet.balance < current.points) {
-        const results = await this.db.batch([
-          [`UPDATE point_purchases SET status='disputed', provider_status='refund_disputed',
-            status_reason='refund_points_already_spent', disputed_at=COALESCE(disputed_at,?), updated_at=?, fulfillment_token=?
-            WHERE id=? AND status IN ('confirmed','disputed') AND confirmed_at IS NOT NULL`,
-            [stamp, stamp, token, current.id]],
-          ...this.purchaseNotificationStatements(current, token, 'مراجعة استرداد نقاط',
-            'تعذر خصم النقاط المستردة لأن جزءًا منها استُخدم، والطلب قيد المراجعة.', stamp),
-        ]);
-        return { changed: changesOf(results?.[0]) > 0,
-          purchase: await this.db.one('SELECT * FROM point_purchases WHERE id=?', current.id), disputed: true };
-      }
+      const { claw, held } = await clawUnused();
       const results = await this.db.batch([
         [`UPDATE point_purchases SET status='refunded', provider_status=?, status_reason=?,
-          refunded_at=?, updated_at=?, fulfillment_token=?
-          WHERE id=? AND status IN ('confirmed','disputed') AND confirmed_at IS NOT NULL
-            AND EXISTS (SELECT 1 FROM point_wallets WHERE captain_id=point_purchases.captain_id AND balance>=point_purchases.points)`,
-          [method === 'provider_webhook' ? 'provider_refunded' : 'manual_refunded', cleanReason, stamp, stamp, token, current.id]],
+          refunded_at=?, disputed_at=NULL, clawed_points=?, held_points=?, updated_at=?, fulfillment_token=?
+          WHERE id=? AND status IN ('confirmed','disputed') AND confirmed_at IS NOT NULL AND clawed_points=?
+            AND (?=0 OR EXISTS (SELECT 1 FROM point_wallets WHERE captain_id=point_purchases.captain_id AND balance>=?))`,
+          [method === 'provider_webhook' ? 'provider_refunded' : 'manual_refunded', cleanReason, stamp,
+            clawedBefore + claw, held, stamp, token, current.id, clawedBefore, claw, claw]],
         [`UPDATE point_wallets SET balance=balance-? WHERE captain_id=?
           AND EXISTS (SELECT 1 FROM point_purchases WHERE id=? AND fulfillment_token=?)`,
-          [current.points, current.captain_id, current.id, token]],
+          [claw, current.captain_id, current.id, token]],
         [`INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
           SELECT ?,captain_id,NULL,'negotiation_points_refund',amount,?,?,?
           FROM point_purchases WHERE id=? AND fulfillment_token=?`,
           [newId('led'), `point_purchase_refund:${current.id}`,
-            await ledgerMetadataJson({ points: current.points, method, transferReference, unit: 'EGP', pointsUnit: 'negotiation_points' }), stamp, current.id, token]],
-        ...this.purchaseNotificationStatements(current, token, 'تم استرداد شراء النقاط',
-          `خُصمت ${current.points} نقطة بعد استرداد مبلغ الشراء.`, stamp),
+            await ledgerMetadataJson({ points: claw, totalPoints: current.points, heldPoints: held, method, transferReference, unit: 'EGP', pointsUnit: 'negotiation_points' }), stamp, current.id, token]],
+        auditStatement('refunded', { captainId: current.captain_id, points: current.points, amount: current.amount,
+          clawedPoints: clawedBefore + claw, heldPoints: held, method, reason: cleanReason }),
+        ...this.purchaseNotificationStatements(current, token, 'تم استرداد شراء النقاط', held
+          ? `خُصمت ${claw} نقطة غير مستخدمة بعد استرداد مبلغ الشراء، و${held} نقطة مستخدمة معلقة هتتسوى من نقاطك الجاية.`
+          : `خُصمت ${claw} نقطة بعد استرداد مبلغ الشراء.`, stamp),
+      ]);
+      return { changed: changesOf(results?.[0]) > 0,
+        purchase: await this.db.one('SELECT * FROM point_purchases WHERE id=?', current.id), heldPoints: held };
+    }
+    if (action === 'dispute' && current.status === 'confirmed' && current.confirmed_at) {
+      const { claw, held } = await clawUnused();
+      const results = await this.db.batch([
+        [`UPDATE point_purchases SET status='disputed', provider_status=?, status_reason=?,
+          disputed_at=COALESCE(disputed_at,?), clawed_points=?, held_points=?, updated_at=?, fulfillment_token=?
+          WHERE id=? AND status='confirmed' AND confirmed_at IS NOT NULL AND clawed_points=?
+            AND (?=0 OR EXISTS (SELECT 1 FROM point_wallets WHERE captain_id=point_purchases.captain_id AND balance>=?))`,
+          [method === 'provider_webhook' ? 'provider_disputed' : 'manual_disputed', cleanReason, stamp,
+            clawedBefore + claw, held, stamp, token, current.id, clawedBefore, claw, claw]],
+        [`UPDATE point_wallets SET balance=balance-? WHERE captain_id=?
+          AND EXISTS (SELECT 1 FROM point_purchases WHERE id=? AND fulfillment_token=?)`,
+          [claw, current.captain_id, current.id, token]],
+        [`INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+          SELECT ?,captain_id,NULL,'negotiation_points_clawback',0,?,?,?
+          FROM point_purchases WHERE id=? AND fulfillment_token=? AND ? > 0`,
+          [newId('led'), `point_purchase_clawback:${current.id}:${stamp}`,
+            await ledgerMetadataJson({ points: claw, totalPoints: current.points, heldPoints: held, method, unit: 'EGP', pointsUnit: 'negotiation_points' }), stamp, current.id, token, claw]],
+        auditStatement('disputed', { captainId: current.captain_id, points: current.points, amount: current.amount,
+          clawedPoints: clawedBefore + claw, heldPoints: held, method, reason: cleanReason }),
+        ...this.purchaseNotificationStatements(current, token, 'مراجعة شراء النقاط', held
+          ? `شراء النقاط قيد المراجعة بسبب نزاع على الدفع. اتخصمت ${claw} نقطة غير مستخدمة، و${held} نقطة مستخدمة معلقة لحد قرار المراجعة.`
+          : `شراء النقاط قيد المراجعة بسبب نزاع على الدفع، واتخصمت ${claw} نقطة غير مستخدمة لحد قرار المراجعة.`, stamp),
+      ]);
+      return { changed: changesOf(results?.[0]) > 0,
+        purchase: await this.db.one('SELECT * FROM point_purchases WHERE id=?', current.id), heldPoints: held };
+    }
+    if (action === 'resolve') {
+      if (current.status !== 'disputed' || !current.confirmed_at) return { changed: false, purchase: current };
+      const heldBefore = Number(current.held_points) || 0;
+      const results = await this.db.batch([
+        [`UPDATE point_purchases SET status='confirmed', provider_status=?, status_reason=NULL,
+          disputed_at=NULL, clawed_points=0, held_points=0, updated_at=?, fulfillment_token=?
+          WHERE id=? AND status='disputed' AND confirmed_at IS NOT NULL AND clawed_points=? AND held_points=?`,
+          [method === 'provider_webhook' ? 'provider_confirmed' : 'manual_resolved', stamp, token,
+            current.id, clawedBefore, heldBefore]],
+        [`INSERT INTO point_wallets(captain_id,balance) SELECT captain_id,? FROM point_purchases
+          WHERE id=? AND fulfillment_token=? AND ? > 0
+          ON CONFLICT(captain_id) DO UPDATE SET balance=balance+excluded.balance`,
+          [clawedBefore, current.id, token, clawedBefore]],
+        [`INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+          SELECT ?,captain_id,NULL,'negotiation_points_release',0,?,?,?
+          FROM point_purchases WHERE id=? AND fulfillment_token=? AND ? > 0`,
+          [newId('led'), `point_purchase_release:${current.id}:${stamp}`,
+            await ledgerMetadataJson({ points: clawedBefore, heldPointsCleared: heldBefore, method, unit: 'EGP', pointsUnit: 'negotiation_points' }), stamp, current.id, token, clawedBefore]],
+        auditStatement('dispute_resolved_confirmed', { captainId: current.captain_id, points: current.points,
+          amount: current.amount, releasedPoints: clawedBefore, heldPointsCleared: heldBefore, method, reason: cleanReason }),
+        ...this.purchaseNotificationStatements(current, token, 'اتأكد شراء النقاط',
+          `خلصت مراجعة نزاع شراء النقاط ورجع الشراء مؤكدًا${clawedBefore ? `، ورجعت ${clawedBefore} نقطة لرصيدك` : ''}.`, stamp),
       ]);
       return { changed: changesOf(results?.[0]) > 0,
         purchase: await this.db.one('SELECT * FROM point_purchases WHERE id=?', current.id) };
@@ -4257,7 +4358,7 @@ class ApiContext {
       reject: { from: ['pending', 'disputed'], credited: false, status: 'rejected', providerStatus: method === 'provider_webhook' ? 'provider_rejected' : 'admin_rejected' },
       fail: { from: ['pending', 'disputed'], credited: false, status: 'failed', providerStatus: method === 'provider_webhook' ? 'provider_failed' : 'admin_failed' },
       expire: { from: ['pending'], credited: false, status: 'expired', providerStatus: 'expired' },
-      dispute: { from: ['pending', 'confirmed'], credited: null, status: 'disputed', providerStatus: method === 'provider_webhook' ? 'provider_disputed' : 'manual_disputed' },
+      dispute: { from: ['pending'], credited: false, status: 'disputed', providerStatus: method === 'provider_webhook' ? 'provider_disputed' : 'manual_disputed' },
     };
     const rule = rules[action];
     if (!rule || !rule.from.includes(current.status) || (rule.credited === false && current.confirmed_at)) {
@@ -4277,6 +4378,8 @@ class ApiContext {
           AND (? IS NULL OR (?=0 AND confirmed_at IS NULL))`,
         [rule.status, rule.providerStatus, cleanReason, rule.status, stamp, stamp, token,
           current.id, ...rule.from, rule.credited, rule.credited]],
+      auditStatement(rule.status, { captainId: current.captain_id, points: current.points,
+        amount: current.amount, method, reason: cleanReason }),
       ...this.purchaseNotificationStatements(current, token, messages[0], messages[1], stamp),
     ]);
     return { changed: changesOf(results?.[0]) > 0,
@@ -5533,10 +5636,11 @@ class ApiContext {
   async pointState(captainId) {
     const at = new Date();
     const dateKey = cairoDateKey(at);
-    const [usageRow, walletRow, feeReliefOptions] = await Promise.all([
+    const [usageRow, walletRow, feeReliefOptions, heldRow] = await Promise.all([
       this.db.one('SELECT * FROM negotiation_usage WHERE captain_id=? AND date_key=?', captainId, dateKey),
       this.db.one('SELECT balance FROM point_wallets WHERE captain_id=?', captainId),
       this.feeReliefOptions(captainId),
+      this.db.one('SELECT COALESCE(SUM(held_points),0) total FROM point_purchases WHERE captain_id=? AND held_points>0', captainId),
     ]);
     const usage = usageRow || { free_used: 0, paid_used: 0 };
     const wallet = walletRow || { balance: 0 };
@@ -5547,7 +5651,7 @@ class ApiContext {
       freeUsed: usage.free_used,
       freeRemaining,
       freeResetsAt: cairoPeriodBuckets('daily', null, at, 1).buckets[0].to,
-      paidUsedToday: usage.paid_used, paidBalance: wallet.balance,
+      paidUsedToday: usage.paid_used, paidBalance: wallet.balance, heldPoints: Number(heldRow?.total || 0),
       extraPointPrice: EXTRA_NEGOTIATION_PRICE,
       nextNegotiationCost: freeRemaining > 0
         ? { kind: 'free', points: 1, moneyNow: 0 }
@@ -6801,10 +6905,10 @@ class ApiContext {
   // deduct (or credit) the fee a second time.
   // Non-money coupon rewards are zero-EGP rows (quantity in metadata);
   // legacy quantity-in-amount rows and their reversals never enter money.
-  ledgerBalanceSql() { return `type NOT IN ('platform_fee','fee_exemption_applied','coupon_negotiation_points','coupon_fee_exempt_orders')
+  ledgerBalanceSql() { return `type NOT IN ('platform_fee','fee_exemption_applied','coupon_negotiation_points','coupon_fee_exempt_orders','negotiation_points_clawback','negotiation_points_release','negotiation_points_held_offset')
     AND NOT (type='reversal' AND EXISTS (SELECT 1 FROM ledger original
       WHERE original.reference=json_extract(ledger.metadata,'$.reversesReference')
-        AND original.type IN ('platform_fee','fee_exemption_applied','coupon_negotiation_points','coupon_fee_exempt_orders')))`; }
+        AND original.type IN ('platform_fee','fee_exemption_applied','coupon_negotiation_points','coupon_fee_exempt_orders','negotiation_points_clawback','negotiation_points_release','negotiation_points_held_offset')))`; }
   async feeExemptOrdersTotal(user) {
     if (!user) return 0;
     const stamp = nowIso();
@@ -6967,10 +7071,12 @@ class ApiContext {
         ON l.type='reversal' AND original.reference=json_extract(l.metadata,'$.reversesReference')
       WHERE l.created_at>=? AND l.created_at<?
         AND (l.type IN ('negotiation_points_purchase','negotiation_points_refund',
+                        'negotiation_points_clawback','negotiation_points_release','negotiation_points_held_offset',
                         'coupon_negotiation_points','coupon_fee_exempt_orders')
           OR original.type IN ('negotiation_points_purchase','negotiation_points_refund',
+                        'negotiation_points_clawback','negotiation_points_release','negotiation_points_held_offset',
                         'coupon_negotiation_points','coupon_fee_exempt_orders'))`, from, to);
-    const quantities = { purchasedPoints: 0, refundedPoints: 0, couponPoints: 0, couponExemptOrders: 0 };
+    const quantities = { purchasedPoints: 0, refundedPoints: 0, clawedPoints: 0, releasedPoints: 0, heldOffsetPoints: 0, couponPoints: 0, couponExemptOrders: 0 };
     for (const row of quantityRows) {
       const type = row.type === 'reversal' ? row.original_type : row.type;
       const meta = this.parseLedgerMetadata(row.type === 'reversal' ? { metadata: row.original_metadata } : row);
@@ -6979,6 +7085,9 @@ class ApiContext {
       const signed = row.type === 'reversal' ? -quantity : quantity;
       if (type === 'negotiation_points_purchase') quantities.purchasedPoints += signed;
       if (type === 'negotiation_points_refund') quantities.refundedPoints += signed;
+      if (type === 'negotiation_points_clawback') quantities.clawedPoints += signed;
+      if (type === 'negotiation_points_release') quantities.releasedPoints += signed;
+      if (type === 'negotiation_points_held_offset') quantities.heldOffsetPoints += signed;
       if (type === 'coupon_negotiation_points') quantities.couponPoints += signed;
       if (type === 'coupon_fee_exempt_orders') quantities.couponExemptOrders += signed;
     }
@@ -7042,6 +7151,8 @@ class ApiContext {
         waivedExplained, waivedBySource, adjustments: feeAdjustments, netCollected: netCollectedFees },
       points: { purchasedPoints: quantities.purchasedPoints, purchaseRevenue: pointPurchaseRevenue,
         refundedPoints: quantities.refundedPoints, refundAmount: pointRefundAmount,
+        clawedPoints: quantities.clawedPoints, releasedPoints: quantities.releasedPoints,
+        heldOffsetPoints: quantities.heldOffsetPoints,
         netRevenue: money(pointPurchaseRevenue - pointRefundAmount) },
       coupons: { fareCreditGranted, fareCreditApplied: fareCreditAppliedLedger,
         fareCreditNetGrantedMinusApplied: money(fareCreditGranted - fareCreditAppliedLedger),
@@ -7192,13 +7303,13 @@ class ApiContext {
     const pointWalletMismatch = await this.db.all(`SELECT * FROM (
         SELECT w.captain_id user_id, w.balance,
           COALESCE((SELECT SUM((CASE WHEN l.type='reversal' THEN -1 ELSE 1 END)
-              * (CASE WHEN COALESCE(orig.type,l.type)='negotiation_points_refund' THEN -1 ELSE 1 END)
+              * (CASE WHEN COALESCE(orig.type,l.type) IN ('negotiation_points_refund','negotiation_points_clawback','negotiation_points_held_offset') THEN -1 ELSE 1 END)
               * COALESCE(json_extract(CASE WHEN l.type='reversal' THEN orig.metadata ELSE l.metadata END,'$.points'),
                          json_extract(CASE WHEN l.type='reversal' THEN orig.metadata ELSE l.metadata END,'$.rewardAmount'),0))
             FROM ledger l LEFT JOIN ledger orig
               ON l.type='reversal' AND orig.reference=json_extract(l.metadata,'$.reversesReference')
             WHERE l.user_id=w.captain_id
-              AND COALESCE(orig.type,l.type) IN ('negotiation_points_purchase','negotiation_points_refund','coupon_negotiation_points')),0) ledger_points,
+              AND COALESCE(orig.type,l.type) IN ('negotiation_points_purchase','negotiation_points_refund','negotiation_points_clawback','negotiation_points_release','negotiation_points_held_offset','coupon_negotiation_points')),0) ledger_points,
           (SELECT COUNT(*) FROM negotiation_point_uses u
             WHERE u.captain_id=w.captain_id AND u.source='paid') paid_uses
         FROM point_wallets w)
@@ -8527,7 +8638,9 @@ export async function handleRequest(request, env = {}) {
           await ctx.flag(current.captain_id, null, 'Payment webhook checkout/amount/currency mismatch', 'high');
         } else if (event.status === 'confirmed') {
           try {
-            outcome = await ctx.confirmPointPurchase(current, null, 'provider_webhook', event.providerCheckoutId) ? 'processed' : 'ignored';
+            outcome = (current.status === 'disputed' && current.confirmed_at
+              ? (await ctx.transitionPointPurchase(current, null, 'resolve', { reason: 'provider_confirmed', method: 'provider_webhook' })).changed
+              : await ctx.confirmPointPurchase(current, null, 'provider_webhook', event.providerCheckoutId)) ? 'processed' : 'ignored';
           } catch (error) {
             if (error.code !== 'account_not_active') throw error;
             outcome = 'ignored_account_not_active';
@@ -9049,6 +9162,9 @@ export async function handleRequest(request, env = {}) {
         type: 'coupon_shared_identity', hashValue: `${coupon.id}:${myPhone || myEmail}`,
         severity: 'medium', details: { couponId: coupon.id },
         flagReason: 'coupon_shared_identity_review' });
+    }
+    if (coupon.reward_type === 'negotiation_points') {
+      await ctx.offsetHeldPoints(user.id, coupon.amount, user.id, `coupon_redemption:${redemptionId}`);
     }
     await ctx.notify(user.id, 'تم تفعيل الكوبون', coupon.title);
     return redeemResponse(redemptionId, false, coupon.id);
@@ -13307,7 +13423,7 @@ export async function handleRequest(request, env = {}) {
       return json(request, 200, { user: await ctx.actorUserView(user, await ctx.db.one('SELECT * FROM users WHERE id=?', userId)) });
     }
 
-    const adminPurchase = pathname.match(/^\/api\/admin\/point-purchases\/([^/]+)\/(confirm|reject|fail|expire|refund|dispute)$/);
+    const adminPurchase = pathname.match(/^\/api\/admin\/point-purchases\/([^/]+)\/(confirm|reject|fail|expire|refund|dispute|resolve)$/);
     if (method === 'POST' && adminPurchase) {
       if (user.role === 'support') throw httpError(403, 'مراجعة شراء النقاط واستردادها للمدير والمطور فقط', 'support_purchase_review_forbidden');
       const [, purchaseId, action] = adminPurchase;
@@ -13329,7 +13445,7 @@ export async function handleRequest(request, env = {}) {
           if (purchase.transfer_reference && purchase.transfer_reference !== transferReference) throw httpError(409, 'مرجع التحويل لا يطابق التأكيد السابق', 'transfer_reference_mismatch');
         } else changed = await ctx.confirmPointPurchase(purchase, user.id, 'manual_admin_fallback', reference);
       } else {
-        if (['reject', 'fail', 'dispute', 'refund'].includes(action) && note.length < 3) {
+        if (['reject', 'fail', 'dispute', 'refund', 'resolve'].includes(action) && note.length < 3) {
           throw httpError(422, 'اكتب سبب الإجراء', 'purchase_action_reason_required');
         }
         changed = (await ctx.transitionPointPurchase(purchase, user.id, action, { reason: note, reference })).changed;
@@ -13338,8 +13454,11 @@ export async function handleRequest(request, env = {}) {
       if (changed) await ctx.audit(user.id, 'point_purchase', purchaseId, `admin_${action}`, {
         captainId: purchase.captain_id, points: purchase.points, amount: purchase.amount,
         fromStatus: purchase.status, toStatus: after?.status || null,
-        effect: action === 'refund' ? (after?.status === 'refunded' ? 'deducts_points_and_records_refund_ledger' : 'opens_refund_dispute_without_negative_balance')
+        effect: action === 'refund' ? 'claws_back_unused_points_holds_spent_and_records_refund_ledger'
+          : action === 'dispute' && purchase.confirmed_at ? 'claws_back_unused_points_and_holds_spent'
+          : action === 'resolve' ? 'recredits_clawed_points_and_clears_hold'
           : action === 'confirm' ? 'credits_points_once' : 'changes_purchase_status_without_crediting_points',
+        clawedPoints: after?.clawed_points ?? null, heldPoints: after?.held_points ?? null,
         method: 'manual_admin_fallback', note: note || null,
       });
       return json(request, 200, { purchase: ctx.purchaseView(after) });

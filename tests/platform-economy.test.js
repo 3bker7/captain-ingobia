@@ -273,7 +273,7 @@ for (const kind of ['node', 'worker']) {
     assert.deepEqual(r.fees.waivedBySource,
       [{ source: 'counter', kind: 'counter', uses: 1 + raceWaived, waived: waivedTotal }]);
     assert.deepEqual(r.points, { purchasedPoints: 10, purchaseRevenue: 50,
-      refundedPoints: 2, refundAmount: 10, netRevenue: 40 });
+      refundedPoints: 2, refundAmount: 10, clawedPoints: 0, releasedPoints: 0, heldOffsetPoints: 0, netRevenue: 40 });
     assert.equal(r.coupons.fareCreditGranted, 30);
     assert.equal(r.coupons.fareCreditApplied, 0);
     assert.equal(r.coupons.negotiationPointsGranted, 4);

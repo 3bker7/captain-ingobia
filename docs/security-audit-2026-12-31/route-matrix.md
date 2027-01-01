@@ -2,7 +2,7 @@
 
 - **التاريخ:** 2026-12-31
 - **المصدر الحاكم:** `src/route-registry.js`؛ هذه الوثيقة مولدة منه بـ`node scripts/check-route-registry.mjs --write` ولا تُحرر يدويًا.
-- **الجرد:** 142 صف method+path، 96 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
+- **الجرد:** 143 صف method+path، 96 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
 - **بوابة fail-closed:** أي route pattern جديد أو محذوف أو action بديل جديد في أي خادم دون صف سجل يفشل `scripts/check-route-registry.mjs` واختبار `tests/route-capability-ownership.test.js`.
 - **ملاحظة:** `cap:*` تعني قدرة فوق دور مميز نشط (support/admin/developer) ما لم يُذكر غير ذلك. الملكية قاعدة object-level مستقلة عن الدور.
 
@@ -158,6 +158,7 @@
 | POST | `/api/admin/point-purchases/:id/expire` | cap:points.manage | admin/developer only in effect; not own purchase | purchase | purchase state/audit/notification |
 | POST | `/api/admin/point-purchases/:id/refund` | cap:points.manage | admin/developer only in effect; not own purchase; reason required | purchase | refund/dispute/ledger/audit/notification |
 | POST | `/api/admin/point-purchases/:id/dispute` | cap:points.manage | admin/developer only in effect; not own purchase; reason required | purchase | purchase dispute/audit/notification |
+| POST | `/api/admin/point-purchases/:id/resolve` | cap:points.manage | admin/developer only in effect; not own purchase; reason required; credited dispute only | purchase | re-credit clawed points, clear hold, audit/notification |
 | POST | `/api/admin/fee-tiers` | cap:fees.tiers | admin/developer only in effect; support hard-denied; reason required | fee tier | tier/audit |
 | POST | `/api/admin/fee-tiers/:id/deactivate` | cap:fees.tiers | admin/developer only in effect; support hard-denied; reason required | fee tier | tier deactivate/audit |
 | GET | `/api/admin/documents/:id` | cap:documents.view | captain document; image only here | document + image data | audit view |

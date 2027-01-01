@@ -135,8 +135,10 @@ async function setup(kind, t) {
         COALESCE(SUM(CASE
           WHEN type='negotiation_points_purchase'
             THEN CAST(json_extract(metadata,'$.points') AS INTEGER)
-          WHEN type='negotiation_points_refund'
+          WHEN type IN ('negotiation_points_refund','negotiation_points_clawback','negotiation_points_held_offset')
             THEN -CAST(json_extract(metadata,'$.points') AS INTEGER)
+          WHEN type='negotiation_points_release'
+            THEN CAST(json_extract(metadata,'$.points') AS INTEGER)
           WHEN type='coupon_negotiation_points'
             THEN CAST(json_extract(metadata,'$.rewardAmount') AS INTEGER)
           ELSE 0 END),0) ledger_points,
@@ -280,16 +282,17 @@ for (const kind of ['node', 'worker']) {
     assert.equal(s.balance(), 0);
     assert.equal(s.movementBalance(), 0);
 
-    // Refunding spent points opens a dispute instead of a negative
-    // wallet; once the balance covers it, the refund lands once and the
-    // wallet still equals its movements.
+    // Refunding spent points lands at once without a negative wallet:
+    // nothing unused to claw back, the 2 spent points stay explicitly
+    // held and settle from the next confirmed purchase.
     const refund = () => s.req(`/api/admin/point-purchases/${purchase.id}/refund`, {
       method: 'POST', token: s.admin.token,
       body: { note: 'استرداد موثق', transferReference: 'REFUND-PP-1' },
     });
     const disputed = await refund();
     assert.equal(disputed.status, 200, JSON.stringify(disputed.data));
-    assert.equal(disputed.data.purchase.status, 'disputed');
+    assert.equal(disputed.data.purchase.status, 'refunded');
+    assert.equal(disputed.data.purchase.held_points, 2, 'spent points explicitly held');
     assert.equal(s.balance(), 0, 'refund of spent points never goes negative');
     assert.equal(s.movementBalance(), 0);
     const topUp = await buy({
@@ -302,10 +305,11 @@ for (const kind of ['node', 'worker']) {
       { method: 'POST', token: s.admin.token, body: { transferReference: 'TRX-PP-2' } },
     );
     assert.equal(topUpConfirm.status, 200, JSON.stringify(topUpConfirm.data));
-    assert.equal(s.balance(), 2);
+    assert.equal(s.balance(), 0, 'top-up settles the held points first');
     const refunded = await refund();
     assert.equal(refunded.status, 200, JSON.stringify(refunded.data));
     assert.equal(refunded.data.purchase.status, 'refunded');
+    assert.equal(refunded.data.purchase.held_points, 0);
     assert.equal(s.balance(), 0);
     assert.equal(s.movementBalance(), 0, 'wallet equals purchase/refund/use movements');
     const refundRetry = await refund();

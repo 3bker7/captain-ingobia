@@ -195,6 +195,7 @@ CREATE TABLE IF NOT EXISTS point_purchases (
   currency TEXT NOT NULL DEFAULT 'EGP', idempotency_key TEXT UNIQUE,
   checkout_url TEXT, expires_at TIMESTAMPTZ, confirmed_at TIMESTAMPTZ,
   transfer_reference TEXT, status_reason TEXT, refunded_at TIMESTAMPTZ, disputed_at TIMESTAMPTZ, fulfillment_token TEXT,
+  clawed_points INTEGER NOT NULL DEFAULT 0, held_points INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

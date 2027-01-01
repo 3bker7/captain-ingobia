@@ -144,7 +144,7 @@ async function scenario({ req, db, admin, phoneBase }) {
   metadata = JSON.parse(db.prepare("SELECT metadata FROM audit_log WHERE entity='point_purchase' AND entity_id='pur_journey' AND action='admin_refund'").get().metadata);
   assert.equal(metadata.fromStatus, 'confirmed');
   assert.equal(metadata.toStatus, 'refunded');
-  assert.equal(metadata.effect, 'deducts_points_and_records_refund_ledger');
+  assert.equal(metadata.effect, 'claws_back_unused_points_holds_spent_and_records_refund_ledger');
   assert.equal(metadata.note, 'استرداد موثق للاختبار');
 
   // Notification resend: failed only, reasoned, effect-audited; sent never.
@@ -216,7 +216,7 @@ test('UI and servers use exact action capabilities and visible effects', () => {
   assert.match(app, /const canManageFeeTiers = !isSupport && hasAnyCapability\(\['fees\.tiers'\]\)/);
   assert.match(app, /const canManagePointPurchases = !isSupport && hasAnyCapability\(\['points\.manage'\]\)/);
   assert.match(app, /الإشعار اللي وصل قبل كده مش هيتبعت تاني/);
-  assert.match(app, /لو النقاط لسه موجودة هتتخصم/);
+  assert.match(app, /غير المستخدم هيتخصم، والمستخدم هيبقى معلّقًا/);
   assert.match(app, /id="fee-tier-reason"/);
   for (const source of [node, worker]) {
     assert.match(source, /action === 'refund_fee' \? 'fees\.adjust'/);
