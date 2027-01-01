@@ -799,7 +799,7 @@ function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {
     .sort((a, b) => a.minFare - b.minFare);
   const index = sorted.findIndex((t, i) => amount >= t.minFare && (t.maxFare === null
     || amount <= t.maxFare
-    || (sorted[i + 1] && sorted[i + 1].minFare === t.maxFare + 1 && amount < sorted[i + 1].minFare && amount <= 200)));
+    || (sorted[i + 1] && sorted[i + 1].minFare === t.maxFare + 1 && amount < sorted[i + 1].minFare && (t.maxFare > 200 || amount <= 200))));
   return index === -1 ? null : money(sorted[index].fee);
 }
 function feeTierUnavailableMessage(fare) {
@@ -1376,7 +1376,7 @@ const METADATA_DROP_KEYS = new Set([
   'password', 'passwordhash', 'token', 'accesstoken', 'refreshtoken',
   'pushtoken', 'devicetoken', 'secret', 'authorization', 'cookie',
   'session', 'sessionid', 'sessiontokenhash', 'tokenhash', 'codehash',
-  'codesalt', 'codeciphertext', 'deliverycode', 'couponcode', 'code',
+  'codesalt', 'codeciphertext', 'deliverycode', 'couponcode', 'code', 'coupon',
   'phone', 'phonee164', 'phonenumber', 'passengerphone', 'recipientphone',
   'email', 'address', 'pickupaddress', 'dropoffaddress', 'name',
   'customername', 'captainname', 'username', 'passengername',

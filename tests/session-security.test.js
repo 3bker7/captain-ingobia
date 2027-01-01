@@ -374,14 +374,23 @@ test('frontend logout: no silent success, Keystore deletion awaited everywhere, 
     (app.match(/clearSessionLocal\(\)/g) || []).length - 1,
     'every clearSessionLocal call site awaits clear');
   assert.doesNotMatch(app, /^\s*clearSessionLocal\(\);/m, 'no un-awaited clearSessionLocal call');
-  // Logout: native refresh presented, failure stays signed in with an
-  // explicit message, never the old catch-and-clear silent success.
+  // Logout: native refresh presented; transient failure signs out
+  // locally with a tombstone, never silent session resurrection.
   const logout = app.slice(app.indexOf("if (action === 'logout')"), app.indexOf("if (action === 'search-places')"));
   assert.match(logout, /body: isNativeClient\(\) \? \{ refreshToken: state\.refreshToken \|\| '' \} : \{\}/);
   assert.doesNotMatch(logout, /api\('\/api\/auth\/logout'[^)]*\)\.catch\(\(\) => \{\}\)/, 'logout API failure not swallowed');
-  assert.match(logout, /ما قدرناش نسجل خروجك دلوقتي؛ لسه مسجل دخولك\. تحقق من الإنترنت وجرّب تاني\./);
-  assert.ok(logout.indexOf('لسه مسجل دخولك') < logout.indexOf('await clearSessionLocal()'),
-    'failure returns before any local clear');
+  // Owner defect 2027-01-01: transient failure must not trap the user
+  // signed in. Failure tombstones a pending server logout, clears
+  // locally, and boot finishes the server logout before any restore.
+  assert.doesNotMatch(logout, /لسه مسجل دخولك/);
+  assert.match(logout, /safeStorageSet\(LOGOUT_PENDING_KEY, '1'\)/);
+  assert.ok(logout.indexOf('LOGOUT_PENDING_KEY') < logout.indexOf('await clearSessionLocal()'),
+    'tombstone set before local clear');
+  assert.match(app, /path === '\/api\/auth\/logout'\)[\s\S]{0,200}service_unavailable/, 'logout gets one quiet transient retry');
+  const boot = app.slice(app.indexOf('async function boot()'), app.indexOf('async function loadMe'));
+  assert.ok(boot.indexOf('LOGOUT_PENDING_KEY') < boot.indexOf('loadMe({ retries: 2 })'),
+    'pending logout finishes before session restore');
+  assert.match(app, /user: safeStorageGet\(LOGOUT_PENDING_KEY\) \? null : cachedProfile/, 'no signed-in paint after pending logout');
   assert.match(logout, /خرجت من حسابك، لكن تعذر حذف جلسة الجهاز من التخزين الآمن/);
   assert.match(app, /اتحذف حسابك، لكن تعذر حذف جلسة الجهاز من التخزين الآمن/, 'delete-account surfaces Keystore failure');
   assert.match(app, /انتهت الجلسة، لكن تعذر حذفها من التخزين الآمن على الجهاز/, 'refresh-rejected surfaces Keystore failure');

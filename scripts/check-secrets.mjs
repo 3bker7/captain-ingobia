@@ -18,7 +18,7 @@ const root = path.resolve(process.argv[2] || path.join(path.dirname(fileURLToPat
 // copy of public/, build output, dependencies and the shipped APK.
 const SKIP_DIRS = new Set(['node_modules', '.git']);
 const SKIP_PATHS = new Set([
-  'public/assets', 'public/download', 'android/app/src/main/assets/public',
+  'public/download', 'android/app/src/main/assets/public',
   'backups', 'data', 'android/app/build',
 ]);
 const SKIP_FILES = new Set(['package-lock.json']);
@@ -43,6 +43,9 @@ const RULES = [
   ['google-api-key', /\bAIza[0-9A-Za-z_-]{30,}\b/],
   ['jwt', /\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}\b/],
   ['bearer-credential', /\bBearer\s+[A-Za-z0-9._~+/-]{30,}={0,2}\b/],
+  ['service-account-key', /"private_key"\s*:\s*"-----BEGIN [A-Z ]*PRIVATE KEY-----\\n[A-Za-z0-9+/=\\n]{40,}/],
+  ['assigned-secret', /\b(?:PASSWORD|SECRET|API_KEY|ACCESS_TOKEN)\s*[:=]\s*['"][^'"\s]{12,}['"]/],
+  ['cloudflare-token', /\b(?:cfut_|cfat_)[A-Za-z0-9_-]{20,}\b/],
 ];
 
 const findings = [];

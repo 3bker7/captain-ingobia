@@ -42,7 +42,7 @@ test('instinct journey: tap and time budgets are explicit acceptance gates', () 
     'P75 < 2.5s',
     'لا تُغلق إلا بقياس وإثبات على هاتف احمد',
   ]) assert.ok(doc.includes(gate), gate);
-  assert.match(app, /وصلني في 5 لمسات/);
+  assert.doesNotMatch(app, /وصلني في 5 لمسات/, 'owner copy audit 2027-01-01');
 });
 
 test('instinct journey: duplicate prevention and price change require approval', () => {

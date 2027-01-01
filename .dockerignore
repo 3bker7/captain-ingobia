@@ -1,0 +1,12 @@
+node_modules
+.git
+.env
+.env.*
+data
+backups
+android
+docs
+tests
+*.sqlite
+*.tar.gz
+.deploy-backup.sql

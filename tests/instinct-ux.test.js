@@ -50,9 +50,8 @@ test('instinct UX: auth fills space, step3 grouped with sticky total, rich home 
 test('instinct UX ideas: ride fast path, free accept, one support box, local admin search', () => {
   // Ride: defaults stay ready and the next actions name their destination;
   // safety confirmations are disclosed instead of a false always-5 promise.
-  assert.match(app, /وصلني في 5 لمسات/);
-  assert.match(app, /التاكسي و«أي كابتن» مختارين جاهزين/);
-  assert.match(app, /تأكيد الدبوس أو بيانات راكب الموتسيكل ممكن يزودوا لمسة للسلامة/);
+  assert.doesNotMatch(app, /وصلني في 5 لمسات/, 'owner copy audit 2027-01-01');
+  assert.doesNotMatch(app, /التاكسي و«أي كابتن» مختارين جاهزين|تأكيد الدبوس أو بيانات راكب الموتسيكل ممكن يزودوا لمسة/, 'owner copy audit');
   assert.match(app, /step === 1 \? 'كمّل للأجرة' : 'راجع وابعت'/);
   // Captain direct accept is explicitly free; negotiation names its cost.
   assert.match(app, /اقبل مجانًا بـ\$\{egp\(order\.proposedFare\)\}/);
@@ -71,6 +70,6 @@ test('instinct UX ideas: ride fast path, free accept, one support box, local adm
   // No personal-data analytics SDKs in the shipped web shell.
   const shell = app + read('public/index.html') + read('public/sw.js');
   assert.doesNotMatch(shell, /google-analytics|googletagmanager|gtag\(|mixpanel|posthog|segment\.io/i);
-  assert.match(css, /\.ride-fast-path\{margin:0 0 14px\}/);
+  assert.doesNotMatch(app, /ride-fast-path|وصلني في 5 لمسات/, 'owner copy audit: fast-path card removed');
   assert.match(css, /\.support-quick-label\{display:block/);
 });

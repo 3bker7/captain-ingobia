@@ -68,6 +68,8 @@ async function verifyFirebaseGoogleIdToken(idToken, options = {}) {
   if (parts.length !== 3) throw authError();
   const header = decodeJson(parts[0]);
   const payload = decodeJson(parts[1]);
+  if (!header || typeof header !== 'object' || Array.isArray(header)
+    || !payload || typeof payload !== 'object' || Array.isArray(payload)) throw authError();
   if (header.alg !== 'RS256' || !header.kid) throw authError();
   if (payload.aud !== projectId) throw authError();
   if (payload.iss !== `https://securetoken.google.com/${projectId}`) throw authError();

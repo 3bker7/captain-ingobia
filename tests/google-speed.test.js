@@ -10,7 +10,7 @@ const googleAuth = fs.readFileSync(path.join(root, 'public/google-auth.js'), 'ut
 const workerSource = fs.readFileSync(path.join(root, 'worker/src/index.js'), 'utf8');
 
 test('Google return starts config in parallel and does not block account on orders', () => {
-  assert.match(app, /const googleReturn = readGooglePending\(\) \? consumeGoogleRedirect\(\)/);
+  assert.match(app, /const googleReturn = readGooglePending\(\) && !safeStorageGet\(LOGOUT_PENDING_KEY\) \? consumeGoogleRedirect\(\)/);
   assert.match(app, /const configPromise = api\('\/api\/config'\)/);
   assert.match(app, /loadOrders\(\)\.then\(\(\) => render\(false\)\)/);
   assert.doesNotMatch(app, /clearGooglePending\(\);\s*try \{ await loadOrders/);

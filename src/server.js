@@ -669,10 +669,11 @@ function hashPassword(password) {
   return `scrypt:${salt}:${hash}`;
 }
 function verifyPassword(password, stored) {
-  const [, salt, expected] = String(stored || '').split(':');
-  if (!salt || !expected) return false;
+  const [scheme, salt, expected] = String(stored || '').split(':');
+  if (scheme !== 'scrypt' || !salt || !/^[0-9a-f]{128}$/i.test(expected || '')) return false;
   const actual = crypto.scryptSync(String(password), salt, 64);
-  return crypto.timingSafeEqual(actual, Buffer.from(expected, 'hex'));
+  const expectedBuf = Buffer.from(expected, 'hex');
+  return actual.length === expectedBuf.length && crypto.timingSafeEqual(actual, expectedBuf);
 }
 function referralCode() {
   return `ING-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
@@ -2015,8 +2016,9 @@ function createApp(options = {}) {
     const roleCompletedOrders = effectiveRole === 'captain' ? completed : customerCompleted;
     const assigned = one('SELECT COUNT(*) c FROM orders WHERE captain_id=?', userId).c;
     const createdOrders = one('SELECT COUNT(*) c FROM orders WHERE customer_id=?', userId).c;
-    const selfCancellations = one("SELECT COUNT(*) c FROM orders WHERE cancelled_by=? AND status='cancelled'", userId).c;
-    const lateCancellations = one("SELECT COUNT(*) c FROM orders WHERE cancelled_by=? AND status='cancelled' AND captain_id IS NOT NULL", userId).c;
+    const partyCol = effectiveRole === 'captain' ? 'captain_id' : 'customer_id';
+    const selfCancellations = one(`SELECT COUNT(*) c FROM orders WHERE cancelled_by=? AND ${partyCol}=? AND status='cancelled'`, userId, userId).c;
+    const lateCancellations = one(`SELECT COUNT(*) c FROM orders WHERE cancelled_by=? AND ${partyCol}=? AND status='cancelled' AND captain_id IS NOT NULL`, userId, userId).c;
     const cancelled = one("SELECT COUNT(*) c FROM orders WHERE captain_id=? AND status='cancelled'", userId).c;
     const counterpartyRows = effectiveRole === 'captain'
       ? all("SELECT customer_id counterparty, COUNT(*) c FROM orders WHERE captain_id=? AND status='completed' GROUP BY customer_id", userId)
@@ -2102,8 +2104,10 @@ function createApp(options = {}) {
         (SELECT COUNT(*) FROM orders WHERE customer_id=u.id AND status='completed') customer_completed,
         (SELECT COUNT(*) FROM orders WHERE captain_id=u.id) assigned,
         (SELECT COUNT(*) FROM orders WHERE customer_id=u.id) created_orders,
-        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND status='cancelled') self_cancelled,
-        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND status='cancelled' AND captain_id IS NOT NULL) late_cancelled,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND captain_id=u.id AND status='cancelled') captain_self_cancelled,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND customer_id=u.id AND status='cancelled') customer_self_cancelled,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND captain_id=u.id AND status='cancelled') captain_late_cancelled,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND customer_id=u.id AND status='cancelled' AND captain_id IS NOT NULL) customer_late_cancelled,
         (SELECT COUNT(*) FROM complaints WHERE against_id=u.id AND status='proven') proven_complaints,
         (SELECT COUNT(*) FROM trust_incidents WHERE user_id=u.id AND status IN ('reported','under_review')) pending_incidents,
         (SELECT COUNT(*) FROM audit_log WHERE actor_id=u.id AND entity='order' AND action LIKE 'status:%') stage_transitions
@@ -2164,7 +2168,8 @@ function createApp(options = {}) {
       const timed = role === 'captain' ? (timedById.get(user.id) || { timed: 0, on_time: 0 }) : { timed: 0, on_time: 0 };
       const recent = recentByRole[role].get(user.id) || {};
       const roleCompletedOrders = role === 'captain' ? (core.completed || 0) : (core.customer_completed || 0);
-      const denominator = roleCompletedOrders + (core.self_cancelled || 0);
+      const selfCancelled = role === 'captain' ? (core.captain_self_cancelled || 0) : (core.customer_self_cancelled || 0);
+      const denominator = roleCompletedOrders + selfCancelled;
       result.set(key, {
         completedOrders: core.completed || 0, customerCompletedOrders: core.customer_completed || 0,
         roleCompletedOrders, effectiveCompletedOrders: Math.round(effectiveCompletedOrders * 100) / 100,
@@ -2174,8 +2179,8 @@ function createApp(options = {}) {
         averageRating: ratingsCount ? Math.round((rawRatingSum / ratingsCount) * 100) / 100 : 0,
         ratingsCount, effectiveRatingsCount: Math.round(weightedRating.count * 100) / 100,
         ratingSum: Math.round(weightedRating.sum * 100) / 100, distinctRaters: userRatingRows.length,
-        selfCancellations: core.self_cancelled || 0, lateCancellations: core.late_cancelled || 0,
-        cancellationRate: denominator ? (core.self_cancelled || 0) / denominator : 0,
+        selfCancellations: selfCancelled, lateCancellations: role === 'captain' ? (core.captain_late_cancelled || 0) : (core.customer_late_cancelled || 0),
+        cancellationRate: denominator ? selfCancelled / denominator : 0,
         timedOrders: timed.timed || 0, onTimeOrders: timed.on_time || 0,
         lateOrders: (timed.timed || 0) - (timed.on_time || 0),
         onTimeRate: timed.timed ? timed.on_time / timed.timed : null,

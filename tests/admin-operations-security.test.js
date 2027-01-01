@@ -187,14 +187,14 @@ for (const kind of ['node', 'worker']) {
     assert.equal(r.data.coupon.amount, 10);
     assert.equal(r.data.coupon.active, false);
     const created = JSON.parse(s.auditRows('coupon', 'created')[0].metadata);
-    assert.equal(created.coupon, 'OPS10');
+    assert.equal(created.coupon, undefined, 'coupon code scrubbed from audit metadata (full audit 2027-01-01)');
     const updated = JSON.parse(s.auditRows('coupon', 'updated')[0].metadata);
-    assert.equal(updated.coupon, 'OPS10');
+    assert.equal(updated.coupon, undefined);
     assert.equal(updated.before.amount, 10);
     r = await s.req(`/api/admin/coupons/${couponId}`, { method: 'DELETE', token: s.admin.token });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     const deleted = JSON.parse(s.auditRows('coupon', 'deleted')[0].metadata);
-    assert.equal(deleted.coupon, 'OPS10');
+    assert.equal(deleted.coupon, undefined);
   });
 }
 

@@ -213,7 +213,7 @@ test('legal copy: deletion blockers, cancellation stages, captain documents', as
     'طلب متنازع عليه', 'لا تخصم مبلغ إلغاء تلقائيًا',
     'عدم حضور العميل أو الكابتن',
     // captain documents named + responsibility
-    'بطاقة الهوية الشخصية', 'رخصة القيادة', 'رخصة الوسيلة (المركبة)', 'صورة الوسيلة (المركبة)',
+    'بطاقة الهوية: وجه وظهر', 'صور شخصية: وجه وجانبين', 'رخصة القيادة ورخصة الوسيلة وصورة الوسيلة',
     'اعتماد المنصة ليس بديلًا عن أي ترخيص أو تأمين يطلبه القانون',
     // gate error adopts consent state in the UI
     'legal_consent_required',

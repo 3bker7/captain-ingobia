@@ -54,7 +54,7 @@ test('toast small, closable, auto-dismisses, soft error colours', () => {
   assert.match(app, /safeKind === 'error' \? 6000 : 3500/);
 });
 test('transient 5xx retries once for safe requests only', () => {
-  assert.match(app, /safeRetry = \(!options\.method \|\| options\.method === 'GET' \|\| path === '\/api\/me\/active-role'\)/);
+  assert.match(app, /safeRetry = \(!options\.method \|\| options\.method === 'GET' \|\| path === '\/api\/me\/active-role' \|\| path === '\/api\/auth\/logout'\)/);
   assert.match(app, /noTransientRetry: true/);
   assert.match(app, /مش متأكدين العملية وصلت ولا لأ؛ راجع الحالة قبل ما تعيدها/);
 });

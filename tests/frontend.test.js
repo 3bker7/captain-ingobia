@@ -127,7 +127,7 @@ test('mobile audit: clear hierarchy, custom fare, collapsed optional ride fields
   assert.match(index, /skip-link/);
   assert.doesNotMatch(index, /id="app" aria-live/);
   assert.match(app, /id="main-content" tabindex="-1"/);
-  assert.match(app, /home-assurance/);
+  assert.doesNotMatch(app, /home-assurance|home-search-hint/, 'owner copy audit: no repeated home explanation');
   assert.doesNotMatch(app, /trust-card/);
   assert.match(app, /أكتر من 105 ج/);
   assert.match(css, /\.fare-chips \.fare-other\{grid-column:span 2/);
@@ -295,7 +295,7 @@ test('auth is Google-only: role choice then Google, completion inside by role', 
     assert.match(backend, /\/api\/auth\/login/);
     assert.match(backend, /\/api\/auth\/register/);
   }
-  for (const copy of ['كمّل بياناتك', 'عنوانك الأساسي', 'كمّل بيانات الكابتن', 'وسيلة النقل', 'رقم اللوحة', 'مستندات التحقق', 'حفظ وكمّل طلبك', 'عندك حساب؟ اختر نفس نوع الحساب وكمل']) {
+  for (const copy of ['كمّل بياناتك', 'عنوانك الأساسي', 'كمّل بيانات الكابتن', 'وسيلة النقل', 'رقم اللوحة', 'مستندات التحقق', 'حفظ وكمّل طلبك', 'الدخول بـGoogle بس، ومش هنشوف كلمة مرورك']) {
     assert.ok(app.includes(copy), `missing completion copy ${copy}`);
   }
   assert.match(app, /profileIncomplete\(result\.user\)/);

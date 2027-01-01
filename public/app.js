@@ -420,6 +420,13 @@ if (!isNativeClient()) {
   safeStorageRemove(REFRESH_TOKEN_KEY);
 }
 const PROFILE_CACHE_KEY = 'ingobia_profile_cache';
+// Owner defect 2027-01-01: one transient 5xx/timeout made logout fail
+// and trapped the user signed in. Logout is idempotent server-side, so
+// api() retries it once; if it still fails we sign out locally and set
+// this tombstone: boot must finish the server logout (the HttpOnly
+// cookie is still there to present) BEFORE any session restore, so the
+// account can never silently come back. A fresh sign-in clears it.
+const LOGOUT_PENDING_KEY = 'ingobia_logout_pending';
 // Instant-restore paint only, never a credential: 24h TTL so a shared or
 // revoked device does not keep showing a name/balance indefinitely. The
 // session itself (HttpOnly cookie / Keystore) is unaffected; after the TTL
@@ -485,14 +492,14 @@ const canResumeCreate = Boolean(createResume && savedDraft
   && (cachedProfile?.role === 'customer'
     || (!cachedProfile && !safeStorageGet('ingobia_token'))));
 const state = {
-  token: safeStorageGet('ingobia_token') || '',
+  token: safeStorageGet(LOGOUT_PENDING_KEY) ? '' : (safeStorageGet('ingobia_token') || ''),
   // Native only, loaded from the Keystore at boot; always '' on the web.
   refreshToken: '',
   apiBase: window.CAPTAIN_INGOBIA_API_BASE || '', // api-config.js is authoritative; stale overrides are cleared there
   // Instant restore: the cached profile paints immediately on boot, then
   // /api/me validates in the background. A network/5xx failure never
   // signs the user out (see loadMe/refreshSession).
-  user: cachedProfile, points: null, notifications: [], unreadNotifications: 0, config: null,
+  user: safeStorageGet(LOGOUT_PENDING_KEY) ? null : cachedProfile, points: null, notifications: [], unreadNotifications: 0, config: null,
   sessions: null, sessionsLoading: false, sessionsError: '',
   supportThreads: null, supportThread: null, supportMessages: [], supportCannedReplies: [],
   supportLoading: false, supportError: '', supportQuery: '', supportStatusFilter: 'all',
@@ -810,8 +817,8 @@ function themeChoiceCard() {
   }).join('');
   const note = themePersistFailed
     ? 'مش قادرين نحفظ اختيارك على الجهاز ده، فهيتطبق لحد ما تقفل الصفحة بس.'
-    : '«حسب التليفون» بيتبع وضع جهازك تلقائيًا. اختيارك بيتحفظ على الجهاز ده.';
-  return `<section class="menu-card profile-group theme-choice"><h2>الشكل</h2><div class="theme-choice-row" role="group" aria-label="الشكل">${options}</div><small>${note}</small></section>`;
+    : '';
+  return `<section class="menu-card profile-group theme-choice"><h2>الشكل</h2><div class="theme-choice-row" role="group" aria-label="الشكل">${options}</div>${note ? `<small>${note}</small>` : ''}</section>`;
 }
 const systemThemeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
 const onSystemThemeChange = () => {
@@ -1000,6 +1007,7 @@ function loadMeRetryDelayMs(error, attempt) {
   return 500 * (attempt + 1) ** 2;
 }
 async function persistAuthTokens(data) {
+  if (data?.token || data?.user) safeStorageRemove(LOGOUT_PENDING_KEY);
   let persisted = true;
   if (data?.token) { state.token = data.token; persisted = safeStorageSet('ingobia_token', state.token) && persisted; }
   if (data?.refreshToken && isNativeClient()) {
@@ -1280,7 +1288,7 @@ async function api(path, options = {}) {
     return await apiOnce(path, options);
   } catch (error) {
     // One quiet retry for safe requests on transient 5xx (owner 2027-01-01).
-    const safeRetry = (!options.method || options.method === 'GET' || path === '/api/me/active-role')
+    const safeRetry = (!options.method || options.method === 'GET' || path === '/api/me/active-role' || path === '/api/auth/logout')
       && (error?.status >= 500 || error?.code === 'service_unavailable');
     if (safeRetry && !options.noTransientRetry) {
       await delay(700);
@@ -2149,7 +2157,13 @@ async function boot() {
     // Returning state is already rendered above. Start Firebase consumption
     // and config in parallel; neither waits for the other.
     await restoreNativeRefreshToken();
-    const googleReturn = readGooglePending() ? consumeGoogleRedirect() : Promise.resolve();
+    if (safeStorageGet(LOGOUT_PENDING_KEY)) {
+      // Finish a pending server logout first; never restore the old
+      // session. Local credentials go regardless of the answer.
+      try { await apiOnce('/api/auth/logout', { method: 'POST', body: isNativeClient() ? { refreshToken: state.refreshToken || '' } : {} }); safeStorageRemove(LOGOUT_PENDING_KEY); } catch { /* stay guest, retry next boot */ }
+      await clearSessionLocal();
+    }
+    const googleReturn = readGooglePending() && !safeStorageGet(LOGOUT_PENDING_KEY) ? consumeGoogleRedirect() : Promise.resolve();
     const configPromise = api('/api/config');
     await googleReturn;
     const hasStoredSession = Boolean(state.token || state.refreshToken || state.user);
@@ -3066,13 +3080,11 @@ function homeCustomer() {
       <button type="button" class="search-clear" data-action="clear-home-search" aria-label="مسح البحث" title="مسح البحث" ${state.homeQuery ? '' : 'hidden'}><span aria-hidden="true">×</span><span class="sr-only">مسح البحث</span></button>
       <button type="submit" class="btn small-btn">اطلب</button>
     </form>
-    <p class="home-search-hint">اكتب احتياجك واضغط «اطلب» أو Enter، وهنبدأ «اشتريلي» وهو مكتوب جاهز.</p>
     <section class="hero-actions three" aria-label="خدمات انجوبيا">
       <button class="hero-action hero-ride" data-action="start-ride">${icon('car')}<b>وصلني</b><small>تاكسي وعربية وميكروباص وموتسيكل</small></button>
       <button class="hero-action" data-action="start-purchase">${icon('bag')}<b>اشتريلي</b><small>كابتن يشتري لك</small></button>
       <button class="hero-action" data-action="start-delivery">${icon('box')}<b>وصّل حاجة</b><small>استلام وتوصيل من مكان لمكان</small></button>
     </section>
-    <p class="home-assurance">${icon('shield')}<span>أنت تختار الكابتن والأجرة · إلغاء بسبب حقيقي قبل الشراء أو الاستلام أو الركوب</span></p>
     ${onboardingCard()}
     <section>${sectionHead('محتاج إيه؟')}<div class="shortcut-row">${shortcuts.map(([ic, label, patch]) => `
       <button class="shortcut" data-action="shortcut" data-patch='${esc(JSON.stringify(patch))}'>${icon(ic)}<span>${label}</span></button>`).join('')}</div></section>
@@ -3293,7 +3305,6 @@ function authView() {
   return `<section class="auth-wrap" aria-labelledby="auth-title">
     <div class="auth-intro">
       <h1 id="auth-title">${state.pendingCreate ? 'خطوة أخيرة لطلبك' : 'أهلًا بيك في انجوبيا'}</h1>
-      <p>دي خدمات انجوبيا، وبعدها اختر هتستخدمها إزاي وكمل بحساب Google.</p>
     </div>
     <ul class="auth-services" aria-label="خدمات انجوبيا">
       <li>${icon('car')}<b>وصلني</b><small>مشاوير ركاب</small></li>
@@ -3305,14 +3316,14 @@ function authView() {
     ${['returning','exchanging'].includes(state.googleAuthState) ? '<p class="one-line" role="status">رجعت من Google، بنكمل دخولك لحسابك…</p>' : ''}
     ${roleChoice()}
     ${googleButton()}
-    <p class="auth-returning">الدخول بـGoogle بس، ومش هنشوف كلمة مرورك. عندك حساب؟ اختر نفس نوع الحساب وكمل.</p>
+    <p class="auth-returning">الدخول بـGoogle بس، ومش هنشوف كلمة مرورك.</p>
     <p class="auth-legal">بالمتابعة أنت موافق على ${legal} و<a href="/privacy" data-view="privacy">سياسة الخصوصية</a>.</p>
     <ul class="auth-benefits" aria-label="${isCaptain ? 'مزايا الكابتن' : 'مزايا انجوبيا'}">
       ${benefits.map(([ic, text]) => `<li>${icon(ic)}<span>${text}</span></li>`).join('')}
     </ul>
     <details class="auth-appeal" ${/موقوف/.test(state.googleAuthError || '') || state.banAppealDraft.identifier || state.banAppealDraft.body || state.banAppealMessage ? 'open' : ''}>
       <summary>حسابك موقوف؟ قدّم اعتراض</summary>
-      <p class="one-line">الاعتراض بيثبت إن الحساب حسابك الأول، وبعدها خدمة العملاء تراجع سبب الإيقاف. مفيش وعد بموعد أو نتيجة.</p>
+      <p class="one-line">اكتب اعتراضك وهنراجعه.</p>
       ${state.banAppealMessage ? `<p class="one-line" role="status">${esc(state.banAppealMessage)}</p>` : ''}
       <form id="ban-appeal-form">
         <div><label for="appeal-identifier">رقم الهاتف أو البريد</label>
@@ -3411,7 +3422,6 @@ function createOrderView() {
     <div class="create-head"><button class="icon-btn" data-action="create-back" aria-label="رجوع" title="رجوع">${icon('chevronBack')}<span class="sr-only">رجوع</span></button>
       <div><small>${isRide ? 'وصلني جديد' : 'طلب جديد'} · ${step} من 3</small><h1>${titles[step - 1]}</h1></div></div>
     <ol class="step-progress" aria-label="خطوة ${step} من 3: ${titles[step - 1]}">${titles.map((title, index) => { const n = index + 1; return `<li class="${n < step ? 'done' : n === step ? 'current' : ''}" ${n === step ? 'aria-current="step"' : ''}><span class="step-bar" aria-hidden="true"></span><small>${n}. ${title}</small></li>`; }).join('')}</ol>
-    ${isRide && step === 1 && !state.reorderReview ? `<div class="notice-card compact ride-fast-path" role="status"><b>وصلني في 5 لمسات</b><p>وصلني ← اكتب مكانين ← كمّل ← اختر الأجرة ← راجع وابعت. التاكسي و«أي كابتن» مختارين جاهزين؛ غيّرهم بس لو محتاج. تأكيد الدبوس أو بيانات راكب الموتسيكل ممكن يزودوا لمسة للسلامة.</p></div>` : ''}
     ${state.reorderReview ? `<div class="notice-card compact reorder-review" role="status"><b>طلب سابق للمراجعة</b><p>راجع الموقع وأكّد الدبوس بنفسك، وبعدين اكتب ${isPurchase ? 'حد مبلغ المشتريات والأجرة' : 'الأجرة'} من جديد. الأجرة والحد وبيانات ${isRide ? 'الراكب' : 'المستلم'} القديمة ما اتنقلتش.</p></div>` : ''}
     <form id="order-form" novalidate>
       <section class="form-card step-panel ${step === 1 ? '' : 'hidden'}" data-step="1">
@@ -3884,7 +3894,7 @@ function activityRankCard(person = state.user, compact = false) {
   return `<section class="activity-rank ${compact ? 'compact' : ''}" aria-label="مستوى النشاط">
     <div class="activity-rank-head"><span>${icon('star')} مستوى النشاط</span><b>${esc(rank.label)}</b>
     ${rank.activityBadge ? `<span class="trust-chip">${esc(rank.activityBadge.label)}</span>` : ''}</div>
-    <div class="activity-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${rank.progressPercent}" aria-label="تقدم مستوى النشاط"><span style="width:${rank.progressPercent}%"></span></div>
+    <div class="activity-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(rank.progressPercent) || 0))}" aria-label="تقدم مستوى النشاط"><span style="width:${Math.max(0, Math.min(100, Number(rank.progressPercent) || 0))}%"></span></div>
     <p>${rank.completedOrders} طلب مكتمل · ${next}. المستوى محفوظ ولا يُشترى، ولا يؤثر في الأجرة أو الرسوم أو الأولوية أو الثقة.</p>
   </section>`;
 }
@@ -4565,8 +4575,8 @@ function safeProfilePhotoSrc(value) {
   return '';
 }
 function captainAvatarHtml(person, name = '', sizeClass = '') {
-  const photo = person?.profilePhoto || person?.profilePhotoDataUrlVisibility === 'hidden'
-    ? '' : safeProfilePhotoSrc(person?.profilePhoto || person?.profilePhotoDataUrl);
+  const photoHidden = person?.profilePhotoVisibility === 'hidden' || person?.profilePhotoDataUrlVisibility === 'hidden';
+  const photo = photoHidden ? '' : safeProfilePhotoSrc(person?.profilePhoto || person?.profilePhotoDataUrl);
   if (photo) {
     return `<span class="avatar avatar-photo ${sizeClass}"><img src="${esc(photo)}" alt="صورة الكابتن ${esc(name || '')}" loading="lazy" decoding="async"></span>`;
   }
@@ -5040,15 +5050,15 @@ function profileView() {
       state.user.role === 'support' ? 'شكاوى ونزاعات' : state.user.role === 'developer' ? 'تقارير وتدقيق وحالة الخدمات' : 'تحقق وشكاوى ورسوم'),
     support: () => PRIVILEGED_ROLES.includes(state.user.role)
       ? menuRow('support', 'headset', 'شات خدمة العملاء', 'صندوق محادثات العملاء والكباتن')
-      : menuRow('support', 'headset', 'خدمة العملاء', 'محادثة مع فريقنا'),
+      : menuRow('support', 'headset', 'خدمة العملاء'),
     notifications: () => menuRow('notifications', 'bell', 'الإشعارات',
       state.unreadNotifications ? `${state.unreadNotifications} جديدة` : ''),
-    sessions: () => menuRow('sessions', 'shield', 'جلسات الدخول', 'الأجهزة المسجلة دخولك'),
+    sessions: () => menuRow('sessions', 'shield', 'جلسات الدخول'),
     myComplaints: () => menuRow('myComplaints', 'alert', 'شكاواي'),
     myTrust: () => menuRow('myTrust', 'shield', 'الثقة'),
     helpPolicies: () => menuRow('helpPolicies', 'shield', 'المساعدة والسياسات',
       state.user.role === 'customer' ? 'الخصوصية والبنود ودليل الكباتن' : ''),
-    exportData: () => `<button class="menu-row" data-action="export-my-data">${icon('download')}<span><b>تنزيل بياناتي</b><small>نسخة من بيانات حسابك</small></span>${icon('chevron')}</button>`,
+    exportData: () => `<button class="menu-row" data-action="export-my-data">${icon('download')}<span><b>تنزيل بياناتي</b></span>${icon('chevron')}</button>`,
   };
   const renderRows = (keys) => keys.filter((key) => hasAccountSection(key) && rows[key])
     .map((key) => rows[key]()).join('');
@@ -5066,7 +5076,7 @@ function profileView() {
     const all = renderRows(accountSections());
     groups = all ? `<section class="menu-card profile-group">${all}</section>` : '';
     if (['admin', 'developer'].includes(state.user.role)) {
-      groups += `<section class="menu-card profile-group"><h2>شغل الإدارة</h2>${menuRow('captainApplications', 'user', 'طلبات توظيف كابتن', 'راجع المتقدمين وصورهم واعتمدهم')}${menuRow('orders', 'orders', 'كل الطلبات', 'طلبات كل العملاء والكباتن')}</section>`;
+      groups += `<section class="menu-card profile-group"><h2>شغل الإدارة</h2>${menuRow('captainApplications', 'user', 'طلبات توظيف كابتن')}${menuRow('orders', 'orders', 'كل الطلبات')}</section>`;
     }
   }
   return `<section class="profile-head"><span class="avatar large">${esc(state.user.name.trim().charAt(0))}</span>
@@ -7877,13 +7887,13 @@ function captainGuideView() {
     <p>يوضح هذا الدليل طريقة العمل في انجوبيا من التسجيل حتى تأكيد التسليم أو الوصول والتقييم.</p>
     <h2>1. إنشاء الحساب والتحقق</h2>
     <p>اختر حساب كابتن عند التسجيل، ثم أضف رقم هاتفك ووسيلة النقل ورقم اللوحة إن وجد وبيانات التحقق المطلوبة من حسابك. لا تظهر الطلبات المتاحة إلا بعد اعتماد التحقق.</p>
-    <p>المستندات المطلوبة للتحقق أربعة:</p>
+    <p>المستندات المطلوبة للتحقق:</p>
     <ul>
-      <li>بطاقة الهوية الشخصية.</li>
-      <li>رخصة القيادة.</li>
-      <li>رخصة الوسيلة (المركبة).</li>
-      <li>صورة الوسيلة (المركبة).</li>
+      <li>بطاقة الهوية: وجه وظهر.</li>
+      <li>صور شخصية: وجه وجانبين.</li>
+      <li>رخصة القيادة ورخصة الوسيلة وصورة الوسيلة.</li>
     </ul>
+    <p>صورة البروفايل اختيارية، وتقدر تخليها ظاهرة للعميل أو مخفية.</p>
     <p>لو رفع صور المستندات مش متاح في حسابك، اكتب رقم مستند التحقق والإدارة هتراجع بياناتك قبل الاعتماد. لازم المستندات تكون سارية وواضحة ومطابقة لبياناتك ووسيلتك المسجلة، وتجددها قبل انتهائها أو عند تغيير الوسيلة أو اللوحة؛ وقد يتوقف اعتمادك حتى مراجعة المستند الجديد. لو انتهى مستند مطلوب، هتتوقف الطلبات الجديدة لحد ما تجدده ويُعتمد، والطلب المسند ليك والجاري فعلًا بيكمل لحد التسليم أو الوصول. مراجعة انجوبيا للمستندات واعتمادها لا تعفيك من مسؤوليتك القانونية: أنت المسؤول عن امتلاك رخصة القيادة ورخصة الوسيلة والتصاريح والتأمين اللازمين قانونًا لعملك ونقل الركاب، وعن سلامة الوسيلة وصيانتها، واعتماد المنصة ليس بديلًا عن أي ترخيص أو تأمين يطلبه القانون.</p>
     <h2>2. استقبال الطلبات</h2>
     <p>يعرض كل طلب الغرض ومكان الشراء أو الاستلام وعنوان التوصيل وحد مبلغ المشتريات الذي أذن به العميل وأجرة العميل المقترحة. ويعرض المشوار مكان الركوب والوجهة وعدد الركاب وتفضيل السيارة ومحطات التوقف وأجرة العميل المقترحة. راجع التفاصيل والمسافة والوقت قبل القبول أو التفاوض.</p>
@@ -9408,17 +9418,16 @@ document.addEventListener('click', async (event) => {
         await api('/api/auth/logout', { method: 'POST',
           body: isNativeClient() ? { refreshToken: state.refreshToken || '' } : {} });
       } catch {
-        // Never fake a logout: on server/network failure the HttpOnly
-        // cookie / Keystore credential may still restore the account, so
-        // stay signed in, say so plainly, and let the user retry.
-        toast('ما قدرناش نسجل خروجك دلوقتي؛ لسه مسجل دخولك. تحقق من الإنترنت وجرّب تاني.');
-        return;
+        // Server unreachable after the quiet retry: sign out on this
+        // device now (owner order) and tombstone the pending server
+        // logout so boot finishes it before any restore attempt.
+        safeStorageSet(LOGOUT_PENDING_KEY, '1');
       }
       await window.ingobiaGoogleSignOut?.().catch(() => {});
       const cleared = await clearSessionLocal();
       state.savedAddresses=[]; state.recentPlaces=[]; state.geoStatus={}; state.addressPin=null; state.savedPassengers=[]; state.captainDocuments=[]; state.captainDocumentUploadsEnabled=false; state.myComplaints=[]; state.myCoupons=null; state.myReferral=null;
       clearGooglePending(); state.googleAuthState = 'idle'; googleRedirectConsumePromise = null; setView('home');
-      toast(cleared ? 'تم تسجيل الخروج'
+      toast(cleared ? (safeStorageGet(LOGOUT_PENDING_KEY) ? 'خرجت. هنقفل الجلسة أول ما الخدمة ترد.' : 'تم تسجيل الخروج')
         : 'خرجت من حسابك، لكن تعذر حذف جلسة الجهاز من التخزين الآمن. اقفل التطبيق وافتحه للتأكد.');
       return;
     }

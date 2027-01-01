@@ -13,7 +13,7 @@ test('review4 app name, compact home links, true safety copy',()=>{
  assert.match(app,/تأكيد الموقع/);assert.match(app,/موقع الاستلام متأكد/);assert.match(app,/موقع الاستلام تقريبي/);
  assert.doesNotMatch(app,/الدبابيس|الاستلام مؤكد/);
  assert.match(app,/مش هنشوف كلمة مرورك/);
- assert.match(app,/عندك حساب؟ اختر نفس نوع الحساب وكمل/);
+ assert.doesNotMatch(app,/عندك حساب؟ اختر نفس نوع الحساب وكمل/); // owner copy audit: repeated
  assert.match(app,/أكتر من 105 ج/);
  assert.match(app,/إصدار 1\.3 · 4\.7 ميجابايت · 31 ديسمبر 2026/);
 });

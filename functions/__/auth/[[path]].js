@@ -13,8 +13,10 @@ export async function onRequest(context) {
     signal: AbortSignal.timeout(30000),
   });
   const outHeaders = new Headers(response.headers);
-  outHeaders.delete('content-security-policy');
-  outHeaders.delete('x-frame-options');
+  // Firebase helper must frame same-origin only; never drop framing
+  // protection entirely (audit 2027-01-01).
+  outHeaders.set('Content-Security-Policy', "frame-ancestors 'self'");
+  outHeaders.set('X-Frame-Options', 'SAMEORIGIN');
   outHeaders.set('Cache-Control', 'no-store');
   outHeaders.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers: outHeaders });

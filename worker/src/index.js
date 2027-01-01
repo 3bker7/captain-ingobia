@@ -281,7 +281,7 @@ const METADATA_DROP_KEYS = new Set([
   'password', 'passwordhash', 'token', 'accesstoken', 'refreshtoken',
   'pushtoken', 'devicetoken', 'secret', 'authorization', 'cookie',
   'session', 'sessionid', 'sessiontokenhash', 'tokenhash', 'codehash',
-  'codesalt', 'codeciphertext', 'deliverycode', 'couponcode', 'code',
+  'codesalt', 'codeciphertext', 'deliverycode', 'couponcode', 'code', 'coupon',
   'phone', 'phonee164', 'phonenumber', 'passengerphone', 'recipientphone',
   'email', 'address', 'pickupaddress', 'dropoffaddress', 'name',
   'customername', 'captainname', 'username', 'passengername',
@@ -1990,7 +1990,7 @@ export function feeForFare(fare, tiers = DEFAULT_FEE_TIERS) {
     .sort((a, b) => a.minFare - b.minFare);
   const index = sorted.findIndex((t, i) => amount >= t.minFare && (t.maxFare === null
     || amount <= t.maxFare
-    || (sorted[i + 1] && sorted[i + 1].minFare === t.maxFare + 1 && amount < sorted[i + 1].minFare && amount <= 200)));
+    || (sorted[i + 1] && sorted[i + 1].minFare === t.maxFare + 1 && amount < sorted[i + 1].minFare && (t.maxFare > 200 || amount <= 200))));
   return index === -1 ? null : money(sorted[index].fee);
 }
 export function feeTierUnavailableMessage(fare) {
@@ -2627,6 +2627,8 @@ export async function verifyFirebaseGoogleIdToken(idToken, options = {}) {
   if (parts.length !== 3) throw googleAuthError();
   const header = decodeJwtJson(parts[0]);
   const payload = decodeJwtJson(parts[1]);
+  if (!header || typeof header !== 'object' || Array.isArray(header)
+    || !payload || typeof payload !== 'object' || Array.isArray(payload)) throw googleAuthError();
   if (header.alg !== 'RS256' || !header.kid) throw googleAuthError();
   if (payload.aud !== projectId) throw googleAuthError();
   if (payload.iss !== `https://securetoken.google.com/${projectId}`) throw googleAuthError();
@@ -4323,12 +4325,12 @@ class ApiContext {
         (SELECT COUNT(*) FROM orders WHERE customer_id=? AND status='completed') customer_completed,
         (SELECT COUNT(*) FROM orders WHERE captain_id=?) assigned,
         (SELECT COUNT(*) FROM orders WHERE customer_id=?) created_orders,
-        (SELECT COUNT(*) FROM orders WHERE cancelled_by=? AND status='cancelled') self_cancelled,
-        (SELECT COUNT(*) FROM orders WHERE cancelled_by=? AND status='cancelled' AND captain_id IS NOT NULL) late_cancelled,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=? AND ${effectiveRole === 'captain' ? 'captain_id' : 'customer_id'}=? AND status='cancelled') self_cancelled,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=? AND ${effectiveRole === 'captain' ? 'captain_id' : 'customer_id'}=? AND status='cancelled' AND captain_id IS NOT NULL) late_cancelled,
         (SELECT COUNT(*) FROM complaints WHERE against_id=? AND status='proven') proven_complaints,
         (SELECT COUNT(*) FROM trust_incidents WHERE user_id=? AND status IN ('reported','under_review')) pending_incidents,
         (SELECT COUNT(*) FROM audit_log WHERE actor_id=? AND entity='order' AND action LIKE 'status:%') stage_transitions`,
-      userId, userId, userId, userId, userId, userId, userId, userId, userId),
+      userId, userId, userId, userId, userId, userId, userId, userId, userId, userId, userId),
       effectiveRole === 'captain'
         ? this.db.all("SELECT customer_id counterparty, COUNT(*) c FROM orders WHERE captain_id=? AND status='completed' GROUP BY customer_id", userId)
         : this.db.all("SELECT captain_id counterparty, COUNT(*) c FROM orders WHERE customer_id=? AND status='completed' AND captain_id IS NOT NULL GROUP BY captain_id", userId),
@@ -4406,8 +4408,10 @@ class ApiContext {
         (SELECT COUNT(*) FROM orders WHERE customer_id=u.id AND status='completed') customer_completed,
         (SELECT COUNT(*) FROM orders WHERE captain_id=u.id) assigned,
         (SELECT COUNT(*) FROM orders WHERE customer_id=u.id) created_orders,
-        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND status='cancelled') self_cancelled,
-        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND status='cancelled' AND captain_id IS NOT NULL) late_cancelled,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND captain_id=u.id AND status='cancelled') captain_self_cancelled,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND customer_id=u.id AND status='cancelled') customer_self_cancelled,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND captain_id=u.id AND status='cancelled') captain_late_cancelled,
+        (SELECT COUNT(*) FROM orders WHERE cancelled_by=u.id AND customer_id=u.id AND status='cancelled' AND captain_id IS NOT NULL) customer_late_cancelled,
         (SELECT COUNT(*) FROM complaints WHERE against_id=u.id AND status='proven') proven_complaints,
         (SELECT COUNT(*) FROM trust_incidents WHERE user_id=u.id AND status IN ('reported','under_review')) pending_incidents,
         (SELECT COUNT(*) FROM audit_log WHERE actor_id=u.id AND entity='order' AND action LIKE 'status:%') stage_transitions
@@ -4469,7 +4473,8 @@ class ApiContext {
       const timed = role === 'captain' ? (timedById.get(user.id) || { timed: 0, on_time: 0 }) : { timed: 0, on_time: 0 };
       const recent = recentByRole[role].get(user.id) || {};
       const roleCompletedOrders = role === 'captain' ? (core.completed || 0) : (core.customer_completed || 0);
-      const denominator = roleCompletedOrders + (core.self_cancelled || 0);
+      const selfCancelled = role === 'captain' ? (core.captain_self_cancelled || 0) : (core.customer_self_cancelled || 0);
+      const denominator = roleCompletedOrders + selfCancelled;
       result.set(key, {
         completedOrders: core.completed || 0, customerCompletedOrders: core.customer_completed || 0,
         roleCompletedOrders, effectiveCompletedOrders: Math.round(effectiveCompletedOrders * 100) / 100,
@@ -4479,8 +4484,8 @@ class ApiContext {
         averageRating: ratingsCount ? Math.round((rawRatingSum / ratingsCount) * 100) / 100 : 0,
         ratingsCount, effectiveRatingsCount: Math.round(weightedRating.count * 100) / 100,
         ratingSum: Math.round(weightedRating.sum * 100) / 100, distinctRaters: userRatingRows.length,
-        selfCancellations: core.self_cancelled || 0, lateCancellations: core.late_cancelled || 0,
-        cancellationRate: denominator ? (core.self_cancelled || 0) / denominator : 0,
+        selfCancellations: selfCancelled, lateCancellations: role === 'captain' ? (core.captain_late_cancelled || 0) : (core.customer_late_cancelled || 0),
+        cancellationRate: denominator ? selfCancelled / denominator : 0,
         timedOrders: timed.timed || 0, onTimeOrders: timed.on_time || 0,
         lateOrders: (timed.timed || 0) - (timed.on_time || 0),
         onTimeRate: timed.timed ? timed.on_time / timed.timed : null,
