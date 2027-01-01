@@ -1557,11 +1557,21 @@ function createApp(options = {}) {
   // close/ban.
   const reactivateIfBanExpired = (account) => {
     if (!account || account.status !== 'suspended' || !account.ban_until
-      || Date.parse(account.ban_until) > Date.now()
       || account.closed_at || account.deleted_at) return account;
+    const banUntilMs = Date.parse(account.ban_until);
+    if (!Number.isFinite(banUntilMs)) {
+      // A corrupt ban_until proves nothing about expiry: never reactivate
+      // on NaN (NaN > now is false, which used to lift the ban). Keep the
+      // account suspended and audit once for an admin to repair.
+      if (!one("SELECT 1 x FROM audit_log WHERE entity='user' AND entity_id=? AND action='ban_until_corrupt' LIMIT 1", account.id)) {
+        audit(account.id, 'user', account.id, 'ban_until_corrupt', {});
+      }
+      return account;
+    }
+    if (banUntilMs > Date.now()) return account;
     const changed = run(
-      "UPDATE users SET status='active', ban_until=NULL, ban_reason=NULL WHERE id=? AND status='suspended' AND closed_at IS NULL AND deleted_at IS NULL",
-      account.id,
+      "UPDATE users SET status='active', ban_until=NULL, ban_reason=NULL WHERE id=? AND status='suspended' AND ban_until=? AND closed_at IS NULL AND deleted_at IS NULL",
+      account.id, account.ban_until,
     );
     if (Number(changed?.changes || 0)) {
       account.status = 'active'; account.ban_until = null; account.ban_reason = null;

@@ -1224,6 +1224,11 @@ async function apiOnce(path, options = {}) {
   return data;
 }
 let refreshSessionPromise = null;
+// Only a code that proves the session itself ended (expired/revoked) or
+// the account is banned/closed clears the local session. A 403 such as
+// origin_not_allowed rejects the request's origin, not the session, so
+// the signed-in state is kept exactly as it was.
+const SESSION_END_CODES = new Set(['authentication_required', 'session_expired', 'session_revoked', 'account_banned']);
 function refreshSession() {
   if (refreshSessionPromise) return refreshSessionPromise;
   refreshSessionPromise = (async () => {
@@ -1260,9 +1265,9 @@ function refreshSession() {
       }
     } catch (error) {
       // Revoked / banned / expired refresh is the one server answer that
-      // ends the local session. Conflict, network, timeout and 5xx keep
-      // the user signed in exactly as they were.
-      if (error?.status === 401 || error?.status === 403) {
+      // ends the local session. Conflict, origin rejection, network,
+      // timeout and 5xx keep the user signed in exactly as they were.
+      if (SESSION_END_CODES.has(error?.code)) {
         const cleared = await clearSessionLocal();
         if (!cleared) {
           try { toast('انتهت الجلسة، لكن تعذر حذفها من التخزين الآمن على الجهاز. اقفل التطبيق وافتحه للتأكد.'); } catch { /* toast unavailable during boot */ }
@@ -1317,7 +1322,7 @@ async function api(path, options = {}) {
       && (error?.status === 401 || (path === '/api/me' && error?.status === 403));
     if (!shouldRefresh) { await clearOnDefinitive401(error); throw error; }
     // One refresh + one retry. If the refresh itself fails transiently the
-    // session stays exactly as it was; only its 401/403 clears it (above).
+    // session stays exactly as it was; only a session-end code clears it.
     await refreshSession();
     try {
       return await apiOnce(path, options);
