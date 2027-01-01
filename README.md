@@ -78,7 +78,7 @@ npx cap open android
 - الواجهة الإنتاجية على `https://ingobia.pages.dev`، والـ API الإنتاجي على Cloudflare Workers + D1 في `https://captain-ingobia-api.a7med3bker.workers.dev`.
 - نسخة Node.js + SQLite ما زالت متاحة للتشغيل المحلي/الخادم الواحد، ومخطط PostgreSQL جاهز كخيار نقل مستقبلي.
 - Firebase project `captain-ingobia` مُنشأ ومربوط الإعدادات، لكن Firebase Hosting نفسه لم يُنشر بعد؛ يحتاج Firebase CLI login/deploy.
-- طبقة الدفع/الهاتف/FCM جاهزة للربط بحالات pending وwebhook موقّع وoutbox وبديل إدارة، لكن بوابة الدفع والتحقق الخارجي وFCM وGoogle Places ما زالت تحتاج حسابات ومفاتيح وتراخيص وadapter فعليًا؛ راجع `docs/PROVIDERS.md`.
+- FCM مضبوط في الإنتاج (`pushConfigured:true`، `fcm_http_v1`)، لكن وصول إشعار إلى هاتف حقيقي لم يُثبت بعد. الموقع مجاني: GPS الجهاز وبحث OpenStreetMap/Nominatim، بلا بطاقة وبلا Google Places. بوابة الدفع وSMS/التحقق الخارجي غير مربوطين بعد؛ راجع `docs/PROVIDERS.md`.
 - شراء النقاط يُسجل `pending` ولا تُضاف النقاط قبل تأكيد الدفع/الإدارة.
 - المشاوير منفذة برمجيًا، لكن تشغيل نقل الركاب تجاريًا يحتاج تراخيص وتأمينًا وتحققًا من السائق والسيارة وفق القانون المصري قبل الإطلاق. لا متاجر/مطاعم متعاقدة أو قوائم منتجات.
 - رفع صور مستندات الكابتن يظل مغلقًا حتى ضبط `CAPTAIN_DOCUMENT_UPLOADS_ENABLED=1` في بيئة الخادم بعد اعتماد سياسة الاحتفاظ والوصول؛ عند إغلاقه يظهر رقم مستند للمراجعة بدل زر رفع وهمي.
