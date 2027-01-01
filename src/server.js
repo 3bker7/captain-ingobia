@@ -620,6 +620,11 @@ function nativeTokenClient(req) {
 // theft signal and only that device session is revoked.
 const REFRESH_REUSE_GRACE_MS = 60 * 1000;
 const SESSION_IDLE_MS = 1000 * 60 * 60 * 24 * 30;
+// Short-lived access credential (2027-01-01): 15 minutes, silently rotated
+// via the HttpOnly refresh cookie (web) or Keystore refresh (Android).
+// Idle (30d) and absolute (180d) session bounds are unchanged, so the
+// account stays signed in; a stolen access token dies in minutes.
+const ACCESS_TOKEN_MS = 15 * 60 * 1000;
 const SESSION_ABSOLUTE_MS = 1000 * 60 * 60 * 24 * 180;
 const REFRESH_ABSOLUTE_MS = SESSION_ABSOLUTE_MS;
 const REFRESH_COOKIE = '__Host-ingobia_refresh';
@@ -6368,6 +6373,14 @@ function createApp(options = {}) {
     }
     if (method === 'GET' && pathname === '/api/me') {
       requireRole(user, SWITCHABLE_ROLES);
+      // One-time migration: a legacy web client presenting its old
+      // localStorage access token as Bearer gets the same credential back
+      // as the HttpOnly cookie, so purging localStorage cannot sign the
+      // account out. Native Bearer clients are untouched.
+      const presentedBearer = bearerToken(req);
+      if (presentedBearer && !nativeTokenClient(req) && sessionCookieValue(req) !== presentedBearer) {
+        res.setHeader('Set-Cookie', [sessionCookie(req, presentedBearer)]);
+      }
       return sendJson(res, 200, {
         user: publicUser(user),
         points: user.role === 'captain' ? pointState(user.id) : null,
@@ -10416,6 +10429,13 @@ function createApp(options = {}) {
     // refresh itself enforces idle + absolute before issuing anything.
     const accessExpiry = Date.parse(session.expires_at || session.last_seen_at || session.created_at);
     if (!(accessExpiry > now)) return null;
+    // Legacy sessions issued with a 30-day access expiry are clamped to the
+    // short access window on first use, so the long-lived credential does
+    // not survive the upgrade; refresh then rotates normally.
+    if (accessExpiry > now + ACCESS_TOKEN_MS) {
+      run('UPDATE sessions SET expires_at=? WHERE token_hash=?',
+        new Date(Math.min(now + ACCESS_TOKEN_MS, absoluteExpiry)).toISOString(), session.token_hash);
+    }
     if (now - Date.parse(session.last_seen_at || session.created_at) > SESSION_IDLE_MS) return null;
     let account = one('SELECT * FROM users WHERE id=?', session.user_id);
     reactivateIfBanExpired(account);
@@ -10425,8 +10445,9 @@ function createApp(options = {}) {
     }
     account = pruneExpiredRoleGrants(account);
     if (!session.last_seen_at || now - Date.parse(session.last_seen_at) > 60 * 60 * 1000) {
-      run('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?',
-        nowIso(), new Date(Math.min(now + SESSION_IDLE_MS, absoluteExpiry)).toISOString(), session.token_hash);
+      // Idle clock only: access expiry is fixed at issuance/rotation and
+      // never slides, otherwise a stolen token would renew itself.
+      run('UPDATE sessions SET last_seen_at=? WHERE token_hash=?', nowIso(), session.token_hash);
     }
     const authed = withEffectiveRole(account, session.active_role);
     authed.sessionId = session.session_id || session.token_hash.slice(0, 16);
@@ -10443,7 +10464,7 @@ function createApp(options = {}) {
     tx(() => {
       run(`INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at,refresh_hash,prev_refresh_hash,refresh_expires_at,device_label,session_id)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)`, tokenHash, user.id,
-        new Date(Math.min(Date.now() + SESSION_IDLE_MS, absolute)).toISOString(), createdAt, user.role, nowIso(),
+        new Date(Math.min(Date.now() + ACCESS_TOKEN_MS, absolute)).toISOString(), createdAt, user.role, nowIso(),
         sha256(refreshToken), null, new Date(absolute).toISOString(), deviceLabel,
         crypto.randomBytes(16).toString('hex'));
       // C-20 session cap: prune the oldest sessions beyond the cap in the
@@ -10470,7 +10491,7 @@ function createApp(options = {}) {
         expires_at=?, last_seen_at=?, active_role=?, refresh_expires_at=?
       WHERE token_hash=? AND refresh_hash IS ? AND user_id=?`,
       sha256(token), sha256(refreshToken),
-      new Date(Math.min(Date.now() + SESSION_IDLE_MS, absolute)).toISOString(), nowIso(), user.role,
+      new Date(Math.min(Date.now() + ACCESS_TOKEN_MS, absolute)).toISOString(), nowIso(), user.role,
       new Date(absolute).toISOString(), existing.token_hash, existing.refresh_hash || null, user.id);
     if (!changed.changes) throw httpError(409, 'جاري تحديث الجلسة، حاول مرة أخرى', 'session_rotation_conflict');
     return { token, refreshToken };
@@ -10478,6 +10499,10 @@ function createApp(options = {}) {
   // Browser JSON never carries the refresh credential; only the native
   // Bearer/Keystore path receives it in the body.
   function authPayload(req, user, token, refreshToken, points) {
+    // The 15-minute access token may transit auth JSON (the web client
+    // keeps it in memory only and never persists it; the HttpOnly cookie
+    // is the stored credential). The long-lived refresh credential never
+    // reaches browser JSON: native Bearer/Keystore only.
     return { user, token, ...(nativeTokenClient(req) ? { refreshToken } : {}), points };
   }
   function sendAuth(res, rawUser, status, req) {
@@ -10843,7 +10868,7 @@ function requestIsSecure(req) {
 function sessionCookie(req, token) {
   const secure = requestIsSecure(req);
   const name = secure ? SESSION_COOKIE : LEGACY_SESSION_COOKIE;
-  return `${name}=${token}; HttpOnly; Path=/; Max-Age=${SESSION_ABSOLUTE_MS / 1000}; SameSite=Lax${secure ? '; Secure' : ''}`;
+  return `${name}=${token}; HttpOnly; Path=/; Max-Age=${ACCESS_TOKEN_MS / 1000}; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
 function refreshCookieValue(req) { return cookieValue(req, REFRESH_COOKIE) || cookieValue(req, LEGACY_REFRESH_COOKIE); }
 function refreshCookie(req, token) {
@@ -10961,4 +10986,4 @@ if (require.main === module) {
   createApp().listen(port, host, () => console.log(`انجوبيا تعمل على http://${host}:${port}`));
 }
 
-module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken, allowedCorsOrigin, mutationOriginAllowed, validatePreflight, operationalLog, sanitizeOperationalPath, sanitizeOperationalCode, WEB_CSP, isNativeTokenClient, SESSION_IDLE_MS, SESSION_ABSOLUTE_MS, REFRESH_ABSOLUTE_MS, CAPABILITY_CATALOG, ROLE_CAPABILITY_DEFAULTS, APP_VERSION, RATE_LIMITS, providers, normalizeLoginIdentity, latinDigits };
+module.exports = { createApp, initDb, verifyFirebaseGoogleIdToken, allowedCorsOrigin, mutationOriginAllowed, validatePreflight, operationalLog, sanitizeOperationalPath, sanitizeOperationalCode, WEB_CSP, isNativeTokenClient, ACCESS_TOKEN_MS, SESSION_IDLE_MS, SESSION_ABSOLUTE_MS, REFRESH_ABSOLUTE_MS, CAPABILITY_CATALOG, ROLE_CAPABILITY_DEFAULTS, APP_VERSION, RATE_LIMITS, providers, normalizeLoginIdentity, latinDigits };

@@ -33,7 +33,8 @@ test('Google redirect return recovers from stored nonce pending when sessionStor
  assert.ok(r.calls.some(c=>c.url.endsWith('/api/auth/google')),'exchange must run for a stored-nonce attempt');
  const exchange=r.calls.find(c=>c.url.endsWith('/api/auth/google'));
  assert.equal(JSON.parse(exchange.options.body).role,'customer','role comes from stored attempt, never the URL');
- assert.equal(r.localStorage.map.get('ingobia_token'),'session-token');
+ assert.equal(r.localStorage.map.get('ingobia_token'),undefined,'web access token never persists in localStorage');
+ assert.equal(r.localStorage.map.get('s'),'1');
  assert.match(r.appEl.innerHTML,/حسابي|وضع الحساب/);
  assert.match(r.appEl.innerHTML,/احمد/);
  assert.doesNotMatch(r.location.search,/googleAuth/);

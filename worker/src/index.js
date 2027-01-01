@@ -817,6 +817,9 @@ function nativeTokenClient(request) {
 // session only.
 const REFRESH_REUSE_GRACE_MS = 60 * 1000;
 export const SESSION_IDLE_MS = 1000 * 60 * 60 * 24 * 30;
+// Short-lived access credential (Node parity): 15 minutes, silently
+// rotated via the HttpOnly refresh cookie / Keystore refresh.
+export const ACCESS_TOKEN_MS = 15 * 60 * 1000;
 export const SESSION_ABSOLUTE_MS = 1000 * 60 * 60 * 24 * 180;
 export const REFRESH_ABSOLUTE_MS = SESSION_ABSOLUTE_MS;
 const NOMINATIM_REVERSE_CACHE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -3753,7 +3756,7 @@ function sessionToken(request) { return bearerToken(request) || sessionCookieVal
 function sessionCookie(request, token) {
   const secure = new URL(request.url).protocol === 'https:';
   const name = secure ? SESSION_COOKIE : LEGACY_SESSION_COOKIE;
-  return `${name}=${token}; HttpOnly; Path=/; Max-Age=${SESSION_ABSOLUTE_MS / 1000}; SameSite=Lax${secure ? '; Secure' : ''}`;
+  return `${name}=${token}; HttpOnly; Path=/; Max-Age=${ACCESS_TOKEN_MS / 1000}; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
 function refreshCookieValue(request) { return cookieValue(request, REFRESH_COOKIE) || cookieValue(request, LEGACY_REFRESH_COOKIE); }
 function refreshCookie(request, token) {
@@ -3763,6 +3766,8 @@ function refreshCookie(request, token) {
 }
 // Browser JSON never carries the refresh credential.
 function authPayload(request, user, token, refreshToken, points) {
+  // 15-minute access token may transit auth JSON; web client keeps it in
+  // memory only, never persists it. Refresh never reaches browser JSON.
   return { user, token, ...(nativeTokenClient(request) ? { refreshToken } : {}), points };
 }
 function clearSessionCookies(request) {
@@ -7621,7 +7626,7 @@ class ApiContext {
     await this.db.batch([
       [`INSERT INTO sessions(token_hash,user_id,expires_at,created_at,active_role,last_seen_at,refresh_hash,prev_refresh_hash,refresh_expires_at,device_label,session_id)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)`, [tokenHash, user.id,
-        new Date(Math.min(Date.now() + SESSION_IDLE_MS, absolute)).toISOString(), createdAt, user.role, nowIso(),
+        new Date(Math.min(Date.now() + ACCESS_TOKEN_MS, absolute)).toISOString(), createdAt, user.role, nowIso(),
         await sha256Hex(refreshToken), null, new Date(absolute).toISOString(),
         String(this.request.headers.get('x-device-label') || this.request.headers.get('user-agent') || 'جهاز').slice(0, 120),
         bytesToHex(crypto.getRandomValues(new Uint8Array(16)))]],
@@ -7647,7 +7652,7 @@ class ApiContext {
         expires_at=?, last_seen_at=?, active_role=?, refresh_expires_at=?
       WHERE token_hash=? AND refresh_hash IS ? AND user_id=?`,
       await sha256Hex(token), await sha256Hex(refreshToken),
-      new Date(Math.min(Date.now() + SESSION_IDLE_MS, absolute)).toISOString(), nowIso(), user.role,
+      new Date(Math.min(Date.now() + ACCESS_TOKEN_MS, absolute)).toISOString(), nowIso(), user.role,
       new Date(absolute).toISOString(), existing.token_hash, existing.refresh_hash || null, user.id);
     if (!changesOf(changed)) throw httpError(409, 'جاري تحديث الجلسة، حاول مرة أخرى', 'session_rotation_conflict');
     return { token, refreshToken };
@@ -8391,6 +8396,11 @@ class ApiContext {
     // expiry so refresh can rotate, and refresh enforces idle + absolute.
     const accessExpiry = Date.parse(row.session_expires_at || row.session_last_seen_at || row.session_created_at);
     if (!(accessExpiry > now)) return null;
+    // Legacy long access expiry clamps to the short window on first use.
+    if (accessExpiry > now + ACCESS_TOKEN_MS) {
+      await this.db.run('UPDATE sessions SET expires_at=? WHERE token_hash=?',
+        new Date(Math.min(now + ACCESS_TOKEN_MS, absoluteExpiry)).toISOString(), tokenHash);
+    }
     if (now - Date.parse(row.session_last_seen_at || row.session_created_at) > SESSION_IDLE_MS) return null;
     await this.reactivateIfBanExpired(row);
     if (row.status !== 'active' || row.deleted_at || row.closed_at) {
@@ -8398,8 +8408,8 @@ class ApiContext {
       return null;
     }
     if (!row.session_last_seen_at || now - Date.parse(row.session_last_seen_at) > 60 * 60 * 1000) {
-      await this.db.run('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?',
-        nowIso(), new Date(Math.min(now + SESSION_IDLE_MS, absoluteExpiry)).toISOString(), tokenHash);
+      // Idle clock only; access expiry never slides (Node parity).
+      await this.db.run('UPDATE sessions SET last_seen_at=? WHERE token_hash=?', nowIso(), tokenHash);
     }
     const { session_active_role, session_created_at, session_expires_at, session_last_seen_at, session_revoked_at, session_stable_id, ...rawAccount } = row;
     const account = await this.pruneExpiredRoleGrants(rawAccount);
@@ -9019,6 +9029,12 @@ export async function handleRequest(request, env = {}) {
   }
   if (method === 'GET' && pathname === '/api/me') {
     ctx.requireRole(SWITCHABLE_ROLES);
+    // One-time legacy migration (Node parity): Bearer-presented old
+    // localStorage token returns as the HttpOnly cookie.
+    const presentedBearer = bearerToken(request);
+    const migrationCookies = presentedBearer && !nativeTokenClient(request)
+      && sessionCookieValue(request) !== presentedBearer
+      ? { 'Set-Cookie': [sessionCookie(request, presentedBearer)] } : {};
     return json(request, 200, {
       user: await ctx.publicUser(user),
       points: user.role === 'captain' ? await ctx.pointState(user.id) : null,
@@ -9026,7 +9042,7 @@ export async function handleRequest(request, env = {}) {
         'SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 30', user.id,
       ),
       unreadNotifications: (await ctx.db.one('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user.id)).c,
-    });
+    }, migrationCookies);
   }
 
 

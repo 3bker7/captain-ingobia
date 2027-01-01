@@ -1,4 +1,4 @@
-const CACHE = 'ingobia-v18-c0c0e5b4';
+const CACHE = 'ingobia-v18-68c575b1';
 // The app cannot start offline without every CORE_SHELL entry, so a failed
 // core precache must fail installation instead of activating a broken shell.
 // '/' is not listed separately: navigation fallback already serves the
@@ -7,7 +7,7 @@ const CACHE = 'ingobia-v18-c0c0e5b4';
 // but must not block an otherwise usable update: on a weak phone the
 // optional icons alone are ~73 KB gzip, so they are fetched one by one in
 // the background only after activation, never awaited by install/activate.
-const CORE_SHELL = ['/index.html', '/assets/styles.5228077551d9.min.css', '/assets/app.b72893192663.min.js', '/api-config.js', '/firebase-config.js', '/google-auth.js'];
+const CORE_SHELL = ['/index.html', '/assets/styles.5228077551d9.min.css', '/assets/app.101ab8c270b1.min.js', '/api-config.js', '/firebase-config.js', '/google-auth.js'];
 const OPTIONAL_SHELL = ['/assets/legal.555ee78d6098.min.js', '/assets/admin-legacy.b4ee75bbf240.min.js', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/account-deletion', '/manifest.webmanifest', '/icon.svg', '/icon-mark.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/logo-lockup.svg', '/logo-lockup-dark.svg'];
 const NAVIGATION_TIMEOUT_MS = 2500;
 

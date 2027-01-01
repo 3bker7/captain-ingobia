@@ -43,6 +43,7 @@
   let pendingToken = '';
   let lastSentToken = '';
   let lastSentAuthToken = '';
+  let lastAuthToken = ''; // memory-only access token via auth-changed
   let registeredDeviceId = '';
   let status = 'not_enabled';
   let listenersReady = false;
@@ -111,7 +112,7 @@
   }
 
   async function sendTokenToServer(token) {
-    const authToken = localStorage.getItem('ingobia_token') || '';
+    const authToken = lastAuthToken || localStorage.getItem('ingobia_token') || '';
     if (!token) return false;
     if (!authToken) {
       // No quota is spent while signed out; ingobia:auth-changed (or the
@@ -131,7 +132,7 @@
       // was in flight, re-evaluate the latest pair afterwards instead
       // of losing the rebind or racing two POSTs.
       return registrationInFlight.then(() => {
-        const latestAuthToken = localStorage.getItem('ingobia_token') || '';
+        const latestAuthToken = lastAuthToken || localStorage.getItem('ingobia_token') || '';
         if (pendingToken && latestAuthToken
           && registrationKey(pendingToken, latestAuthToken) !== key) {
           return sendTokenToServer(pendingToken);
@@ -183,7 +184,7 @@
   async function unregister() {
     registrationGeneration += 1;
     resetRegistrationRetry();
-    const authToken = localStorage.getItem('ingobia_token') || '';
+    const authToken = lastAuthToken || localStorage.getItem('ingobia_token') || '';
     const token = pendingToken || lastSentToken;
     try {
       if (authToken && token) await fetch(`${apiBase()}/api/me/push-devices/unregister`, {
@@ -192,14 +193,14 @@
         body: JSON.stringify({ token, platform: 'android' }),
       });
     } catch { /* Server logout/delete also cancels; local state still clears. */ }
-    lastSentToken = ''; lastSentAuthToken = ''; registeredDeviceId = '';
+    lastSentToken = ''; lastSentAuthToken = ''; lastAuthToken = ''; registeredDeviceId = '';
     status = 'not_enabled'; updateCard();
     return true;
   }
   function forgetLocal() {
     registrationGeneration += 1;
     resetRegistrationRetry();
-    lastSentToken = ''; lastSentAuthToken = ''; registeredDeviceId = '';
+    lastSentToken = ''; lastSentAuthToken = ''; lastAuthToken = ''; registeredDeviceId = '';
     status = 'not_enabled'; updateCard();
   }
 
@@ -352,7 +353,8 @@
     updateCard();
   }
 
-  window.addEventListener('ingobia:auth-changed', () => {
+  window.addEventListener('ingobia:auth-changed', (event) => {
+    lastAuthToken = typeof event?.detail === 'string' ? event.detail : '';
     if (pendingToken) void sendTokenToServer(pendingToken);
   });
   window.addEventListener('storage', (event) => {

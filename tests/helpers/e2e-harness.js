@@ -135,6 +135,7 @@ function launchApp({ base, token = '', theme = '', width = 320, dark = false, st
     static now() { return Date.now() + clockOffsetMs; }
   }
   const requests = [];
+  const cookieJar = new Map(token ? [['ingobia_session', token]] : []);
   const location = {
     pathname: '/', search: '', hash: '', href: `${base}/`,
     protocol: 'http:', hostname: '127.0.0.1', origin: base,
@@ -203,7 +204,21 @@ function launchApp({ base, token = '', theme = '', width = 320, dark = false, st
       const full = new URL(url, base);
       const started = performance.now();
       try {
-        const response = await fetch(full, options);
+        // Cookie jar: the web session credential is the HttpOnly cookie
+        // (access token is never persisted), so emulate the browser.
+        const headers = { ...(options.headers || {}) };
+        if (cookieJar.size && !headers.Cookie && !headers.cookie) {
+          headers.Cookie = [...cookieJar].map(([k, v]) => `${k}=${v}`).join('; ');
+        }
+        const response = await fetch(full, { ...options, headers });
+        for (const setCookie of response.headers.getSetCookie?.() || []) {
+          const [pair] = setCookie.split(';');
+          const eq = pair.indexOf('=');
+          if (eq > 0) {
+            const name = pair.slice(0, eq).trim(); const value = pair.slice(eq + 1).trim();
+            if (value) cookieJar.set(name, value); else cookieJar.delete(name);
+          }
+        }
         requests.push({
           method: options.method || 'GET', path: full.pathname,
           status: response.status, ms: performance.now() - started,

@@ -102,13 +102,14 @@ test('Node: origin guard, per-session role, rotation, idle/absolute expiry, revo
   server.db.prepare('UPDATE sessions SET created_at=?, expires_at=? WHERE token_hash=?')
     .run(daysAgo(181), new Date(Date.now() + 86400000).toISOString(), sha256(third.data.token));
   assert.equal((await req('/api/me', { token: third.data.token })).status, 401, '180-day absolute cap');
-  // Idle slide: stale last_seen refreshes expires_at within absolute cap.
+  // Idle clock slides on use, but access expiry no longer does: it stays
+  // capped at the short 15-minute window (2027-01-01 hardening).
   const fourth = await req('/api/auth/login', { method: 'POST', body: { identifier: '01088880001', password: 'password123' } });
   server.db.prepare('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?')
     .run(daysAgo(2), new Date(Date.now() + 3600000).toISOString(), sha256(fourth.data.token));
   assert.equal((await req('/api/me', { token: fourth.data.token })).status, 200);
   const slid = server.db.prepare('SELECT expires_at FROM sessions WHERE token_hash=?').get(sha256(fourth.data.token));
-  assert.ok(Date.parse(slid.expires_at) > Date.now() + 29 * 86400000, 'idle window slid to ~30d');
+  assert.ok(Date.parse(slid.expires_at) <= Date.now() + 15 * 60 * 1000 + 5000, 'access expiry capped at 15m, never slides to 30d');
 
   // Role revocation kills all sessions of the target.
   await req(`/api/admin/users/${owner.data.user.id}/multi-role`, { method: 'POST', token: developerLogin.token, body: { enabled: false } });

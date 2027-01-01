@@ -1,18 +1,6 @@
-// Production API for Captain Ingobia.
-//
-// Web (ingobia.pages.dev and its preview deployments) calls the API
-// SAME-ORIGIN: /api/* is proxied to the API Worker by the Pages Function in
-// functions/api/[[path]].js. Calling workers.dev directly from the browser
-// is cross-site (pages.dev/workers.dev are public-suffix domains), so the
-// SameSite=Lax refresh cookie was never sent and web session renewal was
-// impossible (P0 A1, docs/security-audit-2026-12-31/auth-sessions.md).
-// The SPA fallback must never answer /api/*: public/_routes.json routes
-// /api/* to the Function before static assets.
-//
-// Native shells (Capacitor/Android) have no Pages origin, so they keep
-// calling the Worker directly with Bearer + Keystore refresh, unchanged.
-// A stale localStorage override from old builds must not redirect
-// production traffic.
+// Web: same-origin /api/* via Pages Function proxy (refresh cookie is
+// SameSite=Lax, so cross-site workers.dev calls could never renew).
+// Native shells call the Worker directly with Bearer/Keystore refresh.
 (function () {
   var host = window.location.hostname;
   var isNativeShell = Boolean(window.Capacitor)

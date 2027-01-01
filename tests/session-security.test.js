@@ -198,6 +198,8 @@ test('Worker parity: cookie-only browser, native Bearer, CAS, reuse device-only,
   const cookieRefresh = await req('/api/auth/refresh', { method: 'POST', body: {}, headers: { Cookie: refreshCookie, Origin: 'https://ingobia.pages.dev' } });
   assert.equal(cookieRefresh.status, 200, JSON.stringify(cookieRefresh.data));
   assert.equal(cookieRefresh.data.refreshToken, undefined);
+  const browserSessionCookie = cookieFrom(cookieRefresh.headers, '__Host-ingobia_session');
+  assert.ok(browserSessionCookie, 'access credential is the HttpOnly cookie');
 
   const native = await req('/api/auth/login', { method: 'POST', headers: NATIVE, body: { identifier: '01066660009', password: 'password123' } });
   assert.ok(native.data.refreshToken, 'native JSON carries refresh');
@@ -212,12 +214,12 @@ test('Worker parity: cookie-only browser, native Bearer, CAS, reuse device-only,
     .run(new Date(Date.now() - 5 * 60000).toISOString(), sha256(winner.data.token));
   assert.equal((await req('/api/auth/refresh', { method: 'POST', headers: NATIVE, body: { refreshToken: native.data.refreshToken } })).status, 401);
   assert.equal((await req('/api/me', { token: winner.data.token })).status, 401, 'device revoked');
-  assert.equal((await req('/api/me', { token: cookieRefresh.data.token })).status, 200, 'other device untouched');
+  assert.equal((await req('/api/me', { headers: { Cookie: browserSessionCookie } })).status, 200, 'other device untouched');
 
   // Idle expiry enforced on authenticate + refresh.
   db.sqlite.prepare('UPDATE sessions SET last_seen_at=?, expires_at=? WHERE token_hash=?')
-    .run(daysAgo(31), daysAgo(1), sha256(cookieRefresh.data.token));
-  assert.equal((await req('/api/me', { token: cookieRefresh.data.token })).status, 401);
+    .run(daysAgo(31), daysAgo(1), sha256(browserSessionCookie.split('=')[1]));
+  assert.equal((await req('/api/me', { headers: { Cookie: browserSessionCookie } })).status, 401);
   const rotatedCookie = cookieFrom(cookieRefresh.headers, '__Host-ingobia_refresh');
   assert.equal((await req('/api/auth/refresh', { method: 'POST', body: {}, headers: { Cookie: rotatedCookie } })).status, 401);
 });

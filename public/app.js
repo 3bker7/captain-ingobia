@@ -387,6 +387,7 @@ function routeViewFromPath(pathname = location.pathname) {
   return PUBLIC_ROUTE_VIEWS[normalized] || null;
 }
 const REFRESH_TOKEN_KEY = 'ingobia_refresh_token';
+// Non-credential presence flag for boot after the access cookie expires.
 // Refresh credential transport: on the web it lives only in the HttpOnly
 // cookie (never JSON/localStorage). In the Android app it travels in the
 // auth JSON and is stored encrypted via the SecureSession Capacitor plugin
@@ -413,12 +414,8 @@ async function secureStoreRemove(key) {
   if (!plugin) return false;
   try { await plugin.remove({ key }); return true; } catch { return false; }
 }
-if (!isNativeClient()) {
-  // Legacy migration: older builds kept the refresh token in localStorage.
-  // The HttpOnly cookie was always set alongside it, so purging the copy
-  // keeps the account signed in and removes the XSS-readable credential.
-  safeStorageRemove(REFRESH_TOKEN_KEY);
-}
+const legacyToken = safeStorageGet('ingobia_token');
+if (!isNativeClient()) safeStorageRemove(REFRESH_TOKEN_KEY);
 const PROFILE_CACHE_KEY = 'ingobia_profile_cache';
 // Owner defect 2027-01-01: one transient 5xx/timeout made logout fail
 // and trapped the user signed in. Logout is idempotent server-side, so
@@ -490,9 +487,9 @@ const canResumeCreate = Boolean(createResume && savedDraft
   && !routeViewFromPath()
   && !new URLSearchParams(location.search).has('service')
   && (cachedProfile?.role === 'customer'
-    || (!cachedProfile && !safeStorageGet('ingobia_token'))));
+    || (!cachedProfile && !legacyToken)));
 const state = {
-  token: safeStorageGet(LOGOUT_PENDING_KEY) ? '' : (safeStorageGet('ingobia_token') || ''),
+  token: safeStorageGet(LOGOUT_PENDING_KEY) ? '' : legacyToken || '',
   // Native only, loaded from the Keystore at boot; always '' on the web.
   refreshToken: '',
   apiBase: window.CAPTAIN_INGOBIA_API_BASE || '', // api-config.js is authoritative; stale overrides are cleared there
@@ -670,7 +667,7 @@ function clearRoleScopedCache() {
   supportReplyDrafts.clear();
 }
 const app = document.getElementById('app');
-function notifyAuthChanged() { try { window.dispatchEvent(new CustomEvent('ingobia:auth-changed')); } catch { /* native bridge optional */ } }
+function notifyAuthChanged() { try { window.dispatchEvent(new CustomEvent('ingobia:auth-changed', { detail: state.token })); } catch { /* native bridge optional */ } }
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // esc() alone cannot make a URL safe: a captain-supplied invoice value of
 // "javascript:..." would execute in the customer's origin on click (where
@@ -1007,9 +1004,15 @@ function loadMeRetryDelayMs(error, attempt) {
   return 500 * (attempt + 1) ** 2;
 }
 async function persistAuthTokens(data) {
-  if (data?.token || data?.user) safeStorageRemove(LOGOUT_PENDING_KEY);
   let persisted = true;
-  if (data?.token) { state.token = data.token; persisted = safeStorageSet('ingobia_token', state.token) && persisted; }
+  if (data?.token || data?.user) {
+    safeStorageRemove(LOGOUT_PENDING_KEY);
+    safeStorageSet('s', '1');
+    // Access token is memory-only on web and Android alike (cookie /
+    // Keystore refresh are the stored credentials); a user-only web
+    // response drops the legacy in-memory Bearer copy.
+    state.token = data.token || (isNativeClient() ? state.token : '');
+  }
   if (data?.refreshToken && isNativeClient()) {
     state.refreshToken = data.refreshToken;
     // Await the Keystore write (the plugin commits synchronously) before
@@ -1143,7 +1146,7 @@ async function clearSessionLocal() {
   purgeLocalDrafts();
   try { clearGooglePending(); } catch { /* pending marker already gone */ }
   await signOutFirebaseLocal();
-  safeStorageRemove('ingobia_token'); safeStorageRemove(REFRESH_TOKEN_KEY); safeStorageRemove(PROFILE_CACHE_KEY);
+  safeStorageRemove('ingobia_token'); safeStorageRemove(REFRESH_TOKEN_KEY); safeStorageRemove(PROFILE_CACHE_KEY); safeStorageRemove('s');
   window.ingobiaNativeNotifications?.forgetLocal?.();
   notifyAuthChanged();
   return secureRemoved;
@@ -1308,7 +1311,7 @@ async function api(path, options = {}) {
         throw retryError;
       }
     }
-    const hasSession = Boolean(state.token || state.refreshToken || state.user);
+    const hasSession = Boolean(state.token || state.refreshToken || state.user || safeStorageGet('s'));
     const shouldRefresh = error?.code !== 'search_cancelled' && !options.skipAuthRefresh && hasSession
       && !/^\/api\/auth\/(login|google|refresh|logout)/.test(path)
       && (error?.status === 401 || (path === '/api/me' && error?.status === 403));
@@ -2147,6 +2150,7 @@ function loadDeferredAssets() {
   }
 }
 async function boot() {
+  safeStorageRemove('ingobia_token');
   if (readGooglePending()) { state.view = 'auth'; state.googleAuthState = 'returning'; }
   render(false);
   whenIdle(loadDeferredAssets, 1200);
@@ -2166,7 +2170,7 @@ async function boot() {
     const googleReturn = readGooglePending() && !safeStorageGet(LOGOUT_PENDING_KEY) ? consumeGoogleRedirect() : Promise.resolve();
     const configPromise = api('/api/config');
     await googleReturn;
-    const hasStoredSession = Boolean(state.token || state.refreshToken || state.user);
+    const hasStoredSession = Boolean(state.token || state.refreshToken || state.user || safeStorageGet('s'));
     const [configResult, meResult] = await Promise.allSettled([
       configPromise,
       hasStoredSession && state.googleAuthState !== 'done' ? loadMe({ retries: 2 }) : Promise.resolve(),
