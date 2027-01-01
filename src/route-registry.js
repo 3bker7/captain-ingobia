@@ -65,6 +65,7 @@ const ROUTES = [
   row('GET', '/api/me/addresses', 'role:customer', 'owner=self only', 'own addresses[]', 'none'),
   row('POST', '/api/me/addresses', 'role:customer', 'owner=self; dedupe within owner', 'address or duplicatePrevented', 'address/audit'),
   row('POST', '/api/me/addresses/:id/default', 'role:customer', 'id AND owner=self', 'address or 404', 'default flags/audit'),
+  row('PATCH', '/api/me/addresses/:id', 'role:customer', 'id AND owner=self', 'address or 404/422 duplicate', 'address update/audit'),
   row('DELETE', '/api/me/addresses/:id', 'role:customer', 'id AND owner=self', 'ok or 404', 'address delete/audit'),
   row('GET', '/api/me/recent-places', 'role:customer', 'customer=self orders only', 'own recent places[]', 'none'),
   row('GET', '/api/me/passengers', 'role:customer', 'owner=self only, including admin/developer in customer mode', 'own passengers[]', 'none'),

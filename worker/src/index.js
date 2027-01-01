@@ -9730,6 +9730,43 @@ export async function handleRequest(request, env = {}) {
     return json(request, 200, { address: ctx.savedAddressView(await ctx.db.one('SELECT * FROM saved_addresses WHERE id=?', row.id)) });
   }
   const savedAddressMatch = pathname.match(/^\/api\/me\/addresses\/([^/]+)$/);
+  if (savedAddressMatch && method === 'PATCH') {
+    ctx.requireRole(['customer']);
+    const row = await ctx.db.one('SELECT * FROM saved_addresses WHERE id=? AND owner_id=?', savedAddressMatch[1], user.id);
+    if (!row) throw httpError(404, 'العنوان المحفوظ غير موجود');
+    // Node parity: unsent kind/default stay; the pin stays only while
+    // the address text is unchanged, else it drops with the old place.
+    const addressChanged = typeof body.address === 'string'
+      && normalizeArabicSearch(body.address) !== normalizeArabicSearch(row.address);
+    const data = validateSavedAddress({
+      ...body,
+      kind: body.kind === undefined ? row.kind : body.kind,
+      lat: body.lat === undefined ? (addressChanged ? null : row.lat) : body.lat,
+      lng: body.lng === undefined ? (addressChanged ? null : row.lng) : body.lng,
+      pinConfirmed: body.pinConfirmed === undefined
+        ? (addressChanged ? false : Boolean(row.pin_confirmed)) : body.pinConfirmed,
+      isDefault: body.isDefault === undefined ? Boolean(row.is_default) : body.isDefault,
+    });
+    if (!data.ok) throw httpError(422, data.errors.join('، '));
+    const duplicate = (await ctx.db.all(
+      'SELECT * FROM saved_addresses WHERE owner_id=? AND id<>?', user.id, row.id))
+      .some((other) => normalizeArabicSearch(other.address)
+        === normalizeArabicSearch(data.address));
+    if (duplicate) throw httpError(422, 'عندك مكان محفوظ بنفس العنوان. عدّل المكان التاني أو احذفه الأول');
+    const statements = [];
+    if (data.isDefault) statements.push(
+      ['UPDATE saved_addresses SET is_default=0 WHERE owner_id=? AND id<>?', [user.id, row.id]]);
+    statements.push(
+      [`UPDATE saved_addresses SET label=?,kind=?,address=?,lat=?,lng=?,pin_confirmed=?,notes=?,is_default=?,updated_at=?
+        WHERE id=? AND owner_id=?`,
+        [data.label, data.kind, data.address, data.lat, data.lng,
+          data.pinConfirmed ? 1 : 0, data.notes, data.isDefault ? 1 : 0,
+          nowIso(), row.id, user.id]],
+      ctx.auditStatement(user.id, 'saved_address', row.id, 'updated',
+        { kind: data.kind, hasPin: data.lat !== null, isDefault: data.isDefault }));
+    await ctx.db.batch(statements);
+    return json(request, 200, { address: ctx.savedAddressView(await ctx.db.one('SELECT * FROM saved_addresses WHERE id=? AND owner_id=?', row.id, user.id)) });
+  }
   if (savedAddressMatch && method === 'DELETE') {
     ctx.requireRole(['customer']);
     const row = await ctx.db.one('SELECT * FROM saved_addresses WHERE id=? AND owner_id=?', savedAddressMatch[1], user.id);

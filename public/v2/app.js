@@ -306,8 +306,10 @@
       }
       body += field(fromKey, 'pickupAddress', draft.pickupAddress, null, 'maxlength="300" autocomplete="street-address"');
       specs.push([fromKey, null, 'order.fromHint']);
+      body += placeChipsHtml('pickupAddress');
       body += field(toKey, 'dropoffAddress', draft.dropoffAddress, null, 'maxlength="300" autocomplete="street-address"');
       specs.push([toKey, null, 'order.toHint']);
+      body += placeChipsHtml('dropoffAddress');
       if (isRide()) {
         body += choiceGroup('order.vehicle', VEHICLES, draft.vehicleType, 'vehicle', null);
         if (isMoto()) {
@@ -444,6 +446,20 @@
       el.textContent = t(el.getAttribute('data-review'));
     });
 
+    orderRegion.querySelectorAll('[data-place-fill]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var fill = el.getAttribute('data-place-fill');
+        var cut = fill.indexOf(':');
+        var place = (placesState.rows || []).filter(function (row) {
+          return String(row.id) === fill.slice(cut + 1);
+        })[0];
+        if (!place) return;
+        syncDraft();
+        draft[fill.slice(0, cut)] = place.address || '';
+        saveDraft(); renderOrder();
+        showToast(t('places.filled'));
+      });
+    });
     orderRegion.querySelectorAll('[data-vehicle]').forEach(function (el) {
       el.addEventListener('click', function () {
         syncDraft();
@@ -620,6 +636,9 @@
     sendError = '';
     saveDraft();
     renderOrder();
+    if (currentUser && currentUser.role === 'customer' && !placesForCurrentUser()) {
+      loadPlaces(false, true);
+    }
     window.scrollTo(0, 0);
   }
   window.INGOBIA_V2.openOrder = openOrder;
@@ -683,11 +702,13 @@
     if (notifEl) notifEl.hidden = name !== 'notif';
     var acctEl = document.getElementById('acctRegion');
     if (acctEl) acctEl.hidden = name !== 'acct';
+    var placesEl = document.getElementById('placesRegion');
+    if (placesEl) placesEl.hidden = name !== 'places';
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       var active = el.getAttribute('data-nav') === name ||
         (name === 'order' && el.getAttribute('data-nav') === 'home') ||
         (name === 'auth' && el.getAttribute('data-nav') === 'account') ||
-        ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work' || name === 'notif' || name === 'acct') && el.getAttribute('data-nav') === 'account');
+        ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work' || name === 'notif' || name === 'acct' || name === 'places') && el.getAttribute('data-nav') === 'account');
       el.classList.toggle('active', active);
       if (active) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
@@ -1160,6 +1181,8 @@
         ? '<button class="ghost-btn" type="button" id="accountHiring"></button>' : '') +
       '<button class="ghost-btn" type="button" id="accountNotif"></button>' +
       '<button class="ghost-btn" type="button" id="accountData"></button>' +
+      (user.role === 'customer'
+        ? '<button class="ghost-btn" type="button" id="accountPlaces"></button>' : '') +
       '<button class="ghost-btn" type="button" id="accountChat"></button>' +
       (isStaff()
         ? '<button class="ghost-btn" type="button" id="accountAdmin"></button>' : '') +
@@ -1193,6 +1216,11 @@
     var dataBtn = accountRegion.querySelector('#accountData');
     dataBtn.textContent = t('acct.openFromAccount');
     dataBtn.addEventListener('click', openAcct);
+    var placesBtn = accountRegion.querySelector('#accountPlaces');
+    if (placesBtn) {
+      placesBtn.textContent = t('places.openFromAccount');
+      placesBtn.addEventListener('click', openPlaces);
+    }
     var chatBtn = accountRegion.querySelector('#accountChat');
     chatBtn.textContent = t(isStaff() ? 'chat.openSupportFromAccount' : 'chat.openFromAccount');
     chatBtn.addEventListener('click', function () { openChat(''); });
@@ -2390,6 +2418,313 @@
       });
     });
   }
+  /* Saved places on the same server: the customer's own addresses
+     only (GET/POST/PATCH/DELETE /api/me/addresses, default first as
+     the server orders them). The server owns the cap and validation;
+     this screen shows its answer and never invents a limit. Rows are
+     tied to the account that loaded them, so a different account on
+     the same device never sees the previous one's places. */
+  var placesRegion = document.getElementById('placesRegion');
+  var placesState = {
+    loading: false, error: '', offline: false, slow: false,
+    rows: null, ownerId: '', busy: '', formError: '',
+    form: null, confirmDeleteId: '',
+  };
+  function placesForCurrentUser() {
+    return Boolean(currentUser && placesState.rows
+      && placesState.ownerId === String(currentUser.id));
+  }
+  function placeChipsHtml(fieldName) {
+    if (!placesForCurrentUser() || !placesState.rows.length) return '';
+    return '<div class="place-chips"><span class="place-chips-label">' +
+      esc(t('places.useInOrder')) + '</span>' +
+      placesState.rows.map(function (row) {
+        return '<button type="button" class="chip place-chip" data-place-fill="' +
+          fieldName + ':' + esc(row.id) + '">' + esc(row.label || '') + '</button>';
+      }).join('') + '</div>';
+  }
+  function openPlaces() {
+    if (!currentUser) { openAuth('account'); return; }
+    placesState.form = null;
+    placesState.confirmDeleteId = '';
+    placesState.formError = '';
+    showView('places');
+    loadPlaces(false);
+  }
+  function loadPlaces(manual, quiet) {
+    if (!currentUser) return Promise.resolve();
+    if (placesState.ownerId !== String(currentUser.id)) {
+      placesState.rows = null;
+      placesState.ownerId = String(currentUser.id);
+    }
+    if (placesState.loading) return Promise.resolve();
+    placesState.loading = true;
+    placesState.error = '';
+    placesState.slow = false;
+    renderPlaces();
+    var slowTimer = setTimeout(function () {
+      if (placesState.loading && !placesState.rows) {
+        placesState.slow = true;
+        renderPlaces();
+      }
+    }, 8000);
+    return api('/api/me/addresses').then(function (data) {
+      clearTimeout(slowTimer);
+      placesState.loading = false;
+      placesState.offline = false;
+      placesState.rows = (data && data.addresses) || [];
+      renderPlaces();
+      if (!orderRegion.hidden && draft.step === 1) renderOrder();
+    }).catch(function (err) {
+      clearTimeout(slowTimer);
+      placesState.loading = false;
+      if (err && (err.status === 401 || err.status === 403)) {
+        if (!quiet) openAuth('account');
+        return;
+      }
+      placesState.offline = !navigator.onLine || (err && err.code === 'offline');
+      placesState.error = placesState.offline && placesState.rows
+        ? '' : placesState.offline ? 'places.offline' : 'places.errorTitle';
+      renderPlaces();
+      if (manual) showToast(t('places.failed'));
+    });
+  }
+  function placeFormHtml() {
+    var s = placesState;
+    var f = s.form;
+    var editing = Boolean(f.id);
+    var alreadyDefault = editing && (s.rows || []).some(function (row) {
+      return String(row.id) === String(f.id) && row.isDefault;
+    });
+    return '<section class="state-card close-card"><h2>' +
+      esc(t(editing ? 'places.edit' : 'places.addTitle')) + '</h2>' +
+      '<label class="field"><span>' + esc(t('places.label')) + '</span>' +
+      '<input id="placeLabel" maxlength="60" value="' + esc(f.label) +
+      '" placeholder="' + esc(t('places.labelHint')) + '"></label>' +
+      '<label class="field"><span>' + esc(t('places.address')) + '</span>' +
+      '<textarea id="placeAddress" rows="2" maxlength="300" placeholder="' +
+      esc(t('places.addressHint')) + '">' + esc(f.address) + '</textarea></label>' +
+      '<label class="field"><span>' + esc(t('places.note')) + '</span>' +
+      '<input id="placeNote" maxlength="200" value="' + esc(f.notes) +
+      '" placeholder="' + esc(t('places.noteHint')) + '"></label>' +
+      (alreadyDefault
+        ? '<p class="hint-line"><span class="status-chip">' +
+          esc(t('places.defaultBadge')) + '</span></p>'
+        : '<label class="place-default-check"><input type="checkbox" id="placeDefault"' +
+          (f.isDefault ? ' checked' : '') + '><span>' +
+          esc(t('places.makeDefault')) + '</span></label>') +
+      (s.formError ? '<p class="preview-note" role="alert">' +
+        esc(t(s.formError)) + '</p>' : '') +
+      '<button class="big-btn" type="button" id="placeSave"' +
+      (s.busy === 'save' ? ' disabled' : '') + '>' +
+      esc(t(s.busy === 'save' ? 'places.saving' : 'places.save')) + '</button>' +
+      '<button class="ghost-btn" type="button" id="placeCancel">' +
+      esc(t('places.cancel')) + '</button></section>';
+  }
+  function renderPlaces() {
+    if (!placesRegion || !currentUser) return;
+    var s = placesState;
+    var state = pickState({
+      error: Boolean(s.error) && !s.rows,
+      loading: s.loading && !s.rows,
+      empty: Boolean(s.rows && !s.rows.length),
+    });
+    var body = '<div class="order-head"><button class="ghost-btn small" type="button" ' +
+      'id="placesBack">' + esc(t('captain.backAccount')) + '</button><div><h1>' +
+      esc(t('places.title')) + '</h1><small>' + esc(t('places.sub')) +
+      '</small></div><button class="ghost-btn small" type="button" id="placesRefresh">' +
+      esc(t('orders.refresh')) + '</button></div>';
+    if (s.offline && s.rows) {
+      body += '<p class="preview-note">' + esc(t('places.offline')) + '</p>';
+    }
+    if (s.form) body += placeFormHtml();
+    if (state === 'loading') body += loadingCard('places.loading', s.slow);
+    else if (state === 'error') body += errorCard(s.error, 'placesRetry');
+    else if (state === 'empty') {
+      body += '<div class="state-card"><p><strong>' + esc(t('places.emptyTitle')) +
+        '</strong></p><p class="sub">' + esc(t('places.emptySub')) + '</p></div>';
+    } else if (s.rows) {
+      body += '<div class="orders-list">' + s.rows.map(function (row) {
+        var confirming = s.confirmDeleteId === String(row.id);
+        return '<div class="state-card session-card place-card">' +
+          '<div class="order-card-top"><strong>' + esc(row.label || '') + '</strong>' +
+          (row.isDefault ? '<span class="status-chip">' +
+            esc(t('places.defaultBadge')) + '</span>' : '') + '</div>' +
+          '<p class="sub">' + esc(row.address || '') + '</p>' +
+          (row.notes ? '<p class="sub">' + esc(row.notes) + '</p>' : '') +
+          (confirming
+            ? '<p><strong>' + esc(t('places.deleteTitle')) + '</strong></p>' +
+              '<p class="sub">' + esc(t('places.deleteWarn')) + '</p>' +
+              '<div class="place-actions">' +
+              '<button class="ghost-btn danger-btn" type="button" data-place-delete-confirm="' +
+              esc(row.id) + '"' + (s.busy ? ' disabled' : '') + '>' +
+              esc(t('places.deleteConfirm')) + '</button>' +
+              '<button class="ghost-btn" type="button" data-place-delete-cancel="1">' +
+              esc(t('places.deleteCancel')) + '</button></div>'
+            : '<div class="place-actions">' +
+              (row.isDefault ? '' :
+                '<button class="ghost-btn" type="button" data-place-default="' +
+                esc(row.id) + '"' + (s.busy ? ' disabled' : '') + '>' +
+                esc(t('places.makeDefault')) + '</button>') +
+              '<button class="ghost-btn" type="button" data-place-edit="' +
+              esc(row.id) + '"' + (s.busy ? ' disabled' : '') + '>' +
+              esc(t('places.edit')) + '</button>' +
+              '<button class="ghost-btn danger-btn" type="button" data-place-delete="' +
+              esc(row.id) + '"' + (s.busy ? ' disabled' : '') + '>' +
+              esc(t('places.delete')) + '</button></div>') +
+          '</div>';
+      }).join('') + '</div>';
+    }
+    if (!s.form && state !== 'loading' && state !== 'error') {
+      body += '<button class="big-btn" type="button" id="placeAdd">' +
+        esc(t('places.add')) + '</button>';
+    }
+    placesRegion.innerHTML = body;
+    bindPlaces();
+  }
+  function syncPlaceForm() {
+    var s = placesState;
+    if (!s.form) return;
+    var label = placesRegion.querySelector('#placeLabel');
+    var address = placesRegion.querySelector('#placeAddress');
+    var note = placesRegion.querySelector('#placeNote');
+    var def = placesRegion.querySelector('#placeDefault');
+    if (label) s.form.label = label.value;
+    if (address) s.form.address = address.value;
+    if (note) s.form.notes = note.value;
+    if (def) s.form.isDefault = def.checked;
+  }
+  function bindPlaces() {
+    var s = placesState;
+    var back = placesRegion.querySelector('#placesBack');
+    if (back) back.addEventListener('click', openAccount);
+    var refresh = placesRegion.querySelector('#placesRefresh');
+    if (refresh) refresh.addEventListener('click', function () { loadPlaces(true); });
+    var retry = placesRegion.querySelector('#placesRetry');
+    if (retry) retry.addEventListener('click', function () { loadPlaces(true); });
+    var add = placesRegion.querySelector('#placeAdd');
+    if (add) add.addEventListener('click', function () {
+      s.form = { id: '', label: '', address: '', notes: '', isDefault: false };
+      s.formError = '';
+      s.confirmDeleteId = '';
+      renderPlaces();
+      var input = placesRegion.querySelector('#placeLabel');
+      if (input) input.focus();
+    });
+    var cancel = placesRegion.querySelector('#placeCancel');
+    if (cancel) cancel.addEventListener('click', function () {
+      s.form = null;
+      s.formError = '';
+      renderPlaces();
+    });
+    var save = placesRegion.querySelector('#placeSave');
+    if (save) save.addEventListener('click', function () {
+      if (s.busy === 'save') return;
+      syncPlaceForm();
+      if (s.form.label.trim().length < 2) {
+        s.formError = 'places.needLabel'; renderPlaces(); return;
+      }
+      if (s.form.address.trim().length < 3) {
+        s.formError = 'places.needAddress'; renderPlaces(); return;
+      }
+      var editing = Boolean(s.form.id);
+      var payload = {
+        label: s.form.label.trim(),
+        address: s.form.address.trim(),
+        notes: s.form.notes.trim(),
+        isDefault: Boolean(s.form.isDefault),
+      };
+      s.busy = 'save';
+      s.formError = '';
+      renderPlaces();
+      api(editing
+        ? '/api/me/addresses/' + encodeURIComponent(s.form.id)
+        : '/api/me/addresses', {
+        method: editing ? 'PATCH' : 'POST',
+        body: payload,
+      }).then(function () {
+        s.busy = '';
+        s.form = null;
+        showToast(t(editing ? 'places.updated' : 'places.saved'));
+        return loadPlaces(false);
+      }).catch(function (err) {
+        s.busy = '';
+        if (err && (err.status === 401 || err.status === 403)) { openAuth('account'); return; }
+        s.formError = 'places.failed';
+        renderPlaces();
+      });
+    });
+    placesRegion.querySelectorAll('[data-place-edit]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var row = (s.rows || []).filter(function (r) {
+          return String(r.id) === el.getAttribute('data-place-edit');
+        })[0];
+        if (!row) return;
+        s.form = {
+          id: row.id, label: row.label || '', address: row.address || '',
+          notes: row.notes || '', isDefault: Boolean(row.isDefault),
+        };
+        s.formError = '';
+        s.confirmDeleteId = '';
+        renderPlaces();
+        window.scrollTo(0, 0);
+      });
+    });
+    placesRegion.querySelectorAll('[data-place-default]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        if (s.busy) return;
+        s.busy = 'default';
+        renderPlaces();
+        api('/api/me/addresses/' + encodeURIComponent(el.getAttribute('data-place-default')) +
+          '/default', { method: 'POST', body: {} })
+          .then(function () {
+            s.busy = '';
+            showToast(t('places.defaultDone'));
+            return loadPlaces(false);
+          })
+          .catch(function () {
+            s.busy = '';
+            showToast(t('places.failed'));
+            renderPlaces();
+          });
+      });
+    });
+    placesRegion.querySelectorAll('[data-place-delete]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        s.confirmDeleteId = el.getAttribute('data-place-delete');
+        renderPlaces();
+      });
+    });
+    placesRegion.querySelectorAll('[data-place-delete-cancel]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        s.confirmDeleteId = '';
+        renderPlaces();
+      });
+    });
+    placesRegion.querySelectorAll('[data-place-delete-confirm]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        if (s.busy) return;
+        s.busy = 'delete';
+        renderPlaces();
+        api('/api/me/addresses/' +
+          encodeURIComponent(el.getAttribute('data-place-delete-confirm')), {
+          method: 'DELETE',
+        }).then(function () {
+          s.busy = '';
+          s.confirmDeleteId = '';
+          if (s.form && String(s.form.id) ===
+              el.getAttribute('data-place-delete-confirm')) s.form = null;
+          showToast(t('places.deleted'));
+          return loadPlaces(false);
+        }).catch(function () {
+          s.busy = '';
+          showToast(t('places.failed'));
+          renderPlaces();
+        });
+      });
+    });
+  }
+
   /* Captain application + hiring queue on the same server.
      The server owns role, document, permission and appointment decisions;
      this screen only collects, previews and displays. Document images are
@@ -5739,6 +6074,7 @@
   window.INGOBIA_V2.openAdmin = openAdmin;
   window.INGOBIA_V2.openNotif = openNotif;
   window.INGOBIA_V2.openAcct = openAcct;
+  window.INGOBIA_V2.openPlaces = openPlaces;
   window.INGOBIA_V2.reorderFrom = reorderFrom;
   window.INGOBIA_V2.chatSearchMatch = chatSearchMatch;
   window.INGOBIA_V2.adminActionMatch = adminActionMatch;
@@ -5776,6 +6112,8 @@
         openNotif();
       } else if (wantedView === 'account-data') {
         openAcct();
+      } else if (wantedView === 'places') {
+        openPlaces();
       } else if (wantedView === 'auth' || wantedView === 'account') {
         openAccount();
       }

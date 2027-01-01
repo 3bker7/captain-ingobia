@@ -2,7 +2,7 @@
 
 - **التاريخ:** 2026-12-31
 - **المصدر الحاكم:** `src/route-registry.js`؛ هذه الوثيقة مولدة منه بـ`node scripts/check-route-registry.mjs --write` ولا تُحرر يدويًا.
-- **الجرد:** 143 صف method+path، 96 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
+- **الجرد:** 144 صف method+path، 96 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
 - **بوابة fail-closed:** أي route pattern جديد أو محذوف أو action بديل جديد في أي خادم دون صف سجل يفشل `scripts/check-route-registry.mjs` واختبار `tests/route-capability-ownership.test.js`.
 - **ملاحظة:** `cap:*` تعني قدرة فوق دور مميز نشط (support/admin/developer) ما لم يُذكر غير ذلك. الملكية قاعدة object-level مستقلة عن الدور.
 
@@ -65,6 +65,7 @@
 | GET | `/api/me/addresses` | role:customer | owner=self only | own addresses[] | none |
 | POST | `/api/me/addresses` | role:customer | owner=self; dedupe within owner | address or duplicatePrevented | address/audit |
 | POST | `/api/me/addresses/:id/default` | role:customer | id AND owner=self | address or 404 | default flags/audit |
+| PATCH | `/api/me/addresses/:id` | role:customer | id AND owner=self | address or 404/422 duplicate | address update/audit |
 | DELETE | `/api/me/addresses/:id` | role:customer | id AND owner=self | ok or 404 | address delete/audit |
 | GET | `/api/me/recent-places` | role:customer | customer=self orders only | own recent places[] | none |
 | GET | `/api/me/passengers` | role:customer | owner=self only, including admin/developer in customer mode | own passengers[] | none |

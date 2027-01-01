@@ -6983,6 +6983,40 @@ function createApp(options = {}) {
       return sendJson(res, 200, { address: savedAddressView(one('SELECT * FROM saved_addresses WHERE id=?', row.id)) });
     }
     const savedAddressMatch = pathname.match(/^\/api\/me\/addresses\/([^/]+)$/);
+    if (savedAddressMatch && method === 'PATCH') {
+      requireRole(user, ['customer']);
+      const row = one('SELECT * FROM saved_addresses WHERE id=? AND owner_id=?', savedAddressMatch[1], user.id);
+      if (!row) throw httpError(404, 'العنوان المحفوظ غير موجود');
+      // Edit keeps what the form does not send: kind and the default
+      // flag stay, and the pin stays only while the address text is
+      // unchanged — a changed address with no new pin drops the old
+      // pin instead of pointing at the previous place.
+      const addressChanged = typeof body.address === 'string'
+        && domain.normalizeArabicSearch(body.address) !== domain.normalizeArabicSearch(row.address);
+      const data = domain.validateSavedAddress({
+        ...body,
+        kind: body.kind === undefined ? row.kind : body.kind,
+        lat: body.lat === undefined ? (addressChanged ? null : row.lat) : body.lat,
+        lng: body.lng === undefined ? (addressChanged ? null : row.lng) : body.lng,
+        pinConfirmed: body.pinConfirmed === undefined
+          ? (addressChanged ? false : Boolean(row.pin_confirmed)) : body.pinConfirmed,
+        isDefault: body.isDefault === undefined ? Boolean(row.is_default) : body.isDefault,
+      });
+      if (!data.ok) throw httpError(422, data.errors.join('، '));
+      const duplicate = all('SELECT * FROM saved_addresses WHERE owner_id=? AND id<>?', user.id, row.id)
+        .some((other) => domain.normalizeArabicSearch(other.address)
+          === domain.normalizeArabicSearch(data.address));
+      if (duplicate) throw httpError(422, 'عندك مكان محفوظ بنفس العنوان. عدّل المكان التاني أو احذفه الأول');
+      tx(() => {
+        if (data.isDefault) run('UPDATE saved_addresses SET is_default=0 WHERE owner_id=? AND id<>?', user.id, row.id);
+        run(`UPDATE saved_addresses SET label=?,kind=?,address=?,lat=?,lng=?,pin_confirmed=?,notes=?,is_default=?,updated_at=?
+          WHERE id=? AND owner_id=?`, data.label, data.kind, data.address, data.lat, data.lng,
+          data.pinConfirmed ? 1 : 0, data.notes, data.isDefault ? 1 : 0, nowIso(), row.id, user.id);
+        audit(user.id, 'saved_address', row.id, 'updated',
+          { kind: data.kind, hasPin: data.lat !== null, isDefault: data.isDefault });
+      });
+      return sendJson(res, 200, { address: savedAddressView(one('SELECT * FROM saved_addresses WHERE id=? AND owner_id=?', row.id, user.id)) });
+    }
     if (savedAddressMatch && method === 'DELETE') {
       requireRole(user, ['customer']);
       const row = one('SELECT * FROM saved_addresses WHERE id=? AND owner_id=?', savedAddressMatch[1], user.id);
