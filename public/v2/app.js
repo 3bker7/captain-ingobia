@@ -4583,6 +4583,8 @@
     settleKey: '', settleSig: '',
     complaints: null, complaintQuery: '', complaintFilter: 'all',
     complaintNotes: {}, complaintOutcomes: {},
+    fraudFlags: null, fraudQuery: '', fraudFilter: 'open',
+    fraudNotes: {},
     switches: null, switchReason: '',
     auditRows: null, auditQuery: '',
     exportBusy: '', exportNotice: '',
@@ -4628,6 +4630,8 @@
       sub: 'admin.actExportsSub', words: 'admin.actExportsWords' },
     { id: 'complaints', name: 'admin.actComplaints',
       sub: 'admin.actComplaintsSub', words: 'admin.actComplaintsWords' },
+    { id: 'fraud', name: 'admin.actFraud', sub: 'admin.actFraudSub',
+      words: 'admin.actFraudWords' },
     { id: 'switches', name: 'admin.actSwitches',
       sub: 'admin.actSwitchesSub', words: 'admin.actSwitchesWords' },
     { id: 'audit', name: 'admin.actAudit', sub: 'admin.actAuditSub',
@@ -4638,6 +4642,7 @@
     if (a.id === 'coupons') {
       return ['admin', 'developer'].indexOf(currentUser.role) !== -1;
     }
+    if (a.id === 'fraud') return hasCap('trust.manage');
     if (a.id === 'switches') {
       return currentUser.role === 'developer' && hasCap('system.manage');
     }
@@ -4730,7 +4735,8 @@
   function adminHasContent() {
     var s = adminState;
     return Boolean(s.orders || s.captainOrders || s.catalog || s.usersList ||
-      s.coupons || s.ledger || s.complaints || s.switches || s.auditRows);
+      s.coupons || s.ledger || s.complaints || s.fraudFlags ||
+      s.switches || s.auditRows);
   }
   function loadAdminSection(id) {
     var s = adminState;
@@ -4757,6 +4763,7 @@
     var path = id === 'coupons' ? '/api/admin/coupons'
       : id === 'accounting' ? '/api/admin/power/accounting?limit=30'
       : id === 'complaints' ? '/api/admin/dashboard?section=complaints&limit=30'
+      : id === 'fraud' ? '/api/admin/dashboard?section=fraud&limit=30'
       : id === 'switches' ? '/api/admin/power/incident-switches'
       : '/api/admin/dashboard?section=audit&limit=50';
     api(path).then(function (data) {
@@ -4766,6 +4773,8 @@
         s.ledger = (data && data.ledger) || [];
       } else if (id === 'complaints') {
         s.complaints = (data && data.complaints) || [];
+      } else if (id === 'fraud') {
+        s.fraudFlags = (data && data.fraudFlags) || [];
       } else if (id === 'switches') {
         s.switches = (data && (data.switches || data.incidentSwitches)) || [];
       } else s.auditRows = (data && data.audit) || [];
@@ -4814,6 +4823,7 @@
       else if (s.section === 'accounting') html += adminAccountingHtml();
       else if (s.section === 'exports') html += adminExportsHtml();
       else if (s.section === 'complaints') html += adminComplaintsHtml();
+      else if (s.section === 'fraud') html += adminFraudHtml();
       else if (s.section === 'switches') html += adminSwitchesHtml();
       else if (s.section === 'audit') html += adminAuditHtml();
     }
@@ -5465,6 +5475,106 @@
     }
     return html;
   }
+  /* Fraud review signals reuse the existing server queue and review
+     route as-is (trust.manage, never own flag, reason required, no
+     automatic penalty). Known server reason codes get plain Arabic;
+     a plain-Arabic server reason shows as written; any other code is
+     never shown raw. */
+  var FRAUD_REASON_KEYS = {
+    completed_financials_review_required: 'admin.fraudReasonFinancials',
+    coupon_shared_identity_review: 'admin.fraudReasonCouponIdentity',
+    captain_document_shared_across_accounts: 'admin.fraudReasonDocumentShared',
+    cancellation_burst_review: 'admin.fraudReasonCancelBurst',
+    rating_collusion_review: 'admin.fraudReasonRatingCollusion',
+    'Payment webhook checkout/amount/currency mismatch':
+      'admin.fraudReasonPaymentMismatch',
+    'Payment webhook event id reused with different payload':
+      'admin.fraudReasonPaymentReuse',
+  };
+  function fraudReasonLabel(reason) {
+    var key = FRAUD_REASON_KEYS[reason];
+    if (key) return t(key);
+    if (/[\u0600-\u06FF]/.test(String(reason || ''))) return String(reason);
+    return t('admin.fraudReasonOther');
+  }
+  function adminFraudHtml() {
+    var s = adminState;
+    if (!hasCap('trust.manage')) {
+      return '<div class="state-card"><p><strong>' +
+        esc(t('admin.sectionForbidden')) + '</strong></p></div>';
+    }
+    var html = '<h2>' + esc(t('admin.fraudTitle')) + '</h2>' +
+      '<details class="faq"><summary>' + esc(t('admin.fraudHelpQ')) +
+      '</summary><p>' + esc(t('admin.fraudHelpA')) + '</p><p>' +
+      esc(t('admin.fraudHelpB')) + '</p></details>' +
+      '<label class="field"><span>' + esc(t('admin.fraudSearch')) +
+      '</span><input id="fraudSearch" type="search" value="' +
+      esc(s.fraudQuery) + '"></label><div class="choice-grid">' +
+      [['open', 'admin.fraudOpen'], ['all', 'admin.fraudAll'],
+       ['dismissed', 'admin.fraudDismissed'],
+       ['confirmed', 'admin.fraudConfirmed']].map(function (m) {
+        return '<button type="button" class="choice' +
+          (s.fraudFilter === m[0] ? ' active' : '') +
+          '" data-fraud-filter="' + m[0] + '"><strong>' + esc(t(m[1])) +
+          '</strong></button>';
+      }).join('') + '</div>';
+    if (!s.fraudFlags) return html;
+    if (!s.fraudFlags.length) {
+      return html + '<div class="state-card"><p>' +
+        esc(t('admin.fraudEmpty')) + '</p></div>';
+    }
+    var q = s.fraudQuery.trim().toLowerCase();
+    var rows = s.fraudFlags.filter(function (f) {
+      if (s.fraudFilter !== 'all' && f.status !== s.fraudFilter) return false;
+      return !q || [f.user_name, fraudReasonLabel(f.reason)]
+        .join(' ').toLowerCase().indexOf(q) !== -1;
+    });
+    if (!rows.length) {
+      return html + '<div class="state-card"><p>' +
+        esc(t('admin.fraudNoMatch')) + '</p></div>';
+    }
+    var severityKey = function (sev) {
+      return sev === 'high' ? 'admin.fraudSeverityHigh'
+        : sev === 'medium' ? 'admin.fraudSeverityMedium'
+        : sev === 'low' ? 'admin.fraudSeverityLow'
+        : 'admin.fraudSeverityOther';
+    };
+    var statusKey = function (status) {
+      return status === 'dismissed' ? 'admin.fraudDismissed'
+        : status === 'confirmed' ? 'admin.fraudConfirmed'
+        : 'admin.fraudOpen';
+    };
+    return html + rows.map(function (f) {
+      var card = '<div class="state-card"><div class="order-card-top">' +
+        '<strong>' + esc(fraudReasonLabel(f.reason)) + '</strong>' +
+        '<span class="status-chip">' + esc(t(statusKey(f.status))) +
+        '</span></div>' +
+        '<p class="sub">' + esc(t('admin.fraudAccount')) + ': ' +
+        esc(f.user_name || t('admin.fraudUnknownAccount')) + '</p>' +
+        '<p class="sub">' + esc(t(severityKey(f.severity))) +
+        (f.order_id ? ' — ' + esc(t('admin.fraudLinkedOrder')) : '') +
+        ' — ' + esc(formatWhen(f.created_at)) + '</p>';
+      if (f.status === 'open') {
+        if (currentUser && f.user_id === currentUser.id) {
+          card += '<p class="sub">' + esc(t('admin.fraudOwnFlag')) + '</p>';
+        } else {
+          card += '<label class="field"><span>' +
+            esc(t('admin.fraudDecisionReason')) + '</span>' +
+            '<input data-fraud-note="' + esc(f.id) +
+            '" maxlength="500" value="' +
+            esc(s.fraudNotes[f.id] || '') + '"></label>' +
+            '<div class="offer-actions">' +
+            '<button class="ghost-btn" type="button" data-fraud-act="' +
+            esc(f.id) + ':dismissed"' + (s.busy ? ' disabled' : '') + '>' +
+            esc(t('admin.fraudDismissBtn')) + '</button>' +
+            '<button class="ghost-btn" type="button" data-fraud-act="' +
+            esc(f.id) + ':confirmed"' + (s.busy ? ' disabled' : '') + '>' +
+            esc(t('admin.fraudConfirmBtn')) + '</button></div>';
+        }
+      }
+      return card + '</div>';
+    }).join('');
+  }
   function adminSwitchesHtml() {
     var s = adminState;
     if (currentUser.role !== 'developer' || !hasCap('system.manage')) {
@@ -5560,6 +5670,10 @@
     v = elVal('#auditSearch'); if (v !== null) adminState.auditQuery = v;
     adminRegion.querySelectorAll('[data-complaint-note]').forEach(function (el) {
       adminState.complaintNotes[el.getAttribute('data-complaint-note')] = el.value;
+    });
+    v = elVal('#fraudSearch'); if (v !== null) adminState.fraudQuery = v;
+    adminRegion.querySelectorAll('[data-fraud-note]').forEach(function (el) {
+      adminState.fraudNotes[el.getAttribute('data-fraud-note')] = el.value;
     });
   }
   function bindAdmin() {
@@ -6076,6 +6190,53 @@
             renderAdmin(); loadAdminSection('complaints');
           }).catch(function () {
             adminState.busy = ''; adminState.notice = 'admin.complaintFailed';
+            renderAdmin();
+          });
+      });
+    });
+    var fraudSearch = adminRegion.querySelector('#fraudSearch');
+    if (fraudSearch) fraudSearch.addEventListener('input', function () {
+      syncAdminInputs();
+      adminState.fraudQuery = fraudSearch.value;
+      var pos = fraudSearch.selectionStart; renderAdmin();
+      var again = adminRegion.querySelector('#fraudSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    });
+    adminRegion.querySelectorAll('[data-fraud-filter]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.fraudFilter = el.getAttribute('data-fraud-filter');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-fraud-act]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        if (!hasCap('trust.manage') || adminState.busy) return;
+        var parts = el.getAttribute('data-fraud-act').split(String.fromCharCode(58));
+        var reason = (adminState.fraudNotes[parts[0]] || '').trim();
+        if (reason.length < 3) {
+          adminState.notice = 'admin.fraudNeedReason';
+          renderAdmin();
+          return;
+        }
+        if (!window.confirm(t('admin.fraudConfirm'))) return;
+        adminState.busy = 'fraud'; renderAdmin();
+        api('/api/admin/fraud-flags/' + encodeURIComponent(parts[0]) + '/review',
+          { method: 'POST', body: { decision: parts[1], reason: reason } })
+          .then(function () {
+            adminState.busy = ''; adminState.notice = 'admin.fraudDone';
+            delete adminState.fraudNotes[parts[0]];
+            renderAdmin(); loadAdminSection('fraud');
+          }).catch(function (err) {
+            adminState.busy = '';
+            if (err && err.status === 409) {
+              adminState.notice = 'admin.fraudAlready';
+              renderAdmin(); loadAdminSection('fraud');
+              return;
+            }
+            adminState.notice = err && err.status === 403
+              ? 'admin.fraudForbidden' : 'admin.fraudFailed';
             renderAdmin();
           });
       });

@@ -6361,7 +6361,22 @@ class ApiContext {
           maxFare: t.max_fare, fee: t.fee, createdAt: t.created_at })),
         pagination: { feeTiers: sliced.pagination } };
     }
-    if (section === 'fraud') return descPage('fraudFlags', 'fraud_flags', '*', 'created_at');
+    if (section === 'fraud') {
+      // Human review queue: the account name travels with the flag so a
+      // reviewer never decides blind on a raw account id. Raw flag
+      // fields stay for the legacy screen; trust.manage gates the
+      // whole section above.
+      const page = pageParams(url, { arity: 2 });
+      const rows = await this.db.all(`SELECT f.*, u.name AS user_name
+        FROM fraud_flags f LEFT JOIN users u ON u.id=f.user_id
+        ${page.cursor ? 'WHERE (f.created_at<? OR (f.created_at=? AND f.id<?))' : ''}
+        ORDER BY f.created_at DESC, f.id DESC LIMIT ?`,
+        ...(page.cursor ? [page.cursor[0], page.cursor[0], page.cursor[1]] : []),
+        page.limit + 1);
+      const sliced = pageSlice(rows, page.limit, (row) => [row.created_at, row.id]);
+      return { section, stats: {}, fraudFlags: sliced.page,
+        pagination: { fraudFlags: sliced.pagination } };
+    }
     if (section === 'trust') {
       const page = pageParams(url, { arity: 3 });
       const priority = "CASE WHEN status IN ('reported','under_review') THEN 0 ELSE 1 END";
