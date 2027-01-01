@@ -227,3 +227,31 @@ button:active,a:active{transform:scale(.98)}
   .stage-dot{width:32px;height:32px}
   .offer-actions{grid-template-columns:minmax(0,1fr)}
 }
+.doc-slot{
+  background:var(--surface);border:1px solid var(--border);border-radius:18px;
+  padding:12px;margin:10px 0;box-shadow:var(--shadow);min-width:0;
+  animation:rise 160ms ease-out;
+}
+.doc-slot-head{display:flex;justify-content:space-between;align-items:center;gap:10px;min-width:0}
+.doc-slot-head strong{overflow-wrap:anywhere;min-width:0}
+.doc-preview{
+  display:block;width:100%;max-height:320px;object-fit:contain;margin:10px 0;
+  border:1px solid var(--border);border-radius:14px;background:var(--surface-2);
+}
+.doc-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.doc-choose{
+  display:inline-grid;place-items:center;min-height:48px;padding:10px 16px;
+  border-radius:14px;background:var(--primary);color:var(--on-primary);
+  font-weight:800;cursor:pointer;flex:1 1 140px;text-align:center;
+}
+.doc-choose input{position:absolute;opacity:0;width:1px;height:1px}
+.doc-choose:focus-within{outline:3px solid var(--focus);outline-offset:2px}
+.doc-delete{width:auto;margin-top:0;flex:1 1 120px}
+.doc-nav{display:grid;gap:8px;margin-top:16px}
+.doc-nav .big-btn,.doc-nav .ghost-btn{margin-top:0}
+.applicant-card h2{font-size:19px;margin:16px 0 4px}
+.applicant-card .sub{color:var(--muted);margin:4px 0;overflow-wrap:anywhere}
+@media (max-width:360px){
+  .doc-slot-head{align-items:flex-start;flex-direction:column;gap:4px}
+  .doc-preview{max-height:240px}
+}

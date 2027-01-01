@@ -87,6 +87,10 @@
     deferredInstall.userChoice.then(function () { deferredInstall = null; });
   });
 
+  document.getElementById('captainBtn').addEventListener('click', function () {
+    if (window.INGOBIA_V2.openCaptain) window.INGOBIA_V2.openCaptain();
+  });
+
   var region = document.getElementById('stateRegion');
   var servicesEl = document.getElementById('services');
   var SERVICES = [
@@ -633,6 +637,8 @@
   var authRegion = document.getElementById('authRegion');
   var ordersRegion = document.getElementById('ordersRegion');
   var accountRegion = document.getElementById('accountRegion');
+  var captainRegion = document.getElementById('captainRegion');
+  var hiringRegion = document.getElementById('hiringRegion');
   var currentUser = null;
   var sessionChecked = false;
   var authChoice = '';
@@ -659,10 +665,13 @@
     authRegion.hidden = name !== 'auth';
     ordersRegion.hidden = name !== 'orders';
     accountRegion.hidden = name !== 'account';
+    captainRegion.hidden = name !== 'captain';
+    hiringRegion.hidden = name !== 'hiring';
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       var active = el.getAttribute('data-nav') === name ||
         (name === 'order' && el.getAttribute('data-nav') === 'home') ||
-        (name === 'auth' && el.getAttribute('data-nav') === 'account');
+        (name === 'auth' && el.getAttribute('data-nav') === 'account') ||
+        ((name === 'captain' || name === 'hiring') && el.getAttribute('data-nav') === 'account');
       el.classList.toggle('active', active);
       if (active) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
@@ -944,6 +953,16 @@
       openOrders();
       return;
     }
+    if (returnAfterAuth === 'captain') {
+      returnAfterAuth = '';
+      openCaptain();
+      return;
+    }
+    if (returnAfterAuth === 'hiring') {
+      returnAfterAuth = '';
+      openHiring();
+      return;
+    }
     renderAccount();
     showView('account');
   }
@@ -1108,6 +1127,9 @@
       '<p class="sub" data-x="role"></p><p class="sub" data-x="stay"></p>' +
       (authNotice ? '<p class="preview-note" data-x="notice"></p>' : '') +
       '<button class="big-btn" type="button" id="accountOrders"></button>' +
+      '<button class="ghost-btn" type="button" id="accountCaptain"></button>' +
+      (hasCap('verification.review')
+        ? '<button class="ghost-btn" type="button" id="accountHiring"></button>' : '') +
       '<a class="ghost-btn link-btn" href="/" data-x="openCurrent"></a>' +
       '<button class="ghost-btn" type="button" id="signOutBtn"></button></div>' +
       supportBoxHtml('');
@@ -1120,6 +1142,14 @@
     var ordersBtn = accountRegion.querySelector('#accountOrders');
     ordersBtn.textContent = t('orders.title');
     ordersBtn.addEventListener('click', openOrders);
+    var captainBtn = accountRegion.querySelector('#accountCaptain');
+    captainBtn.textContent = t('captain.openFromAccount');
+    captainBtn.addEventListener('click', openCaptain);
+    var hiringBtn = accountRegion.querySelector('#accountHiring');
+    if (hiringBtn) {
+      hiringBtn.textContent = t('hiring.openFromAccount');
+      hiringBtn.addEventListener('click', openHiring);
+    }
     accountRegion.querySelector('[data-x="openCurrent"]').textContent = t('account.openCurrent');
     var outBtn = accountRegion.querySelector('#signOutBtn');
     outBtn.textContent = t('account.signOut');
@@ -1529,11 +1559,780 @@
     var host = ordersRegion.querySelector('#statusDetail');
     if (host) host.scrollIntoView({ block: 'start' });
   }
+  /* Captain application + hiring queue on the same server.
+     The server owns role, document, permission and appointment decisions;
+     this screen only collects, previews and displays. Document images are
+     never stored on the device: previews live in memory only, and admin
+     image bytes come from the audited documents.view route on demand. */
+  function hasCap(cap) {
+    return Boolean(currentUser && Array.isArray(currentUser.capabilities) &&
+      currentUser.capabilities.indexOf(cap) !== -1);
+  }
+  var CAPTAIN_DOCS = [
+    { type: 'national_id_front', name: 'captain.doc.idFront', hint: 'captain.doc.idFrontHint', step: 2 },
+    { type: 'national_id_back', name: 'captain.doc.idBack', hint: 'captain.doc.idBackHint', step: 2 },
+    { type: 'selfie_front', name: 'captain.doc.selfieFront', hint: 'captain.doc.selfieFrontHint', step: 2 },
+    { type: 'selfie_right', name: 'captain.doc.selfieRight', hint: 'captain.doc.selfieRightHint', step: 2 },
+    { type: 'selfie_left', name: 'captain.doc.selfieLeft', hint: 'captain.doc.selfieLeftHint', step: 2 },
+    { type: 'driving_license', name: 'captain.doc.drivingLicense', hint: 'captain.doc.drivingLicenseHint', step: 3 },
+    { type: 'vehicle_license', name: 'captain.doc.vehicleLicense', hint: 'captain.doc.vehicleLicenseHint', step: 3 },
+    { type: 'vehicle_photo', name: 'captain.doc.vehiclePhoto', hint: 'captain.doc.vehiclePhotoHint', step: 3 },
+    { type: 'profile_photo', name: 'captain.doc.profilePhoto', hint: 'captain.doc.profilePhotoHint', step: 3, optional: true },
+    { type: 'driver_operation_card', name: 'captain.doc.operationCard', hint: 'captain.doc.operationCardHint', step: 3, optional: true },
+    { type: 'vehicle_operation_permit', name: 'captain.doc.operationPermit', hint: 'captain.doc.operationPermitHint', step: 3, optional: true },
+  ];
+  var REQUIRED_DOC_TYPES = CAPTAIN_DOCS.filter(function (d) { return !d.optional; })
+    .map(function (d) { return d.type; });
+  function docDef(type) {
+    return CAPTAIN_DOCS.filter(function (d) { return d.type === type; })[0] ||
+      { type: type, name: type === 'national_id' ? 'captain.doc.legacyId' : 'captain.doc.unknown', hint: '' };
+  }
+  function docLabel(type) { return t(docDef(type).name); }
+  function docStatusKey(status) {
+    return {
+      pending: 'captain.status.pending', approved: 'captain.status.approved',
+      rejected: 'captain.status.rejected', expired: 'captain.status.expired',
+      superseded: 'captain.status.superseded',
+    }[status] || 'captain.status.unknown';
+  }
+  function currentDoc(documents, type) {
+    var rows = (documents || []).filter(function (d) { return d.status !== 'superseded'; });
+    var found = rows.filter(function (d) { return d.documentType === type; })[0];
+    if (!found && type === 'national_id_front') {
+      found = rows.filter(function (d) { return d.documentType === 'national_id'; })[0];
+    }
+    return found || null;
+  }
+  /* Missing for submission means not uploaded yet (or rejected/expired).
+     Pending is uploaded: approval is the admin step after submission. */
+  function missingCaptainDocs(data) {
+    if (!data) return REQUIRED_DOC_TYPES.slice();
+    var required = Array.isArray(data.requiredDocuments) && data.requiredDocuments.length
+      ? data.requiredDocuments : REQUIRED_DOC_TYPES;
+    return required.filter(function (type) {
+      var doc = currentDoc(data.documents, type);
+      return !doc || doc.status === 'rejected' || doc.status === 'expired';
+    });
+  }
+  function missingText(types) {
+    return t('captain.missingPrefix') +
+      types.map(docLabel).join(t('common.listSeparator')) + t('captain.missingSuffix');
+  }
+  function safeDocImage(value) {
+    return typeof value === 'string' &&
+      /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : '';
+  }
+
+  var captainState = {
+    loading: false, error: '', offline: false, slow: false, data: null,
+    step: 1, busyDoc: '', busySubmit: false, notice: '', fieldError: '',
+    previews: {}, gate: '',
+    form: { phone: '', gender: '', vehicleType: '', vehiclePlate: '', photoVisibility: 'hidden' },
+  };
+  function syncCaptainFormFromUser() {
+    if (!currentUser) return;
+    var f = captainState.form;
+    if (!f.phone) f.phone = currentUser.phone || '';
+    if (!f.gender) f.gender = currentUser.gender || '';
+    if (!f.vehicleType) f.vehicleType = currentUser.vehicleType || '';
+    if (!f.vehiclePlate) f.vehiclePlate = currentUser.vehiclePlate || '';
+    f.photoVisibility = currentUser.profilePhotoVisibility === 'public' ? 'public' : 'hidden';
+  }
+  function captainGate() {
+    if (!currentUser) return 'signin';
+    if (currentUser.role === 'captain') return '';
+    if (Array.isArray(currentUser.grantedRoles) &&
+      currentUser.grantedRoles.indexOf('captain') !== -1) return 'switch';
+    return 'customer';
+  }
+  function openCaptain() {
+    showView('captain');
+    if (!sessionChecked) {
+      captainState.loading = true;
+      renderCaptain();
+      loadSession().then(function () {
+        captainState.loading = false;
+        openCaptain();
+      });
+      return;
+    }
+    var gate = captainGate();
+    captainState.gate = gate;
+    if (gate === 'switch') {
+      captainState.loading = true;
+      renderCaptain();
+      api('/api/me/active-role', { method: 'POST', body: { role: 'captain' } })
+        .then(function (data) {
+          if (data && data.user) adoptUser(data.user);
+          captainState.loading = false;
+          openCaptain();
+        })
+        .catch(function () {
+          captainState.loading = false;
+          captainState.error = 'captain.errorTitle';
+          renderCaptain();
+        });
+      return;
+    }
+    if (gate) { renderCaptain(); return; }
+    syncCaptainFormFromUser();
+    renderCaptain();
+    loadCaptainDocs();
+  }
+  function loadCaptainDocs() {
+    if (captainState.loading && captainState.data) return;
+    captainState.loading = true;
+    captainState.error = '';
+    captainState.offline = false;
+    captainState.slow = false;
+    renderCaptain();
+    var slowTimer = setTimeout(function () {
+      captainState.slow = true;
+      if (!captainRegion.hidden) renderCaptain();
+    }, 8000);
+    api('/api/me/documents').then(function (data) {
+      clearTimeout(slowTimer);
+      captainState.loading = false;
+      captainState.data = data;
+      renderCaptain();
+    }).catch(function (err) {
+      clearTimeout(slowTimer);
+      captainState.loading = false;
+      captainState.offline = !navigator.onLine || (err && err.code === 'offline');
+      captainState.error = captainState.offline ? 'captain.offline' : 'captain.errorTitle';
+      renderCaptain();
+    });
+  }
+  function captainStepDots() {
+    var titles = ['captain.step1', 'captain.step2', 'captain.step3'];
+    return '<ol class="step-dots">' + titles.map(function (key, i) {
+      var n = i + 1;
+      return '<li class="' + (n < captainState.step ? 'done' : n === captainState.step ? 'current' : '') + '"' +
+        (n === captainState.step ? ' aria-current="step"' : '') +
+        '><span class="step-bar"></span><small>' + esc(t(key)) + '</small></li>';
+    }).join('') + '</ol>';
+  }
+  function docSlotHtml(def) {
+    var data = captainState.data || {};
+    var doc = currentDoc(data.documents, def.type);
+    var preview = safeDocImage(captainState.previews[def.type]);
+    var busy = captainState.busyDoc === def.type;
+    var status = busy ? t('captain.doc.uploading')
+      : doc ? t(docStatusKey(doc.status)) +
+          (doc.status === 'rejected' && doc.reviewNote ? ' — ' + doc.reviewNote : '')
+      : t('captain.status.missing');
+    return '<div class="doc-slot">' +
+      '<div class="doc-slot-head"><strong>' + esc(t(def.name)) + '</strong>' +
+      '<span class="status-chip">' + esc(status) + '</span></div>' +
+      (def.hint ? '<p class="hint-line">' + esc(t(def.hint)) + '</p>' : '') +
+      (preview ? '<img class="doc-preview" src="' + preview + '" alt="' +
+        esc(t('captain.doc.previewAlt')) + '">' : '') +
+      '<div class="doc-actions">' +
+      '<label class="doc-choose"><span>' +
+      esc(t(doc ? 'captain.doc.replace' : 'captain.doc.choose')) + '</span>' +
+      '<input type="file" accept="image/jpeg,image/png,image/webp" data-doc-input="' +
+      def.type + '"' + (busy || data.uploadsEnabled === false ? ' disabled' : '') + '></label>' +
+      (doc ? '<button class="ghost-btn doc-delete" type="button" data-doc-delete="' +
+        esc(doc.id) + '" data-doc-type="' + def.type + '"' +
+        (busy ? ' disabled' : '') + '>' + esc(t('captain.doc.delete')) + '</button>' : '') +
+      '</div></div>';
+  }
+  function renderCaptain() {
+    var s = captainState;
+    var head = '<div class="order-head"><button class="ghost-btn small" type="button" id="captainBack">' +
+      esc(t('captain.backAccount')) + '</button><div><h1>' + esc(t('captain.title')) +
+      '</h1><small>' + esc(t('captain.subtitle')) + '</small></div></div>';
+    var body = '';
+    var state = pickState({
+      error: Boolean(s.error) && !s.data,
+      loading: s.loading && !s.data,
+      empty: false,
+    });
+    if (s.gate === 'signin' || s.gate === 'customer') {
+      body = '<div class="state-card"><p><strong>' +
+        esc(t(s.gate === 'signin' ? 'captain.needSignIn' : 'captain.customerAccount')) +
+        '</strong></p><button class="big-btn" type="button" id="captainSignIn">' +
+        esc(t('captain.signInCaptain')) + '</button></div>';
+    } else if (state === 'loading') {
+      body = loadingCard(s.gate === 'switch' ? 'captain.switching' : 'captain.loading', s.slow);
+    } else if (state === 'error') {
+      body = errorCard(s.error, 'captainRetry');
+    } else {
+      var user = currentUser || {};
+      var statusKey = user.verificationStatus === 'verified' ? 'captain.verified'
+        : user.verificationStatus === 'changes_requested' ? 'captain.changesRequested'
+        : user.verificationStatus === 'rejected' ? 'captain.rejectedReview'
+        : 'captain.pendingReview';
+      body += '<p class="preview-note">' + esc(t(statusKey)) + '</p>';
+      if (user.verificationNote) {
+        body += '<div class="state-card"><p><strong>' + esc(t('captain.adminNote')) +
+          '</strong></p><p class="sub">' + esc(user.verificationNote) + '</p></div>';
+      }
+      if (s.notice) body += '<p class="preview-note" role="status">' + esc(t(s.notice)) + '</p>';
+      if (s.error && s.data) {
+        body += '<div class="state-card error-card" role="alert"><p><strong>' +
+          esc(t(s.error)) + '</strong></p></div>';
+      }
+      if (s.data && s.data.uploadsEnabled === false) {
+        body += '<p class="preview-note">' + esc(t('captain.uploadsClosed')) + '</p>';
+      }
+      body += captainStepDots();
+      if (s.step === 1) {
+        body += '<label class="field"><span>' + esc(t('captain.phone')) + '</span>' +
+          '<input name="captainPhone" inputmode="tel" autocomplete="tel" maxlength="20" value="' +
+          esc(s.form.phone) + '"><small>' + esc(t('captain.phoneHint')) + '</small></label>';
+        body += choiceGroup('captain.gender', [
+          { value: 'male', name: 'captain.genderMale' },
+          { value: 'female', name: 'captain.genderFemale' },
+        ], s.form.gender, 'captain-gender', null);
+        body += choiceGroup('captain.vehicle', VEHICLES, s.form.vehicleType, 'captain-vehicle', null);
+        body += '<label class="field"><span>' + esc(t('captain.plate')) + '</span>' +
+          '<input name="captainPlate" maxlength="30" value="' + esc(s.form.vehiclePlate) +
+          '"><small>' + esc(t('captain.plateHint')) + '</small></label>';
+      } else if (s.step === 2) {
+        body += '<p class="hint-line">' + esc(t('captain.documentsNote')) + '</p>' +
+          '<p class="hint-line">' + esc(t('captain.documentsNote2')) + '</p>';
+        body += CAPTAIN_DOCS.filter(function (d) { return d.step === 2; }).map(docSlotHtml).join('');
+      } else {
+        body += CAPTAIN_DOCS.filter(function (d) { return d.step === 3; }).map(docSlotHtml).join('');
+        body += choiceGroup('captain.photoVisibility', [
+          { value: 'public', name: 'captain.photoPublic', sub: 'captain.photoPublicSub' },
+          { value: 'hidden', name: 'captain.photoHidden', sub: 'captain.photoHiddenSub' },
+        ], s.form.photoVisibility, 'photo-visibility', null);
+        var missing = missingCaptainDocs(s.data);
+        if (missing.length) {
+          body += '<p class="field-error" role="alert">' + esc(missingText(missing)) + '</p>';
+        }
+      }
+      if (s.fieldError) {
+        body += '<p class="field-error" role="alert">' + esc(s.fieldError) + '</p>';
+      }
+      body += '<div class="doc-nav">';
+      if (s.step > 1) {
+        body += '<button class="ghost-btn" type="button" id="captainPrev">' +
+          esc(t('order.back')) + '</button>';
+      }
+      if (s.step < 3) {
+        body += '<button class="big-btn" type="button" id="captainNext">' +
+          esc(t('order.next')) + '</button>';
+      } else {
+        body += '<button class="big-btn" type="button" id="captainSubmit"' +
+          (s.busySubmit || Boolean(s.busyDoc) ? ' disabled' : '') + '>' +
+          esc(t(s.busySubmit ? 'captain.submitting'
+            : user.verificationStatus === 'verified' ? 'captain.savePhotoChoice'
+            : 'captain.submit')) + '</button>';
+      }
+      body += '</div>';
+    }
+    captainRegion.innerHTML = head + body;
+    var back = captainRegion.querySelector('#captainBack');
+    if (back) back.addEventListener('click', openAccount);
+    var signIn = captainRegion.querySelector('#captainSignIn');
+    if (signIn) signIn.addEventListener('click', function () {
+      authChoice = 'captain';
+      try { localStorage.setItem('ingobia-v2-auth-choice', 'captain'); } catch (e) { /* ignore */ }
+      openAuth('captain');
+    });
+    var retry = captainRegion.querySelector('#captainRetry');
+    if (retry) retry.addEventListener('click', function () { openCaptain(); });
+    fillChoices(captainRegion);
+    captainRegion.querySelectorAll('.choice').forEach(function (el) {
+      var gender = el.getAttribute('data-captain-gender');
+      var vehicleValue = el.getAttribute('data-captain-vehicle');
+      var visibility = el.getAttribute('data-photo-visibility');
+      var pool = VEHICLES.concat([
+        { value: 'male', name: 'captain.genderMale' },
+        { value: 'female', name: 'captain.genderFemale' },
+        { value: 'public', name: 'captain.photoPublic', sub: 'captain.photoPublicSub' },
+        { value: 'hidden', name: 'captain.photoHidden', sub: 'captain.photoHiddenSub' },
+      ]);
+      var value = gender || vehicleValue || visibility;
+      var found = pool.filter(function (p) { return p.value === value; })[0];
+      if (found) {
+        el.querySelector('strong').textContent = t(found.name);
+        var small = el.querySelector('small');
+        if (small && found.sub) small.textContent = t(found.sub);
+      }
+      el.addEventListener('click', function () {
+        syncCaptainInputs();
+        if (gender) s.form.gender = gender;
+        if (vehicleValue) s.form.vehicleType = vehicleValue;
+        if (visibility) s.form.photoVisibility = visibility;
+        s.fieldError = '';
+        renderCaptain();
+      });
+    });
+    captainRegion.querySelectorAll('[data-doc-input]').forEach(function (input) {
+      input.addEventListener('change', function () {
+        var file = input.files && input.files[0];
+        if (file) uploadCaptainDoc(input.getAttribute('data-doc-input'), file);
+      });
+    });
+    captainRegion.querySelectorAll('[data-doc-delete]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        deleteCaptainDoc(btn.getAttribute('data-doc-delete'), btn.getAttribute('data-doc-type'));
+      });
+    });
+    var prev = captainRegion.querySelector('#captainPrev');
+    if (prev) prev.addEventListener('click', function () {
+      syncCaptainInputs(); s.step -= 1; s.fieldError = ''; renderCaptain(); window.scrollTo(0, 0);
+    });
+    var next = captainRegion.querySelector('#captainNext');
+    if (next) next.addEventListener('click', function () {
+      syncCaptainInputs();
+      var problem = validateCaptainStep(s.step);
+      if (problem) { s.fieldError = problem; renderCaptain(); return; }
+      s.fieldError = ''; s.step += 1; renderCaptain(); window.scrollTo(0, 0);
+    });
+    var submit = captainRegion.querySelector('#captainSubmit');
+    if (submit) submit.addEventListener('click', submitCaptain);
+  }
+  function syncCaptainInputs() {
+    var phone = captainRegion.querySelector('[name="captainPhone"]');
+    var plate = captainRegion.querySelector('[name="captainPlate"]');
+    if (phone) captainState.form.phone = phone.value;
+    if (plate) captainState.form.vehiclePlate = plate.value;
+  }
+  function validateCaptainStep(step) {
+    var f = captainState.form;
+    if (step === 1) {
+      var digits = String(f.phone || '').replace(/\D/g, '');
+      if (digits.length < 10 || digits.length > 15) return t('captain.needPhone');
+      if (f.gender !== 'male' && f.gender !== 'female') return t('captain.needGender');
+      if (!f.vehicleType) return t('captain.needVehicle');
+      if (!String(f.vehiclePlate || '').trim()) return t('captain.needPlate');
+    }
+    if (step === 2) {
+      var missing = missingCaptainDocs(captainState.data).filter(function (type) {
+        return docDef(type).step === 2;
+      });
+      if (missing.length) return missingText(missing);
+    }
+    return '';
+  }
+  function uploadCaptainDoc(type, file) {
+    var s = captainState;
+    var allowed = ['image/jpeg', 'image/png', 'image/webp'].indexOf(file.type) !== -1 ||
+      (!file.type && /\.(jpe?g|png|webp)$/i.test(file.name || ''));
+    if (!allowed) { s.fieldError = docLabel(type) + ': ' + t('captain.doc.badType'); renderCaptain(); return; }
+    if (!file.size || file.size > 2000000) {
+      s.fieldError = docLabel(type) + ': ' + t('captain.doc.tooBig'); renderCaptain(); return;
+    }
+    s.busyDoc = type;
+    s.fieldError = '';
+    s.notice = '';
+    var reader = new FileReader();
+    reader.onload = function () {
+      var dataUrl = String(reader.result || '');
+      if (safeDocImage(dataUrl)) s.previews[type] = dataUrl;
+      renderCaptain();
+      api('/api/me/documents', {
+        method: 'POST', timeoutMs: 30000,
+        body: { documentType: type, dataUrl: dataUrl, fileName: file.name },
+      }).then(function () {
+        s.busyDoc = '';
+        s.notice = 'captain.doc.uploaded';
+        loadCaptainDocs();
+      }).catch(function (err) {
+        s.busyDoc = '';
+        if (err && err.code === 'captain_document_duplicate') {
+          s.notice = 'captain.doc.alreadyThere';
+          loadCaptainDocs();
+          return;
+        }
+        s.fieldError = docLabel(type) + ': ' + t(
+          !navigator.onLine || (err && err.code === 'offline')
+            ? 'captain.offline' : 'captain.doc.uploadFailed');
+        renderCaptain();
+      });
+    };
+    reader.onerror = function () {
+      s.busyDoc = '';
+      s.fieldError = docLabel(type) + ': ' + t('captain.doc.uploadFailed');
+      renderCaptain();
+    };
+    reader.readAsDataURL(file);
+    renderCaptain();
+  }
+  function deleteCaptainDoc(id, type) {
+    if (!window.confirm(t('captain.doc.deleteConfirm'))) return;
+    captainState.busyDoc = type;
+    renderCaptain();
+    api('/api/me/documents/' + encodeURIComponent(id), { method: 'DELETE' })
+      .then(function () {
+        captainState.busyDoc = '';
+        delete captainState.previews[type];
+        captainState.notice = 'captain.doc.deleted';
+        loadCaptainDocs();
+      })
+      .catch(function () {
+        captainState.busyDoc = '';
+        captainState.fieldError = docLabel(type) + ': ' + t('captain.doc.deleteFailed');
+        renderCaptain();
+      });
+  }
+  function submitCaptain() {
+    var s = captainState;
+    syncCaptainInputs();
+    var problem = validateCaptainStep(1);
+    if (problem) { s.step = 1; s.fieldError = problem; renderCaptain(); return; }
+    var missing = missingCaptainDocs(s.data);
+    if (missing.length) {
+      s.fieldError = missingText(missing);
+      renderCaptain();
+      return;
+    }
+    s.busySubmit = true;
+    s.fieldError = '';
+    s.notice = '';
+    renderCaptain();
+    api('/api/me/profile-presentation', {
+      method: 'PATCH', body: { profilePhotoVisibility: s.form.photoVisibility },
+    }).then(function () {
+      if (currentUser && currentUser.verificationStatus === 'verified') return null;
+      return api('/api/me/verification', {
+        method: 'POST',
+        body: {
+          phone: s.form.phone, gender: s.form.gender,
+          vehicleType: s.form.vehicleType, vehiclePlate: s.form.vehiclePlate,
+        },
+      });
+    }).then(function (data) {
+      s.busySubmit = false;
+      if (data && data.user) adoptUser(data.user);
+      s.notice = currentUser && currentUser.verificationStatus === 'verified'
+        ? 'captain.savedPhotoChoice' : 'captain.submitted';
+      renderCaptain();
+      loadCaptainDocs();
+    }).catch(function (err) {
+      s.busySubmit = false;
+      s.fieldError = t(!navigator.onLine || (err && err.code === 'offline')
+        ? 'captain.offline' : 'captain.submitFailed');
+      renderCaptain();
+    });
+  }
+
+  var hiringState = {
+    loading: false, error: '', offline: false, slow: false, rows: null,
+    pagination: null, search: '', busy: '', confirmId: '', notice: '',
+    preview: { id: '', dataUrl: '' }, docNotes: {},
+  };
+  function hiringSearchMatch(row, query) {
+    var q = String(query || '').trim().toLowerCase();
+    if (!q) return true;
+    var vehicle = VEHICLES.filter(function (v) { return v.value === row.vehicleType; })[0];
+    var hay = [row.name, row.phone, row.vehiclePlate,
+      vehicle ? t(vehicle.name) : row.vehicleType].join(' ').toLowerCase();
+    return hay.indexOf(q) !== -1;
+  }
+  function openHiring() {
+    showView('hiring');
+    if (!sessionChecked) {
+      hiringState.loading = true;
+      renderHiring();
+      loadSession().then(function () {
+        hiringState.loading = false;
+        openHiring();
+      });
+      return;
+    }
+    if (!currentUser) { openAuth('hiring'); return; }
+    renderHiring();
+    loadHiring(false);
+  }
+  function loadHiring(append) {
+    var s = hiringState;
+    if (s.loading) return;
+    s.loading = true;
+    s.error = '';
+    s.offline = false;
+    s.slow = false;
+    renderHiring();
+    var slowTimer = setTimeout(function () {
+      s.slow = true;
+      if (!hiringRegion.hidden) renderHiring();
+    }, 8000);
+    var cursor = append && s.pagination && s.pagination.nextCursor
+      ? '&cursor=' + encodeURIComponent(s.pagination.nextCursor) : '';
+    api('/api/admin/dashboard?section=captain-applications&limit=30' + cursor)
+      .then(function (data) {
+        clearTimeout(slowTimer);
+        s.loading = false;
+        var rows = Array.isArray(data.captainApplications) ? data.captainApplications : [];
+        s.rows = append && s.rows ? s.rows.concat(rows) : rows;
+        s.pagination = data.pagination && data.pagination.captainApplications || null;
+        renderHiring();
+      })
+      .catch(function (err) {
+        clearTimeout(slowTimer);
+        s.loading = false;
+        s.offline = !navigator.onLine || (err && err.code === 'offline');
+        s.error = err && err.status === 403 ? 'hiring.forbidden'
+          : s.offline ? 'hiring.offline' : 'hiring.errorTitle';
+        renderHiring();
+      });
+  }
+  function applicantCardHtml(u) {
+    var s = hiringState;
+    var docs = (u.documents || []).filter(function (d) { return d.status !== 'superseded'; });
+    var vehicle = VEHICLES.filter(function (v) { return v.value === u.vehicleType; })[0];
+    var missing = Array.isArray(u.missingDocuments) ? u.missingDocuments : [];
+    var isSelf = currentUser && String(u.id) === String(currentUser.id);
+    var canDecide = hasCap('verification.review');
+    var acceptDisabled = !u.documentsComplete || isSelf || !canDecide || Boolean(s.busy);
+    var html = '<article class="state-card applicant-card">' +
+      '<div class="doc-slot-head"><strong>' + esc(u.name || t('hiring.applicant')) + '</strong>' +
+      '<span class="status-chip">' + esc(t('hiring.waiting')) + '</span></div>';
+    if (u.phone) {
+      html += '<p class="sub">' + esc(t('hiring.phone')) + ': <span dir="ltr">' +
+        esc(u.phone) + '</span></p>';
+    }
+    if (vehicle || u.vehiclePlate) {
+      html += '<p class="sub">' + esc(t('hiring.vehicle')) + ': ' +
+        esc(vehicle ? t(vehicle.name) : '') +
+        (u.vehiclePlate ? ' — ' + esc(t('hiring.plate')) + ': ' + esc(u.vehiclePlate) : '') + '</p>';
+    }
+    if (u.createdAt) {
+      html += '<p class="sub">' + esc(t('hiring.appliedAt')) + ': ' +
+        esc(formatWhen(u.createdAt)) + '</p>';
+    }
+    if (u.verificationNote) {
+      html += '<p class="sub">' + esc(t('captain.adminNote')) + ': ' +
+        esc(u.verificationNote) + '</p>';
+    }
+    html += '<h2>' + esc(t('hiring.documents')) + '</h2>';
+    if (u.documentsHidden) {
+      html += '<p class="hint-line">' + esc(t('hiring.documentsHidden')) + '</p>';
+    } else if (!docs.length) {
+      html += '<p class="hint-line">' + esc(t('hiring.noDocuments')) + '</p>';
+    } else {
+      html += docs.map(function (doc) {
+        var preview = s.preview.id === doc.id ? safeDocImage(s.preview.dataUrl) : '';
+        var row = '<div class="doc-slot"><div class="doc-slot-head"><strong>' +
+          esc(docLabel(doc.documentType)) + '</strong><span class="status-chip">' +
+          esc(t(docStatusKey(doc.status))) + '</span></div>';
+        if (doc.reviewNote) row += '<p class="sub">' + esc(doc.reviewNote) + '</p>';
+        if (preview) {
+          row += '<img class="doc-preview" src="' + preview + '" alt="' +
+            esc(t('hiring.photoAlt')) + '">';
+        }
+        row += '<div class="doc-actions">';
+        if (hasCap('documents.view') && !doc.imageDestroyedAt) {
+          row += '<button class="ghost-btn doc-delete" type="button" data-view-doc="' +
+            esc(doc.id) + '"' + (s.busy ? ' disabled' : '') + '>' +
+            esc(t(preview ? 'hiring.hidePhoto' : 'hiring.viewPhoto')) + '</button>';
+        }
+        row += '</div>';
+        if (hasCap('documents.review') && doc.status === 'pending' && !isSelf) {
+          row += '<label class="field"><span>' + esc(t('hiring.docNote')) + '</span>' +
+            '<input data-doc-note="' + esc(doc.id) + '" maxlength="300" value="' +
+            esc(s.docNotes[doc.id] || '') + '"><small>' + esc(t('hiring.docNoteHint')) +
+            '</small></label><div class="doc-actions">' +
+            '<button class="retry-btn" type="button" data-approve-doc="' + esc(doc.id) + '"' +
+            (s.busy ? ' disabled' : '') + '>' + esc(t('hiring.approveDoc')) + '</button>' +
+            '<button class="ghost-btn doc-delete" type="button" data-reject-doc="' + esc(doc.id) + '"' +
+            (s.busy ? ' disabled' : '') + '>' + esc(t('hiring.rejectDoc')) + '</button></div>';
+        }
+        return row + '</div>';
+      }).join('');
+    }
+    html += missing.length
+      ? '<p class="field-error">' + esc(t('hiring.notApprovedPrefix') +
+          missing.map(docLabel).join(t('common.listSeparator'))) + '</p>'
+      : '<p class="hint-line">' + esc(t('hiring.allApproved')) + '</p>';
+    if (isSelf) html += '<p class="hint-line">' + esc(t('hiring.selfReview')) + '</p>';
+    else if (!canDecide) html += '<p class="hint-line">' + esc(t('hiring.noDecisionCap')) + '</p>';
+    else if (!u.documentsComplete) {
+      html += '<p class="hint-line">' + esc(t('hiring.acceptDisabled')) + '</p>';
+    }
+    if (s.confirmId === u.id) {
+      html += '<div class="state-card error-card" role="alert"><p><strong>' +
+        esc(t('hiring.confirmPrefix') + (u.name || t('hiring.applicant')) +
+          t('hiring.confirmSuffix')) + '</strong></p>' +
+        '<button class="big-btn" type="button" data-confirm-appoint="' + esc(u.id) + '"' +
+        (s.busy ? ' disabled' : '') + '>' +
+        esc(t(s.busy === 'appoint:' + u.id ? 'hiring.appointing' : 'hiring.confirmAccept')) +
+        '</button><button class="ghost-btn" type="button" data-cancel-appoint="1">' +
+        esc(t('hiring.cancelConfirm')) + '</button></div>';
+    } else {
+      html += '<button class="big-btn" type="button" data-accept-appoint="' + esc(u.id) + '"' +
+        (acceptDisabled ? ' disabled aria-disabled="true"' : '') + '>' +
+        esc(t('hiring.acceptAppoint')) + '</button>';
+    }
+    return html + '</article>';
+  }
+  function renderHiring() {
+    var s = hiringState;
+    var head = '<div class="order-head"><button class="ghost-btn small" type="button" id="hiringBack">' +
+      esc(t('captain.backAccount')) + '</button><div><h1>' + esc(t('hiring.title')) +
+      '</h1><small>' + esc(t('hiring.subtitle')) + '</small></div></div>';
+    var filtered = s.rows ? s.rows.filter(function (row) {
+      return hiringSearchMatch(row, s.search);
+    }) : null;
+    var state = pickState({
+      error: Boolean(s.error) && !s.rows,
+      loading: s.loading && !s.rows,
+      empty: Boolean(filtered && !filtered.length),
+    });
+    var body = '';
+    if (s.notice) body += '<p class="preview-note" role="status">' + esc(t(s.notice)) + '</p>';
+    if (s.error && s.rows) {
+      body += '<div class="state-card error-card" role="alert"><p><strong>' +
+        esc(t(s.error)) + '</strong></p></div>';
+    }
+    if (state === 'loading') body += loadingCard('hiring.loading', s.slow);
+    else if (state === 'error') body += errorCard(s.error, 'hiringRetry');
+    else {
+      body += '<label class="field"><span>' + esc(t('hiring.search')) + '</span>' +
+        '<input id="hiringSearch" type="search" value="' + esc(s.search) + '">' +
+        '<small>' + esc(t('hiring.searchHint')) + '</small></label>' +
+        '<button class="ghost-btn" type="button" id="hiringRefresh"' +
+        (s.loading ? ' disabled' : '') + '>' + esc(t('hiring.refresh')) + '</button>';
+      if (state === 'empty') {
+        body += '<div class="state-card"><p><strong>' +
+          esc(t(s.search ? 'hiring.noSearchResults' : 'hiring.emptyTitle')) + '</strong></p>' +
+          (s.search ? '' : '<p class="sub">' + esc(t('hiring.emptySub')) + '</p>') + '</div>';
+      } else {
+        body += filtered.map(applicantCardHtml).join('');
+      }
+      if (s.pagination && s.pagination.hasMore) {
+        body += '<button class="ghost-btn" type="button" id="hiringMore"' +
+          (s.loading ? ' disabled' : '') + '>' + esc(t('hiring.loadMore')) + '</button>';
+      }
+    }
+    hiringRegion.innerHTML = head + body;
+    var back = hiringRegion.querySelector('#hiringBack');
+    if (back) back.addEventListener('click', openAccount);
+    var retry = hiringRegion.querySelector('#hiringRetry');
+    if (retry) retry.addEventListener('click', function () { loadHiring(false); });
+    var refresh = hiringRegion.querySelector('#hiringRefresh');
+    if (refresh) refresh.addEventListener('click', function () { loadHiring(false); });
+    var more = hiringRegion.querySelector('#hiringMore');
+    if (more) more.addEventListener('click', function () { loadHiring(true); });
+    var search = hiringRegion.querySelector('#hiringSearch');
+    if (search) search.addEventListener('input', function () {
+      s.search = search.value;
+      var pos = search.selectionStart;
+      renderHiring();
+      var again = hiringRegion.querySelector('#hiringSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    });
+    hiringRegion.querySelectorAll('[data-doc-note]').forEach(function (input) {
+      input.addEventListener('input', function () {
+        s.docNotes[input.getAttribute('data-doc-note')] = input.value;
+      });
+    });
+    hiringRegion.querySelectorAll('[data-view-doc]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        viewHiringDoc(btn.getAttribute('data-view-doc'));
+      });
+    });
+    hiringRegion.querySelectorAll('[data-approve-doc]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        reviewHiringDoc(btn.getAttribute('data-approve-doc'), 'approved');
+      });
+    });
+    hiringRegion.querySelectorAll('[data-reject-doc]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        reviewHiringDoc(btn.getAttribute('data-reject-doc'), 'rejected');
+      });
+    });
+    hiringRegion.querySelectorAll('[data-accept-appoint]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        s.confirmId = btn.getAttribute('data-accept-appoint');
+        s.notice = '';
+        renderHiring();
+      });
+    });
+    hiringRegion.querySelectorAll('[data-cancel-appoint]').forEach(function (btn) {
+      btn.addEventListener('click', function () { s.confirmId = ''; renderHiring(); });
+    });
+    hiringRegion.querySelectorAll('[data-confirm-appoint]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        appointCaptain(btn.getAttribute('data-confirm-appoint'));
+      });
+    });
+  }
+  function viewHiringDoc(id) {
+    var s = hiringState;
+    if (s.preview.id === id) {
+      s.preview = { id: '', dataUrl: '' };
+      renderHiring();
+      return;
+    }
+    s.busy = 'view:' + id;
+    s.notice = 'hiring.photoLoading';
+    renderHiring();
+    api('/api/admin/documents/' + encodeURIComponent(id)).then(function (data) {
+      s.busy = '';
+      s.notice = '';
+      var image = data && data.document ? safeDocImage(data.document.dataUrl) : '';
+      if (!image) { s.error = 'hiring.photoFailed'; renderHiring(); return; }
+      s.preview = { id: id, dataUrl: image };
+      renderHiring();
+    }).catch(function () {
+      s.busy = '';
+      s.notice = '';
+      s.error = 'hiring.photoFailed';
+      renderHiring();
+    });
+  }
+  function reviewHiringDoc(id, status) {
+    var s = hiringState;
+    var note = String(s.docNotes[id] || '').trim();
+    if (status === 'rejected' && note.length < 3) {
+      s.error = 'hiring.needDocNote';
+      renderHiring();
+      return;
+    }
+    s.busy = 'doc:' + id;
+    s.error = '';
+    renderHiring();
+    api('/api/admin/documents/' + encodeURIComponent(id) + '/review', {
+      method: 'POST', body: { status: status, note: note || null },
+    }).then(function () {
+      s.busy = '';
+      delete s.docNotes[id];
+      if (s.preview.id === id) s.preview = { id: '', dataUrl: '' };
+      s.notice = 'hiring.docSaved';
+      loadHiring(false);
+    }).catch(function () {
+      s.busy = '';
+      s.error = 'hiring.docFailed';
+      renderHiring();
+    });
+  }
+  function appointCaptain(id) {
+    var s = hiringState;
+    s.busy = 'appoint:' + id;
+    s.error = '';
+    renderHiring();
+    api('/api/admin/users/' + encodeURIComponent(id) + '/verify', {
+      method: 'POST', body: {},
+    }).then(function () {
+      s.busy = '';
+      s.confirmId = '';
+      s.rows = (s.rows || []).filter(function (row) { return String(row.id) !== String(id); });
+      s.notice = 'hiring.appointed';
+      renderHiring();
+      loadHiring(false);
+    }).catch(function () {
+      s.busy = '';
+      s.error = 'hiring.appointFailed';
+      renderHiring();
+      loadHiring(false);
+    });
+  }
+
   window.INGOBIA_V2.openAuth = openAuth;
   window.INGOBIA_V2.openOrders = openOrders;
   window.INGOBIA_V2.openStatus = openStatus;
   window.INGOBIA_V2.stageOf = stageOf;
   window.INGOBIA_V2.statusKey = statusKey;
+  window.INGOBIA_V2.openCaptain = openCaptain;
+  window.INGOBIA_V2.openHiring = openHiring;
+  window.INGOBIA_V2.missingCaptainDocs = missingCaptainDocs;
+  window.INGOBIA_V2.hiringSearchMatch = hiringSearchMatch;
 
   load();
   var params = new URLSearchParams(location.search);
@@ -1553,6 +2352,10 @@
         else openAuth('orders');
       } else if (wantedView === 'orders') {
         openOrders();
+      } else if (wantedView === 'captain') {
+        openCaptain();
+      } else if (wantedView === 'hiring') {
+        openHiring();
       } else if (wantedView === 'auth' || wantedView === 'account') {
         openAccount();
       }
