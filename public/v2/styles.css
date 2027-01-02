@@ -404,3 +404,13 @@ html[data-theme="dark"] .danger-fill{color:#14100c}
 .geo-attribution{color:var(--muted)}
 .geo-confirm{margin:0 0 10px}
 @media (max-width:360px){.geo-btn{flex-basis:100%;justify-content:center}.geo-hint{flex-basis:100%}}
+
+/* Place search by typing: same touch targets, results full width. */
+.place-search{margin:0 0 10px;min-width:0}
+.place-search-field{margin-bottom:8px}
+.place-search-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 6px}
+.place-result{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;margin:0 0 8px;text-align:start;overflow-wrap:anywhere}
+.place-result svg{width:20px;height:20px;flex:0 0 auto}
+.place-result span{min-width:0}
+.place-result small{display:block;color:var(--muted);overflow-wrap:anywhere}
+@media (max-width:360px){.place-search-row .geo-btn{flex-basis:100%;justify-content:center}}

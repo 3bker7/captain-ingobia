@@ -451,6 +451,152 @@
       });
     });
   }
+  /* Place search by typing, order addresses only: the server route
+     already exists (signed-in, per-account cache, one shared
+     Nominatim gate, Egypt only, manual fallback) and the old UI
+     reached it for the pickup place only. Picking a result sets the
+     address text plus an unconfirmed pin: the customer still ticks
+     the same confirmation as a GPS pin, and editing the text drops
+     it. No accuracy or arrival promise is made; a shown distance is
+     the server straight-line estimate only. Guests keep manual
+     entry and are offered sign-in instead of a dead search box. */
+  var placeSearchState = {
+    pickup: { query: '', loading: false, results: null, msgKey: '', attribution: '', generation: 0 },
+    dropoff: { query: '', loading: false, results: null, msgKey: '', attribution: '', generation: 0 },
+  };
+  function placeSearchHtml(target) {
+    if (!currentUser) {
+      return '<div class="place-search"><p class="geo-hint">' +
+        esc(t('placeSearch.signIn')) + '</p>' +
+        '<button class="ghost-btn geo-btn" type="button" data-place-search-signin="1">' +
+        esc(t('placeSearch.signInBtn')) + '</button></div>';
+    }
+    var st = placeSearchState[target];
+    var html = '<div class="place-search">' +
+      '<label class="field place-search-field"><span>' + esc(t('placeSearch.label')) +
+      '</span><input data-place-search-query="' + target + '" maxlength="120" value="' +
+      esc(st.query) + '" placeholder="' + esc(t('placeSearch.placeholder')) +
+      '" autocomplete="off"></label>' +
+      '<div class="place-search-row"><button class="ghost-btn geo-btn" type="button" ' +
+      'data-place-search="' + target + '"' + (st.loading ? ' disabled' : '') + '>' +
+      icon('pin') + '<span>' + esc(t(st.loading ? 'placeSearch.loading' : 'placeSearch.button')) +
+      '</span></button><small class="geo-hint">' + esc(t('placeSearch.hint')) + '</small></div>' +
+      '<details class="faq"><summary>' + esc(t('placeSearch.helpQ')) +
+      '</summary><p>' + esc(t('placeSearch.helpA')) + '</p><p>' +
+      esc(t('placeSearch.helpB')) + '</p></details>';
+    if (st.loading) {
+      html += '<p class="geo-status" role="status">' + esc(t('placeSearch.loading')) + '</p>';
+    } else if (st.msgKey) {
+      html += '<p class="geo-status geo-warn" role="status" data-place-search-status="' +
+        target + '">' + esc(t(st.msgKey)) + '</p>';
+    } else if (st.results && st.results.length) {
+      html += '<p class="geo-status" role="status">' + esc(t('placeSearch.results')) + '</p>' +
+        st.results.map(function (place, index) {
+          var distance = typeof place.distanceKm === 'number' && isFinite(place.distanceKm)
+            ? ' ' + esc(t('placeSearch.distance')) + ' ' +
+              (place.distanceKm < 1 ? place.distanceKm.toFixed(2)
+                : place.distanceKm.toFixed(1)) + ' ' + esc(t('placeSearch.kmStraight'))
+            : '';
+          return '<button class="ghost-btn place-result" type="button" data-place-result="' +
+            target + ':' + index + '">' + icon('pin') + '<span><strong>' +
+            esc(place.shortName || place.name) + '</strong><small>' + esc(place.name) +
+            distance + '</small></span></button>';
+        }).join('');
+    }
+    if (st.attribution) {
+      html += '<p class="geo-status"><small class="geo-attribution" dir="ltr">' +
+        esc(st.attribution) + '</small></p>';
+    }
+    return html + '</div>';
+  }
+  function runPlaceSearch(target) {
+    var st = placeSearchState[target];
+    var input = orderRegion.querySelector('[data-place-search-query="' + target + '"]');
+    var query = input ? input.value.trim() : st.query.trim();
+    st.query = query;
+    syncDraft();
+    if (query.length < 2) { st.msgKey = 'placeSearch.needQuery'; st.results = null; renderOrder(); return; }
+    if (query.length > 120) { st.msgKey = 'placeSearch.tooLong'; st.results = null; renderOrder(); return; }
+    if (!currentUser) { saveDraft(); openAuth('order'); return; }
+    var generation = ++st.generation;
+    st.loading = true; st.results = null; st.msgKey = ''; st.attribution = '';
+    renderOrder();
+    var bias = geoPinOf(target) || geoPinOf(target === 'pickup' ? 'dropoff' : 'pickup');
+    var path = '/api/places/search?q=' + encodeURIComponent(query) +
+      (bias ? '&lat=' + encodeURIComponent(bias.lat) + '&lng=' + encodeURIComponent(bias.lng) : '');
+    api(path).then(function (data) {
+      if (generation !== st.generation) return;
+      st.loading = false;
+      st.attribution = data && typeof data.attribution === 'string' ? data.attribution : '';
+      var rows = data && Array.isArray(data.places) ? data.places : [];
+      st.results = rows.filter(function (place) {
+        return place && typeof place.name === 'string' && place.name.trim() &&
+          isFinite(Number(place.lat)) && Number(place.lat) >= -90 && Number(place.lat) <= 90 &&
+          isFinite(Number(place.lng)) && Number(place.lng) >= -180 && Number(place.lng) <= 180;
+      }).slice(0, 6).map(function (place) {
+        return { name: place.name.trim().slice(0, 300),
+          shortName: typeof place.shortName === 'string' ? place.shortName.trim().slice(0, 120) : '',
+          lat: Number(place.lat), lng: Number(place.lng),
+          distanceKm: typeof place.distanceKm === 'number' && isFinite(place.distanceKm)
+            ? place.distanceKm : null };
+      });
+      st.msgKey = st.results.length ? ''
+        : data && data.fallbackReason === 'rate_limited' ? 'placeSearch.busy'
+        : data && data.fallbackReason ? 'placeSearch.unavailable' : 'placeSearch.none';
+      renderOrder();
+    }).catch(function (err) {
+      if (generation !== st.generation) return;
+      st.loading = false; st.results = null;
+      if (err && (err.status === 401 || err.status === 403)) { saveDraft(); openAuth('order'); return; }
+      st.msgKey = err && err.status === 429 ? 'placeSearch.busy' : 'placeSearch.failed';
+      renderOrder();
+    });
+  }
+  function pickPlaceResult(target, index) {
+    var st = placeSearchState[target];
+    var place = st.results && st.results[index];
+    if (!place) return;
+    syncDraft();
+    draft[target + 'Address'] = place.name;
+    geoSetPin(target, place.lat, place.lng, null);
+    geoState[target].text = place.name;
+    geoState[target].kind = 'warn';
+    geoState[target].msgKey = 'placeSearch.chosen';
+    geoState[target].accuracy = null;
+    geoState[target].attribution = st.attribution;
+    if (target === 'pickup' && !isRide()) {
+      draft.placeName = (place.shortName || place.name.split(',')[0]).trim().slice(0, 120);
+    }
+    st.results = null; st.msgKey = '';
+    saveDraft(); renderOrder();
+    var address = orderRegion.querySelector('[name="' + target + 'Address"]');
+    if (address) address.focus();
+  }
+  function bindPlaceSearch(root) {
+    root.querySelectorAll('[data-place-search-signin]').forEach(function (el) {
+      el.addEventListener('click', function () { syncDraft(); saveDraft(); openAuth('order'); });
+    });
+    root.querySelectorAll('[data-place-search]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        runPlaceSearch(el.getAttribute('data-place-search'));
+      });
+    });
+    root.querySelectorAll('[data-place-search-query]').forEach(function (el) {
+      el.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          runPlaceSearch(el.getAttribute('data-place-search-query'));
+        }
+      });
+    });
+    root.querySelectorAll('[data-place-result]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var value = el.getAttribute('data-place-result');
+        var cut = value.indexOf(':');
+        pickPlaceResult(value.slice(0, cut), Number(value.slice(cut + 1)));
+      });
+    });
+  }
   /* Editing the address text after a pin was captured drops the pin
      in place (no re-render, so typing never loses focus). */
   function geoAddressEdited(target, value, root) {
@@ -551,10 +697,12 @@
       body += field(fromKey, 'pickupAddress', draft.pickupAddress, null, 'maxlength="300" autocomplete="street-address"');
       specs.push([fromKey, null, 'order.fromHint']);
       body += geoHtml('pickup');
+      body += placeSearchHtml('pickup');
       body += placeChipsHtml('pickupAddress');
       body += field(toKey, 'dropoffAddress', draft.dropoffAddress, null, 'maxlength="300" autocomplete="street-address"');
       specs.push([toKey, null, 'order.toHint']);
       body += geoHtml('dropoff');
+      body += placeSearchHtml('dropoff');
       body += placeChipsHtml('dropoffAddress');
       if (isRide()) {
         body += choiceGroup('order.vehicle', VEHICLES, draft.vehicleType, 'vehicle', null);
@@ -767,6 +915,7 @@
         if (input) input.focus();
       };
     });
+    bindPlaceSearch(orderRegion);
     orderRegion.querySelectorAll('#orderForm input, #orderForm textarea').forEach(function (el) {
       el.addEventListener('input', function () {
         if (el.name === 'pickupAddress' || el.name === 'dropoffAddress') {
@@ -898,6 +1047,12 @@
       }
       clearDraft();
       draft = blankOrder(draft.type);
+      ['pickup', 'dropoff'].forEach(function (target) {
+        placeSearchState[target].query = '';
+        placeSearchState[target].results = null;
+        placeSearchState[target].msgKey = '';
+        placeSearchState[target].generation += 1;
+      });
       renderOrder();
     }).catch(function (err) {
       clearTimeout(slowTimer);
