@@ -392,6 +392,11 @@ html[data-theme="dark"] .danger-fill{color:#14100c}
 .place-chips-label{color:var(--muted);font-weight:800}
 .place-chip{min-height:48px;max-width:100%;overflow-wrap:anywhere}
 #placesRegion .state-card{overflow-wrap:anywhere;min-width:0}
+/* Account consents: same cards/actions, touch >=48px. */
+.consent-card{margin:0}
+#consentsRegion .state-card{overflow-wrap:anywhere;min-width:0}
+#consentsRegion .place-actions .link-btn{flex:1 1 120px;width:auto;margin-top:0;min-height:48px}
+@media (max-width:360px){#consentsRegion .place-actions .link-btn{flex-basis:100%}}
 @media (max-width:360px){.place-actions .ghost-btn{flex-basis:100%}}
 
 /* Device location: same cards, touch >=48px, honest status line. */

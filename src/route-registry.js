@@ -47,6 +47,7 @@ const ROUTES = [
   row('GET', '/api/me/coupons', CUST_CAP, 'self only', 'own balances/redemptions', 'none'),
   row('POST', '/api/me/coupons/redeem', CUST_CAP, 'self only; idempotency key', 'reward or named coupon error', 'redemption/balance/ledger/audit/notification'),
   row('POST', '/api/me/consent', CUST_CAP, 'self only; current versions', 'consent state', 'consent records/audit'),
+  row('POST', '/api/me/consent/withdraw', CUST_CAP, 'self only; own required document; optional reason; no active order', 'consent state or named 409/422', 'current-version consent record delete/audit; no data deletion'),
   row('GET', '/api/me/complaints', ALL, 'reporter=self only', 'own complaints[]', 'none'),
   row('GET', '/api/me/export', ALL, 'self only; counterparty PII minimized', 'own export JSON with completeness meta', 'audit; rate limit'),
   row('POST', '/api/me/delete-account', ALL, 'self only; typed confirmation; blockers checked', 'ok or blocker code', 'anonymize/delete own data; retain financial/audit records'),

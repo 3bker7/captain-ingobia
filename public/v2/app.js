@@ -1369,11 +1369,13 @@
     if (placesEl) placesEl.hidden = name !== 'places';
     var passengersEl = document.getElementById('passengersRegion');
     if (passengersEl) passengersEl.hidden = name !== 'passengers';
+    var consentsEl = document.getElementById('consentsRegion');
+    if (consentsEl) consentsEl.hidden = name !== 'consents';
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       var active = el.getAttribute('data-nav') === name ||
         (name === 'order' && el.getAttribute('data-nav') === 'home') ||
         (name === 'auth' && el.getAttribute('data-nav') === 'account') ||
-        ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work' || name === 'notif' || name === 'acct' || name === 'places' || name === 'passengers') && el.getAttribute('data-nav') === 'account');
+        ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work' || name === 'notif' || name === 'acct' || name === 'places' || name === 'passengers' || name === 'consents') && el.getAttribute('data-nav') === 'account');
       el.classList.toggle('active', active);
       if (active) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
@@ -1479,6 +1481,8 @@
       savedPassengersState.rows = null; savedPassengersState.ownerId = '';
     passengersManageState.rows = null; passengersManageState.ownerId = '';
     passengersManageState.form = null; passengersManageState.confirmDeleteId = '';
+    consentsState.consent = null; consentsState.ownerId = '';
+    consentsState.confirmWithdraw = ''; consentsState.reason = '';
       notifState.prefsDraft = null; notifState.prefsOwnerId = '';
       notifState.rows = null; notifState.unread = 0;
       try { localStorage.removeItem('ingobia-v2-last-order'); } catch (e) { /* ignore */ }
@@ -1497,6 +1501,8 @@
     savedPassengersState.rows = null; savedPassengersState.ownerId = '';
     passengersManageState.rows = null; passengersManageState.ownerId = '';
     passengersManageState.form = null; passengersManageState.confirmDeleteId = '';
+    consentsState.consent = null; consentsState.ownerId = '';
+    consentsState.confirmWithdraw = ''; consentsState.reason = '';
     notifState.prefsDraft = null; notifState.prefsOwnerId = '';
     notifState.rows = null; notifState.unread = 0;
     try {
@@ -1861,6 +1867,8 @@
       (user.role === 'customer'
         ? '<button class="ghost-btn" type="button" id="accountPlaces"></button>' +
           '<button class="ghost-btn" type="button" id="accountPassengers"></button>' : '') +
+      (user.role === 'customer' || user.role === 'captain'
+        ? '<button class="ghost-btn" type="button" id="accountConsents"></button>' : '') +
       '<button class="ghost-btn" type="button" id="accountChat"></button>' +
       (isStaff()
         ? '<button class="ghost-btn" type="button" id="accountAdmin"></button>' : '') +
@@ -1903,6 +1911,11 @@
     if (passengersBtn) {
       passengersBtn.textContent = t('passengers.openFromAccount');
       passengersBtn.addEventListener('click', openPassengers);
+    }
+    var consentsBtn = accountRegion.querySelector('#accountConsents');
+    if (consentsBtn) {
+      consentsBtn.textContent = t('consents.openFromAccount');
+      consentsBtn.addEventListener('click', openConsents);
     }
     var chatBtn = accountRegion.querySelector('#accountChat');
     chatBtn.textContent = t(isStaff() ? 'chat.openSupportFromAccount' : 'chat.openFromAccount');
@@ -3954,6 +3967,293 @@
         });
       });
     });
+  }
+
+  /* Account consents on the same server: the legal documents the
+     signed-in customer/captain must accept (privacy + customer terms
+     or captain guide). State comes from /api/me; accepting posts the
+     current versions to the existing route, and withdrawing posts to
+     the withdraw route with an OPTIONAL reason (product decision:
+     nobody is forced to explain). Withdrawing stops service use
+     until re-acceptance and deletes no data; the copy says exactly
+     that and promises no deletion. State stays tied to its account. */
+  var consentsRegion = document.getElementById('consentsRegion');
+  var consentsState = {
+    loading: false, error: '', offline: false, slow: false,
+    consent: null, ownerId: '', busy: '', confirmWithdraw: '', reason: '',
+  };
+  var CONSENT_DOCS = {
+    privacy: { name: 'consents.docPrivacy', href: '/privacy' },
+    customerTerms: { name: 'consents.docCustomerTerms', href: '/customer-terms' },
+    captainGuide: { name: 'consents.docCaptainGuide', href: '/captain-guide' },
+  };
+  function sanitizeConsent(data) {
+    var consent = data && typeof data === 'object' ? data : {};
+    var required = (Array.isArray(consent.required) ? consent.required : [])
+      .filter(function (doc) { return CONSENT_DOCS[doc]; });
+    var accepted = {};
+    required.forEach(function (doc) {
+      var row = consent.accepted && consent.accepted[doc];
+      if (row && typeof row.version === 'string') {
+        accepted[doc] = { version: row.version,
+          acceptedAt: typeof row.acceptedAt === 'string' ? row.acceptedAt : '' };
+      }
+    });
+    var versions = {};
+    required.forEach(function (doc) {
+      var current = consent.currentVersions && consent.currentVersions[doc];
+      if (current && typeof current.version === 'string') {
+        versions[doc] = current.version;
+      }
+    });
+    var missing = required.filter(function (doc) {
+      return !accepted[doc] || accepted[doc].version !== versions[doc];
+    });
+    return { required: required, accepted: accepted, versions: versions,
+      missing: missing };
+  }
+  function openConsents() {
+    if (!currentUser) { openAuth('account'); return; }
+    if (['customer', 'captain'].indexOf(currentUser.role) === -1) {
+      openAccount(); return;
+    }
+    consentsState.confirmWithdraw = '';
+    consentsState.reason = '';
+    showView('consents');
+    loadConsents(false);
+  }
+  function loadConsents(manual) {
+    if (!currentUser ||
+        ['customer', 'captain'].indexOf(currentUser.role) === -1) {
+      return Promise.resolve();
+    }
+    var s = consentsState;
+    if (s.ownerId !== String(currentUser.id)) {
+      s.consent = null;
+      s.ownerId = String(currentUser.id);
+      s.confirmWithdraw = '';
+      s.reason = '';
+    }
+    if (s.loading) return Promise.resolve();
+    s.loading = true;
+    s.error = '';
+    s.slow = false;
+    renderConsents();
+    var ownerId = s.ownerId;
+    var slowTimer = setTimeout(function () {
+      if (s.loading && !s.consent && s.ownerId === ownerId) {
+        s.slow = true;
+        renderConsents();
+      }
+    }, 8000);
+    return api('/api/me').then(function (data) {
+      clearTimeout(slowTimer);
+      if (s.ownerId !== ownerId) return;
+      s.loading = false;
+      s.offline = false;
+      s.consent = sanitizeConsent(data && data.user && data.user.consent);
+      if (currentUser && String(currentUser.id) === ownerId) {
+        currentUser.consent = data.user.consent;
+      }
+      renderConsents();
+    }).catch(function (err) {
+      clearTimeout(slowTimer);
+      if (s.ownerId !== ownerId) return;
+      s.loading = false;
+      if (err && (err.status === 401 || err.status === 403)) {
+        openAuth('account');
+        return;
+      }
+      s.offline = !navigator.onLine || (err && err.code === 'offline');
+      s.error = s.offline && s.consent ? ''
+        : s.offline ? 'consents.offline' : 'consents.errorTitle';
+      renderConsents();
+      if (manual) showToast(t('consents.failed'));
+    });
+  }
+  function consentDate(iso) {
+    var when = new Date(iso);
+    if (!iso || isNaN(when.getTime())) return '';
+    try { return when.toLocaleDateString('ar-EG'); }
+    catch (e) { return iso.slice(0, 10); }
+  }
+  function renderConsents() {
+    if (!consentsRegion || !currentUser) return;
+    var s = consentsState;
+    var consent = s.consent;
+    var state = pickState({
+      error: Boolean(s.error) && !consent,
+      loading: s.loading && !consent,
+      empty: Boolean(consent && !consent.required.length),
+    });
+    var body = '<div class="order-head"><button class="ghost-btn small" type="button" ' +
+      'id="consentsBack">' + esc(t('captain.backAccount')) + '</button><div><h1>' +
+      esc(t('consents.title')) + '</h1><small>' + esc(t('consents.sub')) +
+      '</small></div><button class="ghost-btn small" type="button" id="consentsRefresh">' +
+      esc(t('orders.refresh')) + '</button></div>' +
+      '<details class="faq"><summary>' + esc(t('consents.helpQ')) +
+      '</summary><p>' + esc(t('consents.helpA')) + '</p><p>' +
+      esc(t('consents.helpB')) + '</p></details>';
+    if (s.offline && consent) {
+      body += '<p class="preview-note">' + esc(t('consents.offline')) + '</p>';
+    }
+    if (state === 'loading') body += loadingCard('consents.loading', s.slow);
+    else if (state === 'error') body += errorCard(s.error, 'consentsRetry');
+    else if (state === 'empty') {
+      body += '<div class="state-card"><p><strong>' +
+        esc(t('consents.emptyTitle')) + '</strong></p><p class="sub">' +
+        esc(t('consents.emptySub')) + '</p></div>';
+    } else if (consent) {
+      body += '<div class="orders-list">' + consent.required.map(function (doc) {
+        var def = CONSENT_DOCS[doc];
+        var accepted = consent.accepted[doc];
+        var active = consent.missing.indexOf(doc) === -1;
+        var confirming = s.confirmWithdraw === doc;
+        var status = active ? 'consents.active'
+          : accepted ? 'consents.newVersion' : 'consents.notGiven';
+        return '<div class="state-card session-card consent-card">' +
+          '<div class="order-card-top"><strong>' + esc(t(def.name)) +
+          '</strong><span class="status-chip">' + esc(t(status)) +
+          '</span></div>' +
+          (accepted && consentDate(accepted.acceptedAt)
+            ? '<p class="sub">' + esc(t('consents.acceptedOn')) + ' ' +
+              esc(consentDate(accepted.acceptedAt)) + '</p>' : '') +
+          '<div class="place-actions">' +
+          '<a class="ghost-btn link-btn" href="' + def.href + '">' +
+          esc(t('consents.read')) + '</a>' +
+          (active && !confirming
+            ? '<button class="ghost-btn danger-btn" type="button" ' +
+              'data-consent-withdraw="' + doc + '"' +
+              (s.busy ? ' disabled' : '') + '>' +
+              esc(t('consents.withdraw')) + '</button>' : '') +
+          '</div>' +
+          (confirming
+            ? '<p><strong>' + esc(t('consents.withdrawTitle')) +
+              '</strong></p><p class="sub">' +
+              esc(t('consents.withdrawWarn')) + '</p>' +
+              '<label class="field"><span>' + esc(t('consents.reason')) +
+              '</span><input id="consentReason" maxlength="160" value="' +
+              esc(s.reason) + '" placeholder="' +
+              esc(t('consents.reasonHint')) + '"></label>' +
+              '<div class="place-actions">' +
+              '<button class="ghost-btn danger-btn" type="button" ' +
+              'data-consent-withdraw-confirm="' + doc + '"' +
+              (s.busy ? ' disabled' : '') + '>' +
+              esc(t(s.busy === 'withdraw' ? 'consents.withdrawing'
+                : 'consents.withdrawConfirm')) + '</button>' +
+              '<button class="ghost-btn" type="button" ' +
+              'data-consent-withdraw-cancel="1"' +
+              (s.busy ? ' disabled' : '') + '>' +
+              esc(t('consents.withdrawCancel')) + '</button></div>'
+            : '') +
+          '</div>';
+      }).join('') + '</div>';
+      if (consent.missing.length) {
+        body += '<button class="big-btn" type="button" id="consentAccept"' +
+          (s.busy ? ' disabled' : '') + '>' +
+          esc(t(s.busy === 'accept' ? 'consents.accepting'
+            : 'consents.accept')) + '</button>';
+      }
+    }
+    consentsRegion.innerHTML = body;
+    bindConsents();
+  }
+  function bindConsents() {
+    var s = consentsState;
+    var back = consentsRegion.querySelector('#consentsBack');
+    if (back) back.addEventListener('click', openAccount);
+    var refresh = consentsRegion.querySelector('#consentsRefresh');
+    if (refresh) refresh.addEventListener('click', function () {
+      loadConsents(true);
+    });
+    var retry = consentsRegion.querySelector('#consentsRetry');
+    if (retry) retry.addEventListener('click', function () {
+      loadConsents(true);
+    });
+    var accept = consentsRegion.querySelector('#consentAccept');
+    if (accept) accept.addEventListener('click', function () {
+      if (s.busy || !s.consent) return;
+      s.busy = 'accept';
+      renderConsents();
+      api('/api/me/consent', {
+        method: 'POST', body: { versions: s.consent.versions },
+      }).then(function (data) {
+        s.busy = '';
+        s.consent = sanitizeConsent(data && data.consent);
+        showToast(t('consents.accepted'));
+        renderConsents();
+      }).catch(function (err) {
+        s.busy = '';
+        if (err && (err.status === 401 ||
+            SESSION_END_CODES.indexOf(err.code) !== -1)) {
+          openAuth('account'); return;
+        }
+        if (err && err.status === 409) {
+          showToast(t('consents.acceptStale'));
+          loadConsents(false);
+          return;
+        }
+        showToast(t('consents.failed'));
+        renderConsents();
+      });
+    });
+    consentsRegion.querySelectorAll('[data-consent-withdraw]')
+      .forEach(function (el) {
+        el.addEventListener('click', function () {
+          s.confirmWithdraw = el.getAttribute('data-consent-withdraw');
+          s.reason = '';
+          renderConsents();
+        });
+      });
+    consentsRegion.querySelectorAll('[data-consent-withdraw-cancel]')
+      .forEach(function (el) {
+        el.addEventListener('click', function () {
+          s.confirmWithdraw = '';
+          s.reason = '';
+          renderConsents();
+        });
+      });
+    consentsRegion.querySelectorAll('[data-consent-withdraw-confirm]')
+      .forEach(function (el) {
+        el.addEventListener('click', function () {
+          if (s.busy) return;
+          var doc = el.getAttribute('data-consent-withdraw-confirm');
+          var input = consentsRegion.querySelector('#consentReason');
+          s.reason = input ? input.value.trim() : '';
+          s.busy = 'withdraw';
+          renderConsents();
+          api('/api/me/consent/withdraw', {
+            method: 'POST',
+            body: { document: doc,
+              reason: s.reason || undefined },
+          }).then(function (data) {
+            s.busy = '';
+            s.confirmWithdraw = '';
+            s.reason = '';
+            s.consent = sanitizeConsent(data && data.consent);
+            showToast(t('consents.withdrawn'));
+            renderConsents();
+          }).catch(function (err) {
+            s.busy = '';
+            if (err && (err.status === 401 ||
+                SESSION_END_CODES.indexOf(err.code) !== -1)) {
+              openAuth('account'); return;
+            }
+            if (err && err.code === 'consent_active_order') {
+              showToast(t('consents.activeOrder'));
+            } else if (err && err.code === 'consent_not_active') {
+              showToast(t('consents.notActive'));
+              s.confirmWithdraw = '';
+              s.reason = '';
+              loadConsents(false);
+              return;
+            } else {
+              showToast(t('consents.failed'));
+            }
+            renderConsents();
+          });
+        });
+      });
   }
 
   /* Captain application + hiring queue on the same server.

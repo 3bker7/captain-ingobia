@@ -2,7 +2,7 @@
 
 - **التاريخ:** 2026-12-31
 - **المصدر الحاكم:** `src/route-registry.js`؛ هذه الوثيقة مولدة منه بـ`node scripts/check-route-registry.mjs --write` ولا تُحرر يدويًا.
-- **الجرد:** 145 صف method+path، 96 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
+- **الجرد:** 146 صف method+path، 97 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
 - **بوابة fail-closed:** أي route pattern جديد أو محذوف أو action بديل جديد في أي خادم دون صف سجل يفشل `scripts/check-route-registry.mjs` واختبار `tests/route-capability-ownership.test.js`.
 - **ملاحظة:** `cap:*` تعني قدرة فوق دور مميز نشط (support/admin/developer) ما لم يُذكر غير ذلك. الملكية قاعدة object-level مستقلة عن الدور.
 
@@ -47,6 +47,7 @@
 | GET | `/api/me/coupons` | role:customer,captain | self only | own balances/redemptions | none |
 | POST | `/api/me/coupons/redeem` | role:customer,captain | self only; idempotency key | reward or named coupon error | redemption/balance/ledger/audit/notification |
 | POST | `/api/me/consent` | role:customer,captain | self only; current versions | consent state | consent records/audit |
+| POST | `/api/me/consent/withdraw` | role:customer,captain | self only; own required document; optional reason; no active order | consent state or named 409/422 | current-version consent record delete/audit; no data deletion |
 | GET | `/api/me/complaints` | role:customer,captain,support,admin,developer | reporter=self only | own complaints[] | none |
 | GET | `/api/me/export` | role:customer,captain,support,admin,developer | self only; counterparty PII minimized | own export JSON with completeness meta | audit; rate limit |
 | POST | `/api/me/delete-account` | role:customer,captain,support,admin,developer | self only; typed confirmation; blockers checked | ok or blocker code | anonymize/delete own data; retain financial/audit records |

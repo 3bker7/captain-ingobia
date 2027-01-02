@@ -5027,7 +5027,7 @@ class ApiContext {
     if(!user||!['customer','captain'].includes(user.role))return;
     if(['GET','HEAD','OPTIONS','DELETE'].includes(method))return;
     if(pathname.startsWith('/api/auth/')||pathname.startsWith('/api/support/'))return;
-    if(['/api/me/consent','/api/me/active-role','/api/me/delete-account','/api/me/export','/api/me/sessions/revoke-others','/api/me/push-devices/unregister','/api/me/notifications/read-all','/api/me/notification-preferences'].includes(pathname))return;
+    if(['/api/me/consent','/api/me/consent/withdraw','/api/me/active-role','/api/me/delete-account','/api/me/export','/api/me/sessions/revoke-others','/api/me/push-devices/unregister','/api/me/notifications/read-all','/api/me/notification-preferences'].includes(pathname))return;
     if(/^\/api\/me\/notifications\/[^/]+\/read$/.test(pathname))return;
     if(/^\/api\/orders\/[^/]+\/(cancel|dispute|complaint)$/.test(pathname))return;
     const consent=await this.consentState(user);
@@ -9321,6 +9321,11 @@ export async function handleRequest(request, env = {}) {
     return redeemResponse(redemptionId, false, coupon.id);
   }
   if(method==='POST'&&pathname==='/api/me/consent'){ctx.requireRole(['customer','captain']);const versions=body.versions||{};const before=await ctx.consentState(user);for(const d of before.required)if(versions[d]!==LEGAL_DOCUMENTS[d].version)throw httpError(409,'تغيرت نسخة البنود، راجعها ثم وافق على النسخة الحالية');await ctx.recordConsent(user.id,user.role,'profile');await ctx.audit(user.id,'consent',user.id,'accepted_current_versions',{versions});return json(request,200,{consent:await ctx.consentState(user)});}
+  // Withdraw one current legal consent (Node parity): own account only,
+  // reason optional, deletes only the current-version record so the
+  // gate stops service use until re-acceptance; no data is deleted and
+  // reads/export/delete/support stay open. Refused during an active order.
+  if(method==='POST'&&pathname==='/api/me/consent/withdraw'){ctx.requireRole(['customer','captain']);const document=typeof body.document==='string'?body.document:'';const reason=body.reason===undefined||body.reason===null?'':body.reason;if(typeof reason!=='string'||reason.trim().length>160)throw httpError(422,'السبب اختياري، ولو كتبته خليه قصير','consent_reason_invalid');const state=await ctx.consentState(user);if(!state.required.includes(document))throw httpError(422,'الموافقة دي مش من موافقات حسابك','consent_document_unknown');if(state.missing.includes(document))throw httpError(409,'الموافقة دي مش سارية أصلًا','consent_not_active');const activeOrder=await ctx.db.one("SELECT id FROM orders WHERE (customer_id=? OR captain_id=?) AND status NOT IN ('completed','cancelled') LIMIT 1",user.id,user.id);if(activeOrder)throw httpError(409,'عندك طلب شغال، خلّصه الأول وبعدين اسحب الموافقة','consent_active_order');const version=LEGAL_DOCUMENTS[document].version;await ctx.db.run('DELETE FROM consent_records WHERE user_id=? AND document=? AND version=?',user.id,document,version);await ctx.audit(user.id,'consent',user.id,'withdrawn_current_version',{document,version,...(reason.trim()?{reason:reason.trim()}:{})});return json(request,200,{consent:await ctx.consentState(user)});}
   if(method==='GET'&&pathname==='/api/me/complaints'){ctx.requireRole(SWITCHABLE_ROLES);const rows=await ctx.db.all('SELECT * FROM complaints WHERE reporter_id=? ORDER BY created_at DESC LIMIT 100',user.id);return json(request,200,{complaints:rows.map(c=>ctx.complaintView(c))});}
   if(method==='GET'&&pathname==='/api/me/export'){ctx.requireRole(SWITCHABLE_ROLES);await rateLimit(ctx, request,'export',user.id);await ctx.requireStepUp({});const payload=await ctx.accountExport(user);await ctx.audit(user.id,'user',user.id,'data_exported',{orders:payload.orders.length,complete:payload.exportMeta.complete,truncated:payload.exportMeta.truncated});return json(request,200,payload,{'Content-Disposition':'attachment; filename="ingobia-my-data.json"','Cache-Control':'no-store'});}
   if (method === 'POST' && pathname === '/api/me/delete-account') {

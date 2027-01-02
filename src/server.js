@@ -2739,7 +2739,7 @@ function createApp(options = {}) {
   function legalConsentExempt(method, pathname) {
     if (['GET', 'HEAD', 'OPTIONS', 'DELETE'].includes(method)) return true;
     if (pathname.startsWith('/api/auth/') || pathname.startsWith('/api/support/')) return true;
-    if (['/api/me/consent', '/api/me/active-role', '/api/me/delete-account', '/api/me/export',
+    if (['/api/me/consent', '/api/me/consent/withdraw', '/api/me/active-role', '/api/me/delete-account', '/api/me/export',
       '/api/me/sessions/revoke-others', '/api/me/push-devices/unregister',
       '/api/me/notifications/read-all', '/api/me/notification-preferences'].includes(pathname)) return true;
     if (/^\/api\/me\/notifications\/[^/]+\/read$/.test(pathname)) return true;
@@ -6570,6 +6570,42 @@ function createApp(options = {}) {
       }
       tx(() => { recordConsent(user.id, user.role, 'profile'); audit(user.id,'consent',user.id,'accepted_current_versions',{versions}); });
       return sendJson(res,200,{ consent: consentState(user) });
+    }
+    // Withdraw one current legal consent (own account only). The reason
+    // is optional by product decision: nobody is forced to explain to
+    // stop consenting. Withdrawing deletes only the current-version
+    // record, so the legal-consent gate stops service use until the
+    // owner accepts again; it deletes no account data, and reads,
+    // export, account deletion and support stay open through the gate
+    // exemptions. Refused while an order is active so a live order is
+    // never stranded mid-stage.
+    if (method === 'POST' && pathname === '/api/me/consent/withdraw') {
+      requireRole(user, ['customer','captain']);
+      const document = typeof body.document === 'string' ? body.document : '';
+      const reason = body.reason === undefined || body.reason === null ? '' : body.reason;
+      if (typeof reason !== 'string' || reason.trim().length > 160) {
+        throw httpError(422, 'السبب اختياري، ولو كتبته خليه قصير', 'consent_reason_invalid');
+      }
+      const state = consentState(user);
+      if (!state.required.includes(document)) {
+        throw httpError(422, 'الموافقة دي مش من موافقات حسابك', 'consent_document_unknown');
+      }
+      if (state.missing.includes(document)) {
+        throw httpError(409, 'الموافقة دي مش سارية أصلًا', 'consent_not_active');
+      }
+      const activeOrder = one(
+        "SELECT id FROM orders WHERE (customer_id=? OR captain_id=?) AND status NOT IN ('completed','cancelled') LIMIT 1",
+        user.id, user.id);
+      if (activeOrder) {
+        throw httpError(409, 'عندك طلب شغال، خلّصه الأول وبعدين اسحب الموافقة', 'consent_active_order');
+      }
+      const version = domain.LEGAL_DOCUMENTS[document].version;
+      tx(() => {
+        run('DELETE FROM consent_records WHERE user_id=? AND document=? AND version=?', user.id, document, version);
+        audit(user.id, 'consent', user.id, 'withdrawn_current_version',
+          { document, version, ...(reason.trim() ? { reason: reason.trim() } : {}) });
+      });
+      return sendJson(res, 200, { consent: consentState(user) });
     }
     if (method === 'GET' && pathname === '/api/me/complaints') {
       requireRole(user, SWITCHABLE_ROLES);
