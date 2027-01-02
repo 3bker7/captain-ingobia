@@ -1326,6 +1326,12 @@
   var chatRegion = document.getElementById('chatRegion');
   var adminRegion = document.getElementById('adminRegion');
   var currentUser = null;
+  var supportUserState = {
+    ownerId: '', query: '', searched: false, loading: false,
+    error: '', offline: false, rows: null, selected: null,
+    message: '', banHours: 24, banReason: '', confirmBan: false,
+    busy: '', notice: '',
+  };
   var sessionChecked = false;
   var authChoice = '';
   try { authChoice = localStorage.getItem('ingobia-v2-auth-choice') || ''; } catch (e) { /* ignore */ }
@@ -1492,6 +1498,7 @@
     consentsState.confirmWithdraw = ''; consentsState.reason = '';
       notifState.prefsDraft = null; notifState.prefsOwnerId = '';
       notifState.rows = null; notifState.unread = 0;
+      resetSupportUserState();
       try { localStorage.removeItem('ingobia-v2-last-order'); } catch (e) { /* ignore */ }
       lastOrderId = '';
     }
@@ -1512,6 +1519,7 @@
     consentsState.confirmWithdraw = ''; consentsState.reason = '';
     notifState.prefsDraft = null; notifState.prefsOwnerId = '';
     notifState.rows = null; notifState.unread = 0;
+    resetSupportUserState();
     try {
       localStorage.removeItem('s');
       localStorage.removeItem('ingobia-v2-user-id');
@@ -5694,6 +5702,427 @@
     }
     return html + '</details>';
   }
+  function resetSupportUserState() {
+    supportUserState = {
+      ownerId: '', query: '', searched: false, loading: false,
+      error: '', offline: false, rows: null, selected: null,
+      message: '', banHours: 24, banReason: '', confirmBan: false,
+      busy: '', notice: '',
+    };
+  }
+  function cleanSupportUser(user) {
+    if (!user || !user.id) return null;
+    return {
+      id: user.id, name: user.name || '', role: user.role || 'customer',
+      status: user.status || '', activeRole: user.activeRole || '',
+      grantedRoles: Array.isArray(user.grantedRoles) ? user.grantedRoles : [],
+      banUntil: user.banUntil || null,
+      verificationStatus: user.verificationStatus || '',
+    };
+  }
+  function canUseSupportUserPanel() {
+    return isStaff() && hasCap('dashboard.view') &&
+      (hasCap('users.view_limited') || hasCap('users.view')) &&
+      (hasCap('support.contact') || hasCap('users.ban'));
+  }
+  function supportUserBlocked(user) {
+    if (!user || !currentUser) return 'supportUser.pick';
+    if (String(user.id) === String(currentUser.id)) return 'supportUser.self';
+    var roles = [user.role, user.activeRole].concat(user.grantedRoles || []);
+    if (currentUser.role === 'support' && roles.some(function (role) {
+      return ['support', 'admin', 'developer'].indexOf(role) !== -1;
+    })) return 'supportUser.teamOnly';
+    return '';
+  }
+  function supportUserErrorKey(err, fallback) {
+    if (err && err.status === 403) return 'supportUser.notAllowed';
+    if (err && err.status === 404) return 'supportUser.notFound';
+    if (err && err.status === 429) return 'supportUser.tooMany';
+    if (!navigator.onLine || (err && err.code === 'offline')) {
+      return 'supportUser.offline';
+    }
+    return fallback;
+  }
+  function syncSupportUserInputs() {
+    var query = chatRegion.querySelector('#supportUserQuery');
+    if (query) supportUserState.query = query.value;
+    var message = chatRegion.querySelector('#supportUserMessage');
+    if (message) supportUserState.message = message.value;
+    var reason = chatRegion.querySelector('#supportUserBanReason');
+    if (reason) supportUserState.banReason = reason.value;
+  }
+  function supportBanLabel(hours) {
+    return hours === 168 ? 'admin.banWeek'
+      : hours === 720 ? 'admin.banMonth' : 'admin.banDay';
+  }
+  function supportUserLine(user) {
+    return esc(roleLabel(user)) + ' — ' + esc(t(userStatusKey(user.status))) +
+      (user.banUntil
+        ? ' — ' + esc(t('supportUser.banUntil')) + ' ' +
+          esc(formatWhen(user.banUntil))
+        : '');
+  }
+  function supportUserPanelHtml() {
+    if (!canUseSupportUserPanel()) return '';
+    var ownerId = currentUser ? String(currentUser.id) : '';
+    if (supportUserState.ownerId !== ownerId) {
+      resetSupportUserState();
+      supportUserState.ownerId = ownerId;
+    }
+    var s = supportUserState;
+    var html = '<section class="state-card support-user-card">' +
+      '<h2>' + esc(t('supportUser.title')) + '</h2>' +
+      '<p class="sub">' + esc(t('supportUser.sub')) + '</p>' +
+      '<details class="faq"><summary>' + esc(t('supportUser.helpQ')) +
+      '</summary><p>' + esc(t('supportUser.helpA')) + '</p><p>' +
+      esc(t('supportUser.helpB')) + '</p><p>' +
+      esc(t('supportUser.helpC')) + '</p></details>';
+    if (s.notice) {
+      html += '<p class="preview-note" role="status">' +
+        esc(t(s.notice)) + '</p>';
+    }
+    html += '<label class="field"><span>' + esc(t('supportUser.search')) +
+      '</span><input id="supportUserQuery" type="search" maxlength="100" value="' +
+      esc(s.query) + '" placeholder="' + esc(t('supportUser.searchHint')) +
+      '"></label>' +
+      '<button class="big-btn" type="button" id="supportUserFind"' +
+      (s.loading || s.busy ? ' disabled' : '') + '>' +
+      esc(t(s.loading ? 'supportUser.loading' : 'supportUser.find')) +
+      '</button>';
+    var state = pickState({
+      error: Boolean(s.error) && !s.rows,
+      loading: s.loading && !s.rows,
+      empty: Boolean(s.searched && s.rows && !s.rows.length),
+    });
+    if (state === 'loading') html += loadingCard('supportUser.loading', false);
+    else if (state === 'error') html += errorCard(s.error, 'supportUserRetry');
+    else if (state === 'empty') {
+      html += '<div class="state-card"><p>' +
+        esc(t('supportUser.empty')) + '</p></div>';
+    } else if (s.rows && s.rows.length) {
+      if (s.loading) {
+        html += '<p class="preview-note" role="status">' +
+          esc(t('supportUser.loading')) + '</p>';
+      }
+      if (s.error) {
+        html += '<p class="preview-note" role="alert">' +
+          esc(t(s.error)) + ' ' + esc(t('supportUser.stale')) + '</p>' +
+          '<button class="ghost-btn" type="button" id="supportUserRetry">' +
+          esc(t('action.retry')) + '</button>';
+      }
+      html += '<div class="orders-list">' + s.rows.map(function (user) {
+        var picked = s.selected && String(s.selected.id) === String(user.id);
+        return '<button type="button" class="order-card support-user-row' +
+          (picked ? ' picked' : '') + '" data-support-user="' +
+          esc(user.id) + '" aria-pressed="' + Boolean(picked) + '">' +
+          '<span class="order-card-top"><strong>' + esc(user.name) +
+          '</strong></span><span class="order-card-sub">' +
+          supportUserLine(user) + '</span></button>';
+      }).join('') + '</div>';
+    }
+    if (!s.selected) return html + '</section>';
+    var user = s.selected;
+    var blocked = supportUserBlocked(user);
+    html += '<section class="support-user-picked"><h3>' +
+      esc(t('supportUser.selected')) + ': ' + esc(user.name) + '</h3>' +
+      '<p class="sub">' + supportUserLine(user) + '</p>';
+    if (blocked) {
+      html += '<p class="preview-note">' + esc(t(blocked)) + '</p>';
+    } else {
+      if (hasCap('support.contact')) {
+        html += '<label class="field"><span>' +
+          esc(t('supportUser.message')) + '</span>' +
+          '<textarea id="supportUserMessage" rows="3" maxlength="4000" ' +
+          'placeholder="' + esc(t('supportUser.messageHint')) + '">' +
+          esc(s.message) + '</textarea></label>' +
+          '<p class="hint-line">' + esc(t('chat.noSecrets')) + '</p>' +
+          '<button class="big-btn" type="button" id="supportUserSend"' +
+          (s.busy ? ' disabled' : '') + '>' +
+          esc(t(s.busy === 'send' ? 'supportUser.sending'
+            : 'supportUser.send')) + '</button>';
+      }
+      if (hasCap('users.ban')) {
+        html += '<h3>' + esc(t('supportUser.banTitle')) + '</h3>' +
+          '<div class="choice-grid">' + [24, 168, 720].map(function (hours) {
+            return '<button type="button" class="choice' +
+              (s.banHours === hours ? ' active' : '') +
+              '" data-support-ban-hours="' + hours + '" aria-pressed="' +
+              (s.banHours === hours) + '"><strong>' +
+              esc(t(supportBanLabel(hours))) + '</strong></button>';
+          }).join('') + '</div>' +
+          '<label class="field"><span>' + esc(t('supportUser.banReason')) +
+          '</span><input id="supportUserBanReason" maxlength="500" value="' +
+          esc(s.banReason) + '" placeholder="' +
+          esc(t('supportUser.banReasonHint')) + '"></label>';
+        if (s.confirmBan) {
+          html += '<div class="state-card support-user-confirm">' +
+            '<p><strong>' + esc(t('supportUser.banConfirmTitle')) +
+            '</strong></p><p>' + esc(user.name) + ' — ' +
+            esc(t(supportBanLabel(s.banHours))) + ' — ' +
+            esc(s.banReason.trim()) + '</p><p class="sub">' +
+            esc(t('supportUser.banConfirmSub')) + '</p>' +
+            '<div class="offer-actions">' +
+            '<button class="big-btn" type="button" id="supportUserBanConfirm"' +
+            (s.busy ? ' disabled' : '') + '>' +
+            esc(t(s.busy === 'ban' ? 'supportUser.banning'
+              : 'supportUser.banConfirm')) + '</button>' +
+            '<button class="ghost-btn" type="button" id="supportUserBanBack"' +
+            (s.busy ? ' disabled' : '') + '>' +
+            esc(t('supportUser.banBack')) + '</button></div></div>';
+        } else {
+          html += '<button class="ghost-btn" type="button" ' +
+            'id="supportUserBanReview"' + (s.busy ? ' disabled' : '') +
+            '>' + esc(t('supportUser.banReview')) + '</button>';
+        }
+      }
+    }
+    return html + '</section></section>';
+  }
+  function searchSupportUsers() {
+    var s = supportUserState;
+    if (s.loading || s.busy) return;
+    syncSupportUserInputs();
+    var query = String(s.query || '').trim();
+    if (!query) {
+      s.notice = 'supportUser.needName';
+      renderChat();
+      return;
+    }
+    s.loading = true;
+    s.error = '';
+    s.notice = '';
+    renderChat();
+    api('/api/admin/power/overview?section=users&usersLimit=20&usersQuery=' +
+      encodeURIComponent(query)).then(function (data) {
+      s.loading = false;
+      if (!data || !Array.isArray(data.users)) {
+        throw new Error('support-user-search');
+      }
+      s.rows = data.users.map(cleanSupportUser).filter(Boolean);
+      s.searched = true;
+      s.error = '';
+      if (s.selected) {
+        s.selected = s.rows.filter(function (user) {
+          return String(user.id) === String(s.selected.id);
+        })[0] || null;
+        if (!s.selected) {
+          s.message = ''; s.banReason = ''; s.confirmBan = false;
+        }
+      }
+      renderChat();
+    }).catch(function (err) {
+      s.loading = false;
+      if (err && err.status === 401) { openAuth('chat'); return; }
+      if (err && err.status === 403) {
+        s.rows = null; s.selected = null; s.searched = false;
+      }
+      s.error = supportUserErrorKey(err, 'supportUser.failed');
+      renderChat();
+    });
+  }
+  function sendSupportUserMessage() {
+    var s = supportUserState;
+    if (s.busy || !s.selected) return;
+    syncSupportUserInputs();
+    var message = String(s.message || '').trim();
+    if (message.length < 2) {
+      s.notice = 'supportUser.needMessage';
+      renderChat();
+      return;
+    }
+    if (secretLike(message)) {
+      s.notice = 'chat.secretBlocked';
+      renderChat();
+      return;
+    }
+    var targetId = s.selected.id;
+    var subject = t('supportUser.subject');
+    s.busy = 'send';
+    s.notice = '';
+    renderChat();
+    api('/api/support/threads', { method: 'POST', body: {
+      userId: targetId, subject: subject, body: message,
+      category: 'general',
+    } }).then(function (data) {
+      s.busy = '';
+      s.message = '';
+      var threadId = data && data.thread && data.thread.id;
+      if (threadId) {
+        chatState.pending = [];
+        chatState.messages = null;
+        chatState.thread = null;
+        loadChatThread(threadId, true);
+        if (!chatState.staffUsers) loadStaffUsers();
+      } else {
+        s.notice = 'supportUser.sendFailed';
+        renderChat();
+      }
+      loadChatList();
+    }).catch(function (err) {
+      var unknown = !err || !err.status || err.status >= 500;
+      var check = unknown
+        ? api('/api/support/threads?limit=50')
+        : Promise.reject(err);
+      check.then(function (data) {
+        var landed = ((data && data.threads) || []).filter(function (row) {
+          return row.subject === subject && row.lastMessage === message &&
+            String(row.assignedTo) === String(currentUser && currentUser.id) &&
+            row.user && s.selected && row.user.name === s.selected.name;
+        })[0];
+        if (!landed) throw new Error('not-landed');
+        s.busy = '';
+        s.message = '';
+        chatState.pending = [];
+        chatState.messages = null;
+        chatState.thread = null;
+        loadChatThread(landed.id, true);
+        loadChatList();
+      }).catch(function () {
+        s.busy = '';
+        if (err && err.status === 401) { openAuth('chat'); return; }
+        s.notice = supportUserErrorKey(err, 'supportUser.sendFailed');
+        renderChat();
+      });
+    });
+  }
+  function banSupportUser() {
+    var s = supportUserState;
+    if (s.busy || !s.selected) return;
+    syncSupportUserInputs();
+    var reason = String(s.banReason || '').trim();
+    if (reason.length < 3) {
+      s.confirmBan = false;
+      s.notice = 'supportUser.needReason';
+      renderChat();
+      return;
+    }
+    var targetId = s.selected.id;
+    var beforeBanUntil = s.selected.banUntil || '';
+    s.busy = 'ban';
+    s.notice = '';
+    renderChat();
+    api('/api/admin/power/users/' + encodeURIComponent(targetId) + '/action',
+      { method: 'POST', body: {
+        action: 'ban', durationHours: s.banHours, reason: reason,
+      } }).then(function (data) {
+      s.busy = '';
+      s.confirmBan = false;
+      s.banReason = '';
+      var updated = cleanSupportUser(data && data.user);
+      if (updated) {
+        s.selected = updated;
+        if (s.rows) {
+          s.rows = s.rows.map(function (user) {
+            return String(user.id) === String(updated.id) ? updated : user;
+          });
+        }
+      }
+      s.notice = 'supportUser.banDone';
+      renderChat();
+    }).catch(function (err) {
+      var unknown = !err || !err.status || err.status >= 500;
+      var check = unknown
+        ? api('/api/admin/power/overview?section=users&usersLimit=20&usersQuery=' +
+            encodeURIComponent(targetId))
+        : Promise.reject(err);
+      check.then(function (data) {
+        var found = ((data && data.users) || []).map(cleanSupportUser)
+          .filter(function (user) {
+            return user && String(user.id) === String(targetId);
+          })[0];
+        if (!found || found.status !== 'suspended' || !found.banUntil ||
+            found.banUntil === beforeBanUntil) {
+          throw new Error('not-landed');
+        }
+        s.busy = '';
+        s.confirmBan = false;
+        s.banReason = '';
+        s.selected = found;
+        if (s.rows) {
+          s.rows = s.rows.map(function (user) {
+            return String(user.id) === String(found.id) ? found : user;
+          });
+        }
+        s.notice = 'supportUser.banDone';
+        renderChat();
+      }).catch(function () {
+        s.busy = '';
+        if (err && err.status === 401) { openAuth('chat'); return; }
+        s.notice = supportUserErrorKey(err, 'supportUser.banFailed');
+        renderChat();
+      });
+    });
+  }
+  function bindSupportUserPanel() {
+    var s = supportUserState;
+    var query = chatRegion.querySelector('#supportUserQuery');
+    if (query) {
+      query.addEventListener('input', function () { s.query = query.value; });
+      query.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          searchSupportUsers();
+        }
+      });
+    }
+    var find = chatRegion.querySelector('#supportUserFind');
+    if (find) find.addEventListener('click', searchSupportUsers);
+    var retry = chatRegion.querySelector('#supportUserRetry');
+    if (retry) retry.addEventListener('click', searchSupportUsers);
+    chatRegion.querySelectorAll('[data-support-user]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncSupportUserInputs();
+        var picked = (s.rows || []).filter(function (user) {
+          return String(user.id) === el.getAttribute('data-support-user');
+        })[0];
+        if (!picked) return;
+        if (!s.selected || String(s.selected.id) !== String(picked.id)) {
+          s.message = ''; s.banReason = ''; s.confirmBan = false;
+        }
+        s.selected = picked;
+        s.notice = '';
+        renderChat();
+      });
+    });
+    var message = chatRegion.querySelector('#supportUserMessage');
+    if (message) message.addEventListener('input', function () {
+      s.message = message.value;
+    });
+    var send = chatRegion.querySelector('#supportUserSend');
+    if (send) send.addEventListener('click', sendSupportUserMessage);
+    chatRegion.querySelectorAll('[data-support-ban-hours]')
+      .forEach(function (el) {
+        el.addEventListener('click', function () {
+          syncSupportUserInputs();
+          s.banHours = Number(el.getAttribute('data-support-ban-hours'));
+          s.confirmBan = false;
+          renderChat();
+        });
+      });
+    var reason = chatRegion.querySelector('#supportUserBanReason');
+    if (reason) reason.addEventListener('input', function () {
+      s.banReason = reason.value;
+    });
+    var review = chatRegion.querySelector('#supportUserBanReview');
+    if (review) review.addEventListener('click', function () {
+      syncSupportUserInputs();
+      if (String(s.banReason || '').trim().length < 3) {
+        s.notice = 'supportUser.needReason';
+      } else {
+        s.notice = '';
+        s.confirmBan = true;
+      }
+      renderChat();
+    });
+    var back = chatRegion.querySelector('#supportUserBanBack');
+    if (back) back.addEventListener('click', function () {
+      syncSupportUserInputs();
+      s.confirmBan = false;
+      renderChat();
+    });
+    var confirm = chatRegion.querySelector('#supportUserBanConfirm');
+    if (confirm) confirm.addEventListener('click', banSupportUser);
+  }
   function renderChat() {
     var s = chatState;
     var staff = isStaff();
@@ -5749,6 +6178,7 @@
       html += chatToolsHtml();
       html += chatComposerHtml();
     } else {
+      if (staff) html += supportUserPanelHtml();
       html += '<label class="field"><span>' + esc(t('chat.search')) + '</span>' +
         '<input id="chatSearch" type="search" value="' + esc(s.query) +
         '" placeholder="' + esc(t('chat.searchHint')) + '"></label>';
@@ -5804,6 +6234,7 @@
     bindChat();
   }
   function syncChatInputs() {
+    syncSupportUserInputs();
     var draft = chatRegion.querySelector('#chatDraft');
     if (draft) chatState.draft = draft.value;
     var internal = chatRegion.querySelector('#chatInternal');
@@ -5893,6 +6324,7 @@
       chatState.messages = null;
       renderChat();
     });
+    bindSupportUserPanel();
     bindChatTools();
   }
   function loadStaffUsers() {
