@@ -6158,8 +6158,14 @@ class ApiContext {
         prefetched ? (prefetched.deliveryCodes.get(order.id) ?? null) : undefined, ordersViewCap),
       cancellation: order.status === 'cancelled' && viewer
         && (viewer.id === order.customer_id || viewer.id === order.captain_id || ordersViewCap)
-        ? { by: order.cancelled_by, reason: order.cancellation_reason || null,
-            category: order.cancellation_category || null, at: order.cancelled_at || null } : null,
+        ? { by: order.cancelled_by,
+            // The individual reason stays with the canceller and staff:
+            // the other party is told the order was cancelled, never why.
+            reason: (viewer.id === order.cancelled_by || ordersViewCap)
+              ? order.cancellation_reason || null : null,
+            category: (viewer.id === order.cancelled_by || ordersViewCap)
+              ? order.cancellation_category || null : null,
+            at: order.cancelled_at || null } : null,
       myRatingSubmitted: Boolean(myRating),
       ratingWindowEndsAt: order.status === 'completed'
         ? ratingDeadline(order.completed_at || order.updated_at || order.created_at) : null,
@@ -11208,7 +11214,8 @@ export async function handleRequest(request, env = {}) {
               WHERE order_id=? AND status='rejected' AND updated_at=? AND captain_id<>?
           )`,
           [cancellationToken,
-            `${actorLabel} لغى الطلب. السبب: ${cancellation.reason}`,
+            isParty ? `${actorLabel} لغى الطلب، ومفيش سبب مرفق.`
+              : `${actorLabel} لغى الطلب. السبب: ${cancellation.reason}`,
             orderId, stamp,
             orderId, cancellationToken, user.id,
             orderId, cancellationToken, user.id,

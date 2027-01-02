@@ -34,7 +34,7 @@ test('tracking UI: real stages, update age, unknown re-ask, no fake ETA', () => 
   assert.ok((app.match(/\$\{orderUpdatedHtml\(order\)\}/g) || []).length >= 2);
   // Cancellation shows the real reason (or its absence) and the money rule.
   assert.match(app, /اتلغى بسبب: \$\{esc\(reason\)\}/);
-  assert.match(app, /سبب الإلغاء غير مسجل عندنا/);
+  assert.match(app, /مفيش سبب مرفق/);
   assert.match(app, /مفيش رسوم منصة على طلب ما كملش، ورصيد الكوبون ما بيتصرفش غير بعد اكتمال الطلب/);
   // Wished-for time is not an ETA and carries no guarantee.
   assert.doesNotMatch(app, /وقت الوصول المتوقع/);

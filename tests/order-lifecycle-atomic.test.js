@@ -362,7 +362,8 @@ for (const kind of ['node', 'worker']) {
     const captainNote = s.sqlite.prepare(
       'SELECT body FROM notifications WHERE order_id=? AND user_id=? AND title=?',
     ).get(order.id, captainA.user.id, 'اتلغى الطلب');
-    assert.match(captainNote.body, /العميل لغى الطلب\. السبب: العنوان كان غلط/);
+    assert.match(captainNote.body, /العميل لغى الطلب، ومفيش سبب مرفق/);
+    assert.doesNotMatch(captainNote.body, /العنوان كان غلط/);
     assert.equal(s.count('SELECT COUNT(*) c FROM notifications WHERE order_id=? AND user_id=? AND title=?',
       order.id, customer.user.id, 'اتلغى الطلب'), 0, 'actor is not notified');
     assert.equal(s.count('SELECT COUNT(*) c FROM trust_incidents WHERE order_id=?', order.id), 0,

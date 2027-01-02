@@ -3684,8 +3684,14 @@ function createApp(options = {}) {
         prefetched ? (prefetched.deliveryCodes.get(order.id) ?? null) : undefined, ordersViewCap),
       cancellation: order.status === 'cancelled' && viewer
         && (viewer.id === order.customer_id || viewer.id === order.captain_id || ordersViewCap)
-        ? { by: order.cancelled_by, reason: order.cancellation_reason || null,
-            category: order.cancellation_category || null, at: order.cancelled_at || null } : null,
+        ? { by: order.cancelled_by,
+            // The individual reason stays with the canceller and staff:
+            // the other party is told the order was cancelled, never why.
+            reason: (viewer.id === order.cancelled_by || ordersViewCap)
+              ? order.cancellation_reason || null : null,
+            category: (viewer.id === order.cancelled_by || ordersViewCap)
+              ? order.cancellation_category || null : null,
+            at: order.cancelled_at || null } : null,
       myRatingSubmitted: Boolean(viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id)
         && (prefetched ? prefetched.myRatings.has(order.id)
           : one('SELECT 1 found FROM ratings WHERE order_id=? AND rater_id=?', order.id, viewer.id))),
@@ -8172,7 +8178,8 @@ function createApp(options = {}) {
           ].filter((recipientId) => recipientId && recipientId !== user.id))];
           for (const recipientId of recipients) {
             notify(recipientId, 'اتلغى الطلب',
-              `${actorLabel} لغى الطلب. السبب: ${cancellation.reason}`, orderId);
+              isParty ? `${actorLabel} لغى الطلب، ومفيش سبب مرفق.`
+              : `${actorLabel} لغى الطلب. السبب: ${cancellation.reason}`, orderId);
           }
           return getOrder(orderId);
         });

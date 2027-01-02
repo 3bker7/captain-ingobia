@@ -2750,8 +2750,11 @@
         '<p class="sub">' + esc(t('close.reorderHint')) + '</p>' +
         '<p class="hint-line">' + esc(t('close.reorderNote')) + '</p></section>';
     }
-    var cancellable = ['completed', 'cancelled', 'disputed', 'purchased_or_received',
-      'en_route_customer', 'delivered'].indexOf(order.status) === -1;
+    /* Customer cancel after acceptance: server phase allowlist only
+       (unknown/started phases fail closed; dispute stays for those). */
+    var cancellable = ['published', 'offers_available', 'negotiating',
+      'awaiting_customer_approval', 'captain_selected', 'en_route_pickup',
+      'arrived_pickup', 'awaiting_price_approval'].indexOf(order.status) !== -1;
     var disputable = Boolean(order.captain) &&
       ['completed', 'cancelled', 'disputed'].indexOf(order.status) === -1;
     if (cancellable || disputable) {
@@ -2773,6 +2776,9 @@
     return '<section class="state-card close-card"><h2>' + esc(t('close.cancelTitle')) + '</h2>' +
       '<p class="sub">' + esc(t('close.cancelHint')) + '</p>' +
       '<p class="hint-line">' + esc(t(moneyKey)) + '</p>' +
+      '<details class="faq"><summary>' + esc(t('close.cancelHelpQ')) +
+      '</summary><p>' + esc(t('close.cancelHelpA')) + '</p><p>' +
+      esc(t('close.cancelHelpB')) + '</p></details>' +
       '<div class="fare-chips" role="group">' + CANCEL_CATEGORIES.map(function (c) {
         return '<button type="button" class="chip' + (s.panelCategory === c[0] ? ' active' : '') +
           '" data-cancel-cat="' + c[0] + '" aria-pressed="' + (s.panelCategory === c[0]) + '">' +

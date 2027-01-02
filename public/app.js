@@ -1547,7 +1547,7 @@ function cancellationHtml(order) {
   const nextStep = state.user?.role === 'captain'
     ? 'الخطوة الجاية: الطلب ده انتهى، وتقدر تستقبل طلبات تانية. لو السبب مش واضح أو عندك معلومة ناقصة، كلّم خدمة العملاء عن الطلب.'
     : 'الخطوة الجاية: تقدر تطلب تاني من زر «اطلب تاني» بعد مراجعة الموقع والسعر، أو تكلّم خدمة العملاء عن الطلب لو السبب مش واضح.';
-  return `<div class="notice-card compact tracking-cancelled" role="status"><b>الطلب اتلغى</b><p>${reason ? `اتلغى بسبب: ${esc(reason)}${category ? ` (${esc(category)})` : ''}` : 'سبب الإلغاء غير مسجل عندنا.'}</p><p>مفيش رسوم منصة على طلب ما كملش، ورصيد الكوبون ما بيتصرفش غير بعد اكتمال الطلب.</p><p>${nextStep}</p><button type="button" class="btn light small-btn" data-action="support-for-order" data-order="${esc(order.id)}" data-reason="محتاج مساعدة بخصوص طلب اتلغى.">كلّم خدمة العملاء عن الطلب</button></div>`;
+  return `<div class="notice-card compact tracking-cancelled" role="status"><b>الطلب اتلغى</b><p>${reason ? `اتلغى بسبب: ${esc(reason)}${category ? ` (${esc(category)})` : ''}` : 'مفيش سبب مرفق.'}</p><p>مفيش رسوم منصة على طلب ما كملش، ورصيد الكوبون ما بيتصرفش غير بعد اكتمال الطلب.</p><p>${nextStep}</p><button type="button" class="btn light small-btn" data-action="support-for-order" data-order="${esc(order.id)}" data-reason="محتاج مساعدة بخصوص طلب اتلغى.">كلّم خدمة العملاء عن الطلب</button></div>`;
 }
 function customerApprovalTrackingHtml(order) {
   if (order.status !== 'awaiting_customer_approval') return '';

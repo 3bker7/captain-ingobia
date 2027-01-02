@@ -75,9 +75,10 @@ test.before(async () => {
     .run('off_tracking_approval', approvalOrder.id, captain.user.id, 'negotiate', 60,
       'tracking-approval-offer', now, now, new Date(Date.now() + 10 * 60000).toISOString());
   server.db.prepare(`UPDATE orders SET status='cancelled', captain_id=?,
-    cancellation_reason='العنوان كان غلط', cancellation_category='wrong_details',
+    cancelled_by=?, cancellation_reason='العنوان كان غلط',
+    cancellation_category='wrong_details',
     cancelled_at=?, updated_at=? WHERE id=?`)
-    .run(captain.user.id, now, now, cancelledOrder.id);
+    .run(captain.user.id, customer.user.id, now, now, cancelledOrder.id);
   server.db.prepare(`UPDATE orders SET status='disputed', captain_id=?,
     pre_dispute_status='captain_selected', updated_at=? WHERE id=?`)
     .run(captain.user.id, now, disputedOrder.id);
