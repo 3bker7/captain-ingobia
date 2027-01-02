@@ -414,3 +414,8 @@ html[data-theme="dark"] .danger-fill{color:#14100c}
 .place-result span{min-width:0}
 .place-result small{display:block;color:var(--muted);overflow-wrap:anywhere}
 @media (max-width:360px){.place-search-row .geo-btn{flex-basis:100%;justify-content:center}}
+
+/* Recent places + saved passengers chips in the order. */
+.recent-chips,.passenger-chips{min-width:0}
+.recent-chips .faq,.passenger-chips .faq{flex:1 1 100%}
+@media (max-width:360px){.recent-chips .place-chip,.passenger-chips .place-chip{flex-basis:100%;justify-content:center}}

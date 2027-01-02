@@ -218,7 +218,9 @@
       type: type || 'ride', step: 1, placeName: '', pickupAddress: '', dropoffAddress: '',
       details: '', notes: '', purchaseEstimate: '', proposedFare: '50',
       passengerCount: '1', vehicleType: 'taxi', preferredCaptainGender: 'any',
-      passengerGender: '', attemptKey: '', attemptSig: '',
+      passengerGender: '', savedPassengerId: '', passengerName: '',
+      passengerPhone: '', passengerRelationship: '',
+      attemptKey: '', attemptSig: '',
       pickupLat: '', pickupLng: '', pickupAccuracy: '', pickupPinConfirmed: false,
       dropoffLat: '', dropoffLng: '', dropoffAccuracy: '', dropoffPinConfirmed: false,
     };
@@ -597,6 +599,217 @@
       });
     });
   }
+  /* Saved passengers + recent places, order step only: both server
+     routes already exist and are owner-only (GET /api/me/passengers,
+     GET /api/me/recent-places from the customer's own orders); the
+     old UI reached them and v2 did not. Rows stay tied to the
+     account that loaded them, so another account on this device
+     never sees them; guests and non-customers simply get manual
+     entry. A picked recent place fills the address and keeps its
+     pin only when the customer had confirmed that pin before; a
+     picked passenger fills name/phone/relationship/gender and the
+     server re-checks ownership and the actual passenger on submit.
+     Managing the saved list itself stays out of this slice. */
+  var recentPlacesState = { rows: null, ownerId: '', loading: false, failed: false };
+  var savedPassengersState = { rows: null, ownerId: '', loading: false, failed: false };
+  function ownRows(state) {
+    return Boolean(currentUser && currentUser.role === 'customer' && state.rows
+      && state.ownerId === String(currentUser.id));
+  }
+  function loadOwnRows(state, path, pick) {
+    if (!currentUser || currentUser.role !== 'customer') return;
+    if (state.ownerId !== String(currentUser.id)) {
+      state.rows = null;
+      state.ownerId = String(currentUser.id);
+      state.failed = false;
+    }
+    if (state.loading || state.rows) return;
+    var ownerId = state.ownerId;
+    state.loading = true;
+    state.failed = false;
+    api(path).then(function (data) {
+      if (state.ownerId !== ownerId) return;
+      state.loading = false;
+      state.rows = pick(data);
+      if (!orderRegion.hidden && draft.step === 1) renderOrder();
+    }).catch(function (err) {
+      if (state.ownerId !== ownerId) return;
+      state.loading = false;
+      if (err && (err.status === 401 || err.status === 403)) return;
+      state.failed = true;
+      if (!orderRegion.hidden && draft.step === 1) renderOrder();
+    });
+  }
+  function loadRecentAndPassengers() {
+    loadOwnRows(recentPlacesState, '/api/me/recent-places?limit=8', function (data) {
+      var rows = data && Array.isArray(data.places) ? data.places : [];
+      return rows.filter(function (place) {
+        return place && (place.kind === 'pickup' || place.kind === 'dropoff')
+          && typeof place.address === 'string' && place.address.trim();
+      }).slice(0, 8).map(function (place) {
+        return { kind: place.kind, name: String(place.name || place.address).trim().slice(0, 120),
+          address: place.address.trim().slice(0, 300),
+          lat: isFinite(Number(place.lat)) && place.lat != null ? Number(place.lat) : null,
+          lng: isFinite(Number(place.lng)) && place.lng != null ? Number(place.lng) : null,
+          pinConfirmed: Boolean(place.pinConfirmed) };
+      });
+    });
+    if (isRide()) {
+      loadOwnRows(savedPassengersState, '/api/me/passengers', function (data) {
+        var rows = data && Array.isArray(data.passengers) ? data.passengers : [];
+        return rows.filter(function (passenger) {
+          return passenger && passenger.id != null
+            && typeof passenger.name === 'string' && passenger.name.trim()
+            && (passenger.gender === 'male' || passenger.gender === 'female');
+        }).slice(0, 20).map(function (passenger) {
+          return { id: String(passenger.id), name: passenger.name.trim().slice(0, 80),
+            relationship: String(passenger.relationship || 'other'),
+            gender: passenger.gender,
+            phone: typeof passenger.phone === 'string' ? passenger.phone.slice(0, 20) : '' };
+        });
+      });
+    }
+  }
+  function recentPlacesHtml(target) {
+    if (!currentUser || currentUser.role !== 'customer') return '';
+    var state = recentPlacesState;
+    if (state.ownerId !== String(currentUser.id)) return '';
+    var rows = ownRows(state)
+      ? state.rows.filter(function (place) { return place.kind === target; }).slice(0, 4) : [];
+    if (!rows.length && !state.loading && !state.failed) return '';
+    var html = '<div class="place-chips recent-chips"><span class="place-chips-label">' +
+      esc(t('recentPlaces.label')) + '</span>';
+    if (state.loading && !rows.length) {
+      html += '<small class="geo-hint" role="status">' + esc(t('recentPlaces.loading')) + '</small>';
+    } else if (state.failed && !rows.length) {
+      html += '<small class="geo-hint" role="status">' + esc(t('recentPlaces.failed')) + '</small>' +
+        '<button type="button" class="chip place-chip" data-recent-retry="1">' +
+        esc(t('recentPlaces.retry')) + '</button>';
+    } else {
+      html += rows.map(function (place) {
+        var index = state.rows.indexOf(place);
+        return '<button type="button" class="chip place-chip" data-recent-place="' +
+          target + ':' + index + '">' + esc(place.name) + '</button>';
+      }).join('') +
+        '<details class="faq"><summary>' + esc(t('recentPlaces.helpQ')) +
+        '</summary><p>' + esc(t('recentPlaces.helpA')) + '</p><p>' +
+        esc(t('recentPlaces.helpB')) + '</p></details>';
+    }
+    return html + '</div>';
+  }
+  function passengerRelKey(relationship) {
+    return { self: 'savedPassenger.relSelf', son: 'savedPassenger.relSon',
+      daughter: 'savedPassenger.relDaughter', husband: 'savedPassenger.relHusband',
+      wife: 'savedPassenger.relWife', relative: 'savedPassenger.relRelative' }[relationship]
+      || 'savedPassenger.relOther';
+  }
+  function savedPassengersHtml() {
+    if (!isRide() || !currentUser || currentUser.role !== 'customer') return '';
+    var state = savedPassengersState;
+    if (state.ownerId !== String(currentUser.id)) return '';
+    var rows = ownRows(state) ? state.rows : [];
+    if (!rows.length && !state.loading && !state.failed) return '';
+    var html = '<div class="place-chips passenger-chips"><span class="place-chips-label">' +
+      esc(t('savedPassenger.label')) + '</span>';
+    if (state.loading && !rows.length) {
+      html += '<small class="geo-hint" role="status">' + esc(t('savedPassenger.loading')) + '</small>';
+    } else if (state.failed && !rows.length) {
+      html += '<small class="geo-hint" role="status">' + esc(t('savedPassenger.failed')) + '</small>' +
+        '<button type="button" class="chip place-chip" data-passenger-retry="1">' +
+        esc(t('savedPassenger.retry')) + '</button>';
+    } else {
+      html += rows.map(function (passenger) {
+        var active = String(draft.savedPassengerId) === passenger.id;
+        return '<button type="button" class="chip place-chip' + (active ? ' active' : '') +
+          '" data-saved-passenger="' + esc(passenger.id) + '" aria-pressed="' + active + '">' +
+          esc(passenger.name) + ' · ' + esc(t(passengerRelKey(passenger.relationship))) +
+          ' · ' + esc(t(passenger.gender === 'female' ? 'order.riderFemale' : 'order.riderMale')) +
+          '</button>';
+      }).join('');
+      if (draft.savedPassengerId) {
+        html += '<small class="geo-hint" role="status">' + esc(t('savedPassenger.selected')) +
+          ' ' + esc(draft.passengerName) + '</small>' +
+          '<button type="button" class="chip place-chip" data-saved-passenger-clear="1">' +
+          esc(t('savedPassenger.clear')) + '</button>';
+      }
+      html += '<details class="faq"><summary>' + esc(t('savedPassenger.helpQ')) +
+        '</summary><p>' + esc(t('savedPassenger.helpA')) + '</p><p>' +
+        esc(t('savedPassenger.helpB')) + '</p></details>';
+    }
+    return html + '</div>';
+  }
+  function bindRecentAndPassengers(root) {
+    root.querySelectorAll('[data-recent-place]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var value = el.getAttribute('data-recent-place');
+        var cut = value.indexOf(':');
+        var target = value.slice(0, cut);
+        var place = ownRows(recentPlacesState)
+          ? recentPlacesState.rows[Number(value.slice(cut + 1))] : null;
+        if (!place || place.kind !== target) return;
+        syncDraft();
+        draft[target + 'Address'] = place.address;
+        if (place.lat != null && place.lng != null && place.pinConfirmed) {
+          draft[target + 'Lat'] = place.lat;
+          draft[target + 'Lng'] = place.lng;
+          draft[target + 'Accuracy'] = '';
+          draft[target + 'PinConfirmed'] = true;
+        } else {
+          draft[target + 'Lat'] = '';
+          draft[target + 'Lng'] = '';
+          draft[target + 'Accuracy'] = '';
+          draft[target + 'PinConfirmed'] = false;
+        }
+        geoState[target].text = place.address;
+        geoState[target].msgKey = '';
+        geoState[target].kind = '';
+        if (target === 'pickup' && !isRide()) draft.placeName = place.name.slice(0, 120);
+        saveDraft(); renderOrder();
+        showToast(t('recentPlaces.filled'));
+      });
+    });
+    root.querySelectorAll('[data-saved-passenger]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var passenger = ownRows(savedPassengersState)
+          ? savedPassengersState.rows.filter(function (row) {
+            return row.id === el.getAttribute('data-saved-passenger');
+          })[0] : null;
+        if (!passenger) return;
+        syncDraft();
+        draft.savedPassengerId = passenger.id;
+        draft.passengerName = passenger.name;
+        draft.passengerPhone = passenger.phone;
+        draft.passengerRelationship = passenger.relationship;
+        draft.passengerGender = passenger.gender;
+        saveDraft(); renderOrder();
+      });
+    });
+    root.querySelectorAll('[data-saved-passenger-clear]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncDraft();
+        draft.savedPassengerId = '';
+        draft.passengerName = '';
+        draft.passengerPhone = '';
+        draft.passengerRelationship = '';
+        if (isMoto()) draft.passengerGender = '';
+        saveDraft(); renderOrder();
+      });
+    });
+    root.querySelectorAll('[data-recent-retry]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        recentPlacesState.rows = null;
+        loadRecentAndPassengers();
+        renderOrder();
+      });
+    });
+    root.querySelectorAll('[data-passenger-retry]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        savedPassengersState.rows = null;
+        loadRecentAndPassengers();
+        renderOrder();
+      });
+    });
+  }
   /* Editing the address text after a pin was captured drops the pin
      in place (no re-render, so typing never loses focus). */
   function geoAddressEdited(target, value, root) {
@@ -699,12 +912,15 @@
       body += geoHtml('pickup');
       body += placeSearchHtml('pickup');
       body += placeChipsHtml('pickupAddress');
+      body += recentPlacesHtml('pickup');
       body += field(toKey, 'dropoffAddress', draft.dropoffAddress, null, 'maxlength="300" autocomplete="street-address"');
       specs.push([toKey, null, 'order.toHint']);
       body += geoHtml('dropoff');
       body += placeSearchHtml('dropoff');
       body += placeChipsHtml('dropoffAddress');
+      body += recentPlacesHtml('dropoff');
       if (isRide()) {
+        body += savedPassengersHtml();
         body += choiceGroup('order.vehicle', VEHICLES, draft.vehicleType, 'vehicle', null);
         if (isMoto()) {
           body += '<p class="safety-note" data-x="motoSafety"></p>';
@@ -916,6 +1132,7 @@
       };
     });
     bindPlaceSearch(orderRegion);
+    bindRecentAndPassengers(orderRegion);
     orderRegion.querySelectorAll('#orderForm input, #orderForm textarea').forEach(function (el) {
       el.addEventListener('input', function () {
         if (el.name === 'pickupAddress' || el.name === 'dropoffAddress') {
@@ -994,9 +1211,12 @@
       vehicleType: isRide() ? draft.vehicleType : 'taxi',
       preferredCaptainGender: captainGender(),
       stops: '',
-      passengerGender: isMoto() ? draft.passengerGender : '',
-      passengerRelationship: '', passengerName: '', passengerPhone: '',
-      savedPassengerId: '', recipientName: '', recipientPhone: '',
+      passengerGender: isRide() ? draft.passengerGender : '',
+      passengerRelationship: isRide() ? draft.passengerRelationship : '',
+      passengerName: isRide() ? draft.passengerName : '',
+      passengerPhone: isRide() ? draft.passengerPhone : '',
+      savedPassengerId: isRide() ? draft.savedPassengerId : '',
+      recipientName: '', recipientPhone: '',
       pickupLat: draft.pickupLat === '' || draft.pickupLat == null ? '' : draft.pickupLat,
       pickupLng: draft.pickupLng === '' || draft.pickupLng == null ? '' : draft.pickupLng,
       pickupAccuracy: draft.pickupAccuracy === '' || draft.pickupAccuracy == null
@@ -1080,6 +1300,7 @@
     if (currentUser && currentUser.role === 'customer' && !placesForCurrentUser()) {
       loadPlaces(false, true);
     }
+    loadRecentAndPassengers();
     window.scrollTo(0, 0);
   }
   window.INGOBIA_V2.openOrder = openOrder;
@@ -1252,6 +1473,8 @@
          أول دخول لزائر يبقي مسودته كما هي. */
       clearDraft();
       draft = blankOrder(draft.type);
+      recentPlacesState.rows = null; recentPlacesState.ownerId = '';
+      savedPassengersState.rows = null; savedPassengersState.ownerId = '';
       try { localStorage.removeItem('ingobia-v2-last-order'); } catch (e) { /* ignore */ }
       lastOrderId = '';
     }
@@ -1264,6 +1487,8 @@
   }
   function clearLocalSession() {
     currentUser = null;
+    recentPlacesState.rows = null; recentPlacesState.ownerId = '';
+    savedPassengersState.rows = null; savedPassengersState.ownerId = '';
     try {
       localStorage.removeItem('s');
       localStorage.removeItem('ingobia-v2-user-id');
