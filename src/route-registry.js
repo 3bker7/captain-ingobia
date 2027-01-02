@@ -138,7 +138,8 @@ const ROUTES = [
   row('POST', '/api/admin/power/notifications/send', 'cap:notifications.send', 'one active non-self target; support customer/captain only; reason+rate limit', 'notificationId/userId', 'support-category notification/audit'),
   row('GET', '/api/admin/power/incident-switches', 'cap:system.manage', 'active developer role + system.manage only', 'switches[]', 'none'),
   row('POST', '/api/admin/power/incident-switches', 'cap:system.manage', 'known switch + boolean paused + reason', 'switch/switches[]', 'incident setting/audit'),
-  row('POST', '/api/admin/power/settings', 'cap:settings.manage (+system.manage for incident.kill.*)', 'non-cache setting keys only', 'settings[]', 'setting/audit'),
+  row('GET', '/api/admin/power/settings', 'cap:settings.view', 'known catalog only; unknown rows counted hidden, never raw', 'settings[]/hiddenCount/canManage', 'none'),
+  row('POST', '/api/admin/power/settings', 'cap:settings.manage (+system.manage for incident.kill.*)', 'non-cache setting keys only; catalog value validated; reason required', 'settings[]/hiddenCount', 'setting/audit'),
 
   row('POST', '/api/admin/users/:id/multi-role', 'cap:users.mode', 'admin/developer only; developer grant developer-only; admin/developer target developer-only', 'limited user unless users.view', 'roles/sessions/audit'),
   row('GET', '/api/admin/export/orders.csv', 'cap:exports.orders', 'all orders; support denied', 'CSV allowlist columns, formula-escaped', 'audit; rate limit'),

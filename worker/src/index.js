@@ -690,6 +690,48 @@ export const DEFAULT_FEE_TIERS = [
 // bleeding, not silently reopen it. Safety actions that reduce harm
 // (deactivate a coupon, revoke an exemption, reject a purchase, cancel or
 // dispute an order, read anything) are never blocked by these switches.
+// General settings catalog: ONLY keys the server actually consumes may
+// enter here, each with a plain Arabic label, a value type and declared
+// bounds. Today no general key is consumed: incident switches are the
+// developer-only path above, and the remaining system_settings rows are
+// internal caches/cursors. Stored rows outside this catalog are never
+// shown raw to staff; they are only counted as hidden.
+export const GENERAL_SETTINGS_CATALOG = [];
+export function generalSettingsView(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const byKey = new Map(list.map((row) => [row && row.key, row]));
+  const settings = [];
+  for (const def of GENERAL_SETTINGS_CATALOG) {
+    const row = byKey.get(def.key);
+    if (!row) continue;
+    let value = null; let valueValid = true;
+    try { value = JSON.parse(row.value); } catch { valueValid = false; }
+    settings.push({ key: def.key, label: def.label, type: def.type,
+      value: valueValid ? value : null, valueValid,
+      updatedAt: row.updated_at || null });
+  }
+  const known = new Set(GENERAL_SETTINGS_CATALOG.map((def) => def.key));
+  return { settings,
+    hiddenCount: list.filter((row) => row && !known.has(row.key)).length };
+}
+export function validateGeneralSettingValue(key, value) {
+  const def = GENERAL_SETTINGS_CATALOG.find((item) => item.key === key);
+  if (!def) return null;
+  if (def.type === 'boolean' && typeof value !== 'boolean')
+    return 'قيمة الإعداد لازم تكون تشغيل أو إيقاف';
+  if (def.type === 'number' && (typeof value !== 'number'
+      || !Number.isFinite(value)
+      || (def.min !== undefined && value < def.min)
+      || (def.max !== undefined && value > def.max)))
+    return 'قيمة الإعداد الرقمية خارج الحد المسموح';
+  if (def.type === 'text' && (typeof value !== 'string'
+      || value.trim().length < 1
+      || value.length > (def.maxLength || 200)))
+    return 'قيمة الإعداد النصية غير صالحة';
+  if (def.type === 'select' && !(def.options || []).includes(value))
+    return 'قيمة الإعداد مش من الاختيارات المسموحة';
+  return null;
+}
 export const INCIDENT_SWITCHES = {
   money: {
     key: 'incident.kill.money', label: 'كتابة المال',
@@ -12167,7 +12209,11 @@ export async function handleRequest(request, env = {}) {
         payload.accounting = caps.includes('accounting.view')
           ? await ctx.accountingSummary(url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('userId')) : null;
         payload.ledger = caps.includes('accounting.view') ? await ctx.db.all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 200') : [];
-        payload.settings = caps.includes('settings.view') ? await ctx.db.all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT LIKE 'privacy:%' AND key NOT LIKE 'incident.kill.%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key") : [];
+        const settingsView = caps.includes('settings.view')
+          ? generalSettingsView(await ctx.db.all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT LIKE 'privacy:%' AND key NOT LIKE 'incident.kill.%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key"))
+          : { settings: [], hiddenCount: 0 };
+        payload.settings = settingsView.settings;
+        payload.settingsHiddenCount = settingsView.hiddenCount;
       }
       if (want('feeExemptions')) payload.feeExemptions = caps.includes('fees.view') || caps.includes('fees.exempt')
         ? await ctx.db.all('SELECT * FROM fee_exemptions ORDER BY created_at DESC LIMIT 200') : [];
@@ -13082,12 +13128,21 @@ export async function handleRequest(request, env = {}) {
       const current = switches.find((item) => item.name === name);
       return json(request, 200, { ok: true, incidentSwitch: current, switch: current, incidentSwitches: switches, switches });
     }
-    if (method === 'POST' && pathname === '/api/admin/power/settings') {
+    if (pathname === '/api/admin/power/settings' && ['GET', 'POST'].includes(method)) {
+      if (method === 'GET') {
+        await ctx.requireCap('settings.view');
+        const view = generalSettingsView(await ctx.db.all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT LIKE 'privacy:%' AND key NOT LIKE 'incident.kill.%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key"));
+        return json(request, 200, { ok: true, settings: view.settings,
+          hiddenCount: view.hiddenCount, canManage: await ctx.hasCap('settings.manage') });
+      }
       await ctx.requireCap('settings.manage');
       const key = boundedTextInput(body.key, 80) ?? '';
       if (!/^[a-z0-9_.-]+$/i.test(key) || key.startsWith('reverse:') || key.startsWith('search:') || key.startsWith('nominatim:')) throw httpError(422, 'اسم الإعداد غير صحيح');
       if (Object.values(INCIDENT_SWITCHES).some((item) => item.key === key))
         throw httpError(403, 'مفاتيح إيقاف الحوادث للمطور فقط من مسارها المخصص', 'incident_switch_developer_only');
+      if (key.startsWith('incident.kill.')) await ctx.requireCap('system.manage');
+      const valueError = validateGeneralSettingValue(key, body.value ?? null);
+      if (valueError) throw httpError(422, valueError, 'setting_value_invalid');
       const settingValue = JSON.stringify(body.value ?? null);
       if (settingValue.length > 4096) throw httpError(422, 'قيمة الإعداد كبيرة جدًا');
       const reason = ctx.cleanReason(body);
@@ -13100,7 +13155,8 @@ export async function handleRequest(request, env = {}) {
         ctx.auditStatement(user.id, 'system_setting', key, 'updated',
           { reason, actorRole: user.role, before: auditValue(beforeRow?.value ?? null), after: auditValue(settingValue) }),
       ]);
-      return json(request, 200, { ok: true, settings: await ctx.db.all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT LIKE 'privacy:%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key") });
+      const view = generalSettingsView(await ctx.db.all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT LIKE 'privacy:%' AND key NOT LIKE 'incident.kill.%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key"));
+      return json(request, 200, { ok: true, settings: view.settings, hiddenCount: view.hiddenCount });
     }
     throw httpError(404, 'المسار غير موجود');
   }

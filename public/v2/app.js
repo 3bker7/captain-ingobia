@@ -4587,6 +4587,8 @@
     fraudNotes: {},
     purchases: null, purchQuery: '', purchFilter: 'disputed',
     purchNotes: {}, purchRefs: {},
+    settings: null, settingsHidden: 0, settingsCanManage: false,
+    settingValues: {}, settingReasons: {},
     switches: null, switchReason: '',
     auditRows: null, auditQuery: '',
     exportBusy: '', exportNotice: '',
@@ -4636,6 +4638,8 @@
       words: 'admin.actFraudWords' },
     { id: 'purchases', name: 'admin.actPurchases',
       sub: 'admin.actPurchasesSub', words: 'admin.actPurchasesWords' },
+    { id: 'settings', name: 'admin.actSettings',
+      sub: 'admin.actSettingsSub', words: 'admin.actSettingsWords' },
     { id: 'switches', name: 'admin.actSwitches',
       sub: 'admin.actSwitchesSub', words: 'admin.actSwitchesWords' },
     { id: 'audit', name: 'admin.actAudit', sub: 'admin.actAuditSub',
@@ -4650,6 +4654,7 @@
     if (a.id === 'purchases') {
       return currentUser.role !== 'support' && hasCap('points.manage');
     }
+    if (a.id === 'settings') return hasCap('settings.view');
     if (a.id === 'switches') {
       return currentUser.role === 'developer' && hasCap('system.manage');
     }
@@ -4743,7 +4748,7 @@
     var s = adminState;
     return Boolean(s.orders || s.captainOrders || s.catalog || s.usersList ||
       s.coupons || s.ledger || s.complaints || s.fraudFlags || s.purchases ||
-      s.switches || s.auditRows);
+      s.settings || s.switches || s.auditRows);
   }
   function loadAdminSection(id) {
     var s = adminState;
@@ -4772,6 +4777,7 @@
       : id === 'complaints' ? '/api/admin/dashboard?section=complaints&limit=30'
       : id === 'fraud' ? '/api/admin/dashboard?section=fraud&limit=30'
       : id === 'purchases' ? '/api/admin/dashboard?section=purchases&limit=30'
+      : id === 'settings' ? '/api/admin/power/settings'
       : id === 'switches' ? '/api/admin/power/incident-switches'
       : '/api/admin/dashboard?section=audit&limit=50';
     api(path).then(function (data) {
@@ -4785,6 +4791,10 @@
         s.fraudFlags = (data && data.fraudFlags) || [];
       } else if (id === 'purchases') {
         s.purchases = (data && data.pointPurchases) || [];
+      } else if (id === 'settings') {
+        s.settings = (data && data.settings) || [];
+        s.settingsHidden = Number((data && data.hiddenCount) || 0);
+        s.settingsCanManage = Boolean(data && data.canManage);
       } else if (id === 'switches') {
         s.switches = (data && (data.switches || data.incidentSwitches)) || [];
       } else s.auditRows = (data && data.audit) || [];
@@ -4835,6 +4845,7 @@
       else if (s.section === 'complaints') html += adminComplaintsHtml();
       else if (s.section === 'fraud') html += adminFraudHtml();
       else if (s.section === 'purchases') html += adminPurchasesHtml();
+      else if (s.section === 'settings') html += adminSettingsHtml();
       else if (s.section === 'switches') html += adminSwitchesHtml();
       else if (s.section === 'audit') html += adminAuditHtml();
     }
@@ -5702,6 +5713,79 @@
       return card + '</div>';
     }).join('');
   }
+  function adminSettingValueText(entry) {
+    if (!entry.valueValid) return t('admin.settingsInvalid');
+    if (entry.type === 'boolean' || typeof entry.value === 'boolean') {
+      return t(entry.value ? 'admin.settingsOn' : 'admin.settingsOff');
+    }
+    return entry.value === null || entry.value === undefined
+      ? t('admin.settingsInvalid') : String(entry.value);
+  }
+  function adminSettingsHtml() {
+    var s = adminState;
+    if (!hasCap('settings.view')) {
+      return '<div class="state-card"><p><strong>' +
+        esc(t('admin.settingsForbidden')) + '</strong></p></div>';
+    }
+    var html = '<h2>' + esc(t('admin.settingsTitle')) + '</h2>' +
+      '<details class="faq"><summary>' + esc(t('admin.settingsHelpQ')) +
+      '</summary><p>' + esc(t('admin.settingsHelpA')) + '</p><p>' +
+      esc(t('admin.settingsHelpB')) + '</p></details>';
+    if (!s.settings) return html;
+    if (!s.settingsCanManage) {
+      html += '<p class="hint-line">' + esc(t('admin.settingsViewOnly')) + '</p>';
+    }
+    if (!s.settings.length) {
+      html += '<div class="state-card"><p>' +
+        esc(t('admin.settingsEmpty')) + '</p></div>';
+    } else {
+      html += s.settings.map(function (entry) {
+        var card = '<div class="state-card"><div class="order-card-top">' +
+          '<strong>' + esc(entry.label || '') + '</strong>' +
+          '<span class="status-chip">' +
+          esc(adminSettingValueText(entry)) + '</span></div>' +
+          '<p class="sub">' + esc(t('admin.settingsCurrent')) + ': ' +
+          esc(adminSettingValueText(entry)) + '</p>' +
+          '<p class="sub">' + esc(t('admin.settingsUpdated')) + ': ' +
+          esc(formatWhen(entry.updatedAt)) + '</p>';
+        if (s.settingsCanManage) {
+          var draft = s.settingValues[entry.key];
+          var current = draft !== undefined ? draft
+            : entry.type === 'boolean' ? String(Boolean(entry.value))
+            : entry.value === null || entry.value === undefined ? ''
+            : String(entry.value);
+          card += '<label class="field"><span>' +
+            esc(t('admin.settingsNew')) + '</span>' +
+            (entry.type === 'boolean'
+              ? '<select data-setting-value="' + esc(entry.key) + '">' +
+                '<option value="true"' +
+                (current === 'true' ? ' selected' : '') + '>' +
+                esc(t('admin.settingsOn')) + '</option>' +
+                '<option value="false"' +
+                (current === 'false' ? ' selected' : '') + '>' +
+                esc(t('admin.settingsOff')) + '</option></select>'
+              : '<input data-setting-value="' + esc(entry.key) + '"' +
+                (entry.type === 'number'
+                  ? ' type="number" inputmode="decimal"' : '') +
+                ' value="' + esc(current) + '">') +
+            '</label><label class="field"><span>' +
+            esc(t('admin.settingsReason')) + '</span>' +
+            '<input data-setting-reason="' + esc(entry.key) +
+            '" maxlength="300" value="' +
+            esc(s.settingReasons[entry.key] || '') + '"></label>' +
+            '<button class="ghost-btn" type="button" data-setting-save="' +
+            esc(entry.key) + '"' + (s.busy ? ' disabled' : '') + '>' +
+            esc(t('admin.settingsSave')) + '</button>';
+        }
+        return card + '</div>';
+      }).join('');
+    }
+    if (s.settingsHidden > 0) {
+      html += '<p class="hint-line">' + esc(t('admin.settingsHidden')) +
+        ': ' + esc(s.settingsHidden) + '</p>';
+    }
+    return html;
+  }
   function adminSwitchesHtml() {
     var s = adminState;
     if (currentUser.role !== 'developer' || !hasCap('system.manage')) {
@@ -5794,6 +5878,12 @@
     v = elVal('#complaintSearch');
     if (v !== null) adminState.complaintQuery = v;
     v = elVal('#switchReason'); if (v !== null) adminState.switchReason = v;
+    adminRegion.querySelectorAll('[data-setting-value]').forEach(function (el) {
+      adminState.settingValues[el.getAttribute('data-setting-value')] = el.value;
+    });
+    adminRegion.querySelectorAll('[data-setting-reason]').forEach(function (el) {
+      adminState.settingReasons[el.getAttribute('data-setting-reason')] = el.value;
+    });
     v = elVal('#auditSearch'); if (v !== null) adminState.auditQuery = v;
     adminRegion.querySelectorAll('[data-complaint-note]').forEach(function (el) {
       adminState.complaintNotes[el.getAttribute('data-complaint-note')] = el.value;
@@ -6432,6 +6522,49 @@
               ? 'admin.purchForbidden' : 'admin.purchFailed';
             renderAdmin();
           });
+      });
+    });
+    adminRegion.querySelectorAll('[data-setting-save]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        if (!hasCap('settings.manage') || !adminState.settingsCanManage ||
+            adminState.busy) return;
+        var key = el.getAttribute('data-setting-save');
+        var entry = (adminState.settings || []).filter(function (item) {
+          return item.key === key;
+        })[0];
+        if (!entry) return;
+        var reason = String(adminState.settingReasons[key] || '').trim();
+        if (reason.length < 3) {
+          adminState.notice = 'admin.settingsNeedReason';
+          renderAdmin();
+          return;
+        }
+        var raw = adminState.settingValues[key];
+        var value = entry.type === 'boolean' ? raw === 'true'
+          : entry.type === 'number' ? Number(raw) : String(raw || '').trim();
+        if (!window.confirm(t('admin.settingsConfirm') + '\n' +
+            entry.label + ': ' + adminSettingValueText(entry) +
+            ' \u2190 ' + (entry.type === 'boolean'
+              ? t(value ? 'admin.settingsOn' : 'admin.settingsOff')
+              : String(value)))) return;
+        adminState.busy = 'settings'; renderAdmin();
+        api('/api/admin/power/settings', {
+          method: 'POST', body: { key: key, value: value, reason: reason },
+        }).then(function (data) {
+          adminState.busy = '';
+          adminState.settings = (data && data.settings) || adminState.settings;
+          adminState.settingsHidden =
+            Number((data && data.hiddenCount) || 0);
+          delete adminState.settingValues[key];
+          delete adminState.settingReasons[key];
+          adminState.notice = 'admin.settingsDone'; renderAdmin();
+        }).catch(function (err) {
+          adminState.busy = '';
+          adminState.notice = err && err.status === 403
+            ? 'admin.settingsForbidden' : 'admin.settingsFailed';
+          renderAdmin();
+        });
       });
     });
     adminRegion.querySelectorAll('[data-switch-toggle]').forEach(function (el) {

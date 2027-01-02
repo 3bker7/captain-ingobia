@@ -9065,7 +9065,11 @@ function createApp(options = {}) {
         if (!section) {
           payload.accounting = hasCap(user, 'accounting.view') ? accountingSummary(url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('userId')) : null;
           payload.ledger = hasCap(user, 'accounting.view') ? all('SELECT * FROM ledger ORDER BY created_at DESC LIMIT 200') : [];
-          payload.settings = hasCap(user, 'settings.view') ? all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT LIKE 'privacy:%' AND key NOT LIKE 'incident.kill.%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key") : [];
+          const settingsView = hasCap(user, 'settings.view')
+            ? domain.generalSettingsView(all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT LIKE 'privacy:%' AND key NOT LIKE 'incident.kill.%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key"))
+            : { settings: [], hiddenCount: 0 };
+          payload.settings = settingsView.settings;
+          payload.settingsHiddenCount = settingsView.hiddenCount;
         }
         if (want('feeExemptions')) payload.feeExemptions = hasCap(user, 'fees.view') || hasCap(user, 'fees.exempt') ? all('SELECT * FROM fee_exemptions ORDER BY created_at DESC LIMIT 200') : [];
         if (want('support')) payload.support = one(`SELECT
@@ -9828,13 +9832,21 @@ function createApp(options = {}) {
         });
         return sendJson(res, 201, { ok: true, notificationId, userId: target.id });
       }
-      if (method === 'POST' && pathname === '/api/admin/power/settings') {
+      if (pathname === '/api/admin/power/settings' && ['GET', 'POST'].includes(method)) {
+        if (method === 'GET') {
+          requireCap(user, 'settings.view');
+          const view = domain.generalSettingsView(all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT LIKE 'privacy:%' AND key NOT LIKE 'incident.kill.%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key"));
+          return sendJson(res, 200, { ok: true, settings: view.settings,
+            hiddenCount: view.hiddenCount, canManage: hasCap(user, 'settings.manage') });
+        }
         requireCap(user, 'settings.manage');
         const key = boundedTextInput(body.key, 80) ?? '';
         if (!/^[a-z0-9_.-]+$/i.test(key) || key.startsWith('reverse:') || key.startsWith('search:') || key.startsWith('nominatim:')) throw httpError(422, 'اسم الإعداد غير صحيح');
         if (Object.values(domain.INCIDENT_SWITCHES).some((item) => item.key === key))
           throw httpError(403, 'مفاتيح إيقاف الحوادث للمطور فقط من مسارها المخصص', 'incident_switch_developer_only');
         if (key.startsWith('incident.kill.')) requireCap(user, 'system.manage');
+        const valueError = domain.validateGeneralSettingValue(key, body.value ?? null);
+        if (valueError) throw httpError(422, valueError, 'setting_value_invalid');
         const settingValue = JSON.stringify(body.value ?? null);
         if (settingValue.length > 4096) throw httpError(422, 'قيمة الإعداد كبيرة جدًا');
         const reason = cleanReason(body);
@@ -9847,7 +9859,8 @@ function createApp(options = {}) {
           audit(user.id, 'system_setting', key, 'updated',
             { reason, actorRole: user.role, before: auditValue(beforeRow?.value ?? null), after: auditValue(settingValue) });
         });
-        return sendJson(res, 200, { ok: true, settings: all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT LIKE 'privacy:%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key") });
+        const view = domain.generalSettingsView(all("SELECT * FROM system_settings WHERE key NOT LIKE 'reverse:%' AND key NOT LIKE 'search:%' AND key NOT LIKE 'privacy:%' AND key NOT LIKE 'incident.kill.%' AND key NOT IN ('nominatim:gate','nominatim:last_call') ORDER BY key"));
+        return sendJson(res, 200, { ok: true, settings: view.settings, hiddenCount: view.hiddenCount });
       }
       throw httpError(404, 'المسار غير موجود');
     }

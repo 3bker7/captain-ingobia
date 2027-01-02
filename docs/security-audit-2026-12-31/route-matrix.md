@@ -2,7 +2,7 @@
 
 - **التاريخ:** 2026-12-31
 - **المصدر الحاكم:** `src/route-registry.js`؛ هذه الوثيقة مولدة منه بـ`node scripts/check-route-registry.mjs --write` ولا تُحرر يدويًا.
-- **الجرد:** 144 صف method+path، 96 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
+- **الجرد:** 145 صف method+path، 96 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
 - **بوابة fail-closed:** أي route pattern جديد أو محذوف أو action بديل جديد في أي خادم دون صف سجل يفشل `scripts/check-route-registry.mjs` واختبار `tests/route-capability-ownership.test.js`.
 - **ملاحظة:** `cap:*` تعني قدرة فوق دور مميز نشط (support/admin/developer) ما لم يُذكر غير ذلك. الملكية قاعدة object-level مستقلة عن الدور.
 
@@ -132,7 +132,8 @@
 | POST | `/api/admin/power/notifications/send` | cap:notifications.send | one active non-self target; support customer/captain only; reason+rate limit | notificationId/userId | support-category notification/audit |
 | GET | `/api/admin/power/incident-switches` | cap:system.manage | active developer role + system.manage only | switches[] | none |
 | POST | `/api/admin/power/incident-switches` | cap:system.manage | known switch + boolean paused + reason | switch/switches[] | incident setting/audit |
-| POST | `/api/admin/power/settings` | cap:settings.manage (+system.manage for incident.kill.*) | non-cache setting keys only | settings[] | setting/audit |
+| GET | `/api/admin/power/settings` | cap:settings.view | known catalog only; unknown rows counted hidden, never raw | settings[]/hiddenCount/canManage | none |
+| POST | `/api/admin/power/settings` | cap:settings.manage (+system.manage for incident.kill.*) | non-cache setting keys only; catalog value validated; reason required | settings[]/hiddenCount | setting/audit |
 | POST | `/api/admin/users/:id/multi-role` | cap:users.mode | admin/developer only; developer grant developer-only; admin/developer target developer-only | limited user unless users.view | roles/sessions/audit |
 | GET | `/api/admin/export/orders.csv` | cap:exports.orders | all orders; support denied | CSV allowlist columns, formula-escaped | audit; rate limit |
 | GET | `/api/admin/export/users.csv` | cap:exports.users | all users; support denied | CSV allowlist columns, formula-escaped | audit; rate limit |

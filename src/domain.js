@@ -32,6 +32,48 @@ const COMPLAINT_SLA_HOURS = 72;
 // bleeding, not silently reopen it. Safety actions that reduce harm
 // (deactivate a coupon, revoke an exemption, reject a purchase, cancel or
 // dispute an order, read anything) are never blocked by these switches.
+// General settings catalog: ONLY keys the server actually consumes may
+// enter here, each with a plain Arabic label, a value type and declared
+// bounds. Today no general key is consumed: incident switches are the
+// developer-only path above, and the remaining system_settings rows are
+// internal caches/cursors. Stored rows outside this catalog are never
+// shown raw to staff; they are only counted as hidden.
+const GENERAL_SETTINGS_CATALOG = [];
+function generalSettingsView(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const byKey = new Map(list.map((row) => [row && row.key, row]));
+  const settings = [];
+  for (const def of GENERAL_SETTINGS_CATALOG) {
+    const row = byKey.get(def.key);
+    if (!row) continue;
+    let value = null; let valueValid = true;
+    try { value = JSON.parse(row.value); } catch { valueValid = false; }
+    settings.push({ key: def.key, label: def.label, type: def.type,
+      value: valueValid ? value : null, valueValid,
+      updatedAt: row.updated_at || null });
+  }
+  const known = new Set(GENERAL_SETTINGS_CATALOG.map((def) => def.key));
+  return { settings,
+    hiddenCount: list.filter((row) => row && !known.has(row.key)).length };
+}
+function validateGeneralSettingValue(key, value) {
+  const def = GENERAL_SETTINGS_CATALOG.find((item) => item.key === key);
+  if (!def) return null;
+  if (def.type === 'boolean' && typeof value !== 'boolean')
+    return 'قيمة الإعداد لازم تكون تشغيل أو إيقاف';
+  if (def.type === 'number' && (typeof value !== 'number'
+      || !Number.isFinite(value)
+      || (def.min !== undefined && value < def.min)
+      || (def.max !== undefined && value > def.max)))
+    return 'قيمة الإعداد الرقمية خارج الحد المسموح';
+  if (def.type === 'text' && (typeof value !== 'string'
+      || value.trim().length < 1
+      || value.length > (def.maxLength || 200)))
+    return 'قيمة الإعداد النصية غير صالحة';
+  if (def.type === 'select' && !(def.options || []).includes(value))
+    return 'قيمة الإعداد مش من الاختيارات المسموحة';
+  return null;
+}
 const INCIDENT_SWITCHES = {
   money: {
     key: 'incident.kill.money', label: 'كتابة المال',
@@ -1664,7 +1706,7 @@ module.exports = {
   offerExpiresAt, isOfferExpired, publicOfferCaptainName,
   OFFER_OPEN_STATUSES, OFFER_TAKEN_STATUSES, offerUnavailableReason,
   RIDE_VEHICLE_CAPACITY,
-  WASLNY_SAFETY_REASON, LEGAL_DOCUMENTS, COMPLAINT_SLA_HOURS, INCIDENT_SWITCHES, incidentSwitchState, CAPTAIN_DOCUMENT_TYPES, CAPTAIN_OPTIONAL_DOCUMENT_TYPES, CAPTAIN_ALL_DOCUMENT_TYPES, CAPTAIN_LEGACY_DOCUMENT_TYPES, CAPTAIN_LEGACY_DOCUMENT_ALIASES, PROFILE_PHOTO_VISIBILITIES, validateProfilePresentationInput,
+  WASLNY_SAFETY_REASON, LEGAL_DOCUMENTS, COMPLAINT_SLA_HOURS, INCIDENT_SWITCHES, incidentSwitchState, GENERAL_SETTINGS_CATALOG, generalSettingsView, validateGeneralSettingValue, CAPTAIN_DOCUMENT_TYPES, CAPTAIN_OPTIONAL_DOCUMENT_TYPES, CAPTAIN_ALL_DOCUMENT_TYPES, CAPTAIN_LEGACY_DOCUMENT_TYPES, CAPTAIN_LEGACY_DOCUMENT_ALIASES, PROFILE_PHOTO_VISIBILITIES, validateProfilePresentationInput,
   TRUST_NEW_COMPLETED, TRUST_LIMITED_PURCHASE_EGP, TRUST_INCIDENT_TYPES, TRUST_SEVERITIES,
   RATING_WINDOW_DAYS, RATING_COMMENT_MAX_LENGTH, RATING_TAGS_MAX, RATING_ALLOWED_TAGS, RATING_DISPLAY_MIN_COUNT,
   ratingDeadline, isRatingRevealed, validateRatingInput, filterRatingComment, RATING_COMMENT_BLOCKED,
