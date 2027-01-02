@@ -1573,11 +1573,14 @@
     if (legalEl) legalEl.hidden = name !== 'legal';
     var rankingsEl = document.getElementById('rankingsRegion');
     if (rankingsEl) rankingsEl.hidden = name !== 'rankings';
+    var captainProfileEl = document.getElementById('captainProfileRegion');
+    if (captainProfileEl) captainProfileEl.hidden = name !== 'captainProfile';
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       var active = el.getAttribute('data-nav') === name ||
         (name === 'order' && el.getAttribute('data-nav') === 'home') ||
         (name === 'legal' && el.getAttribute('data-nav') === 'home') ||
         (name === 'rankings' && el.getAttribute('data-nav') === 'home') ||
+        (name === 'captainProfile' && el.getAttribute('data-nav') === 'home') ||
         (name === 'auth' && el.getAttribute('data-nav') === 'account') ||
         ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work' || name === 'notif' || name === 'acct' || name === 'places' || name === 'passengers' || name === 'consents') && el.getAttribute('data-nav') === 'account');
       el.classList.toggle('active', active);
@@ -2588,7 +2591,12 @@
         facts.push(t('offers.rating') + ' ' + stats.averageRating);
       }
       return '<div class="state-card offer-card"><div class="order-card-top">' +
-        '<strong>' + esc(captain.name || t('status.captainIs')) + '</strong>' +
+        (captain.id
+          ? '<button class="captain-name-btn" type="button" data-captain-profile="' +
+            esc(captain.id) + '" aria-label="' + esc(t('captainProfile.open')) + ': ' +
+            esc(captain.name || t('status.captainIs')) + '">' +
+            esc(captain.name || t('status.captainIs')) + '</button>'
+          : '<strong>' + esc(captain.name || t('status.captainIs')) + '</strong>') +
         '<span class="fare-big">' + esc(offer.fare) + ' ' + esc(t('order.currency')) + '</span></div>' +
         '<p class="sub">' + esc(facts.join(' — ')) + '</p>' +
         (offer.customerTotalBeforeFareCredit && order.type === 'purchase'
@@ -2642,7 +2650,12 @@
     }).join('') + '</ol>';
     html += '<div class="state-card"><p><strong>' + esc(t(statusKey(order.status))) + '</strong></p>';
     if (order.captain && order.captain.name) {
-      html += '<p class="sub">' + esc(t('status.captainIs')) + ': ' + esc(order.captain.name) + '</p>';
+      html += '<p class="sub">' + esc(t('status.captainIs')) + ': ' +
+        (order.captain.id
+          ? '<button class="captain-name-btn" type="button" data-captain-profile="' +
+            esc(order.captain.id) + '" aria-label="' + esc(t('captainProfile.open')) +
+            ': ' + esc(order.captain.name) + '">' + esc(order.captain.name) + '</button>'
+          : esc(order.captain.name)) + '</p>';
     }
     html += '<p class="sub">' + esc(t(order.finalFare ? 'status.finalFare' : 'status.yourFare')) +
       ': ' + esc(order.finalFare || order.proposedFare) + ' ' + esc(t('order.currency')) + '</p>';
@@ -2665,6 +2678,11 @@
     });
     host.querySelectorAll('[data-reject-offer]').forEach(function (el) {
       el.addEventListener('click', function () { decideOffer(el.getAttribute('data-reject-offer'), false); });
+    });
+    host.querySelectorAll('[data-captain-profile]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        openCaptainProfile(el.getAttribute('data-captain-profile'), 'orders');
+      });
     });
     bindCloseActions(host, order);
     bindSupportBox(host, order.id);
@@ -4783,6 +4801,7 @@
       .filter(function (label) { return Boolean(label); })
       .slice(0, 3);
     return {
+      id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : '',
       name: name,
       completed: count(stats.completedOrders),
       averageRating: stats.averageRating === null ||
@@ -4889,7 +4908,13 @@
     } else if (s.rows) {
       body += '<ol class="rank-list" aria-label="' + esc(t('rankings.title')) +
         '">' + s.rows.map(function (row, index) {
-          return '<li class="rank-row">' +
+          var rowOpen = row.id
+            ? '<li><button class="rank-row rank-row-btn" type="button" ' +
+              'data-captain-profile="' + esc(row.id) + '" aria-label="' +
+              esc(t('captainProfile.open')) + ': ' + esc(row.name) + '">'
+            : '<li class="rank-row">';
+          var rowClose = row.id ? '</button></li>' : '</li>';
+          return rowOpen +
             '<span class="rank-num" aria-label="' + esc(t('rankings.position')) +
             ' ' + (index + 1) + '">' + (index + 1) + '</span>' +
             '<span class="rank-main"><strong>' + esc(row.name) + '</strong>' +
@@ -4908,7 +4933,7 @@
                 '/100</b>'
               : '<small class="rank-score">' + esc(t('rankings.trustNew')) +
                 '</small>') +
-            '</li>';
+            rowClose;
         }).join('') + '</ol>';
     }
     rankingsRegion.innerHTML = body;
@@ -4925,6 +4950,11 @@
     if (retry) retry.addEventListener('click', function () {
       loadRankings(true);
     });
+    rankingsRegion.querySelectorAll('[data-captain-profile]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        openCaptainProfile(el.getAttribute('data-captain-profile'), 'rankings');
+      });
+    });
   }
   var rankingsHomeBtn = document.getElementById('rankingsBtn');
   if (rankingsHomeBtn) {
@@ -4933,6 +4963,243 @@
     });
   }
   window.INGOBIA_V2.openRankings = openRankings;
+
+
+  /* Public captain profile on tap: tapping a captain in the ranking
+     or on an offer opens his public file from the existing server
+     route only. Completed orders total / calendar month / last 7
+     days exactly as the server counts them, rank, revealed ratings
+     and highest rank reached — real orders only. The public photo
+     shows only when the server sends it (the captain chose to show
+     it); no contact detail or private data is read or rendered,
+     and loading never reads as a new or missing captain. */
+  var captainProfileRegion = document.getElementById('captainProfileRegion');
+  var captainProfileState = {
+    id: '', returnTo: 'rankings', loading: false, error: '',
+    notFound: false, offline: false, slow: false, profile: null, seq: 0,
+  };
+  function sanitizeCaptainProfile(raw, requestedId) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (String(raw.id || '') !== String(requestedId)) return null;
+    var name = typeof raw.firstName === 'string' ? raw.firstName.trim() : '';
+    if (!name) return null;
+    var orders = raw.completedOrders && typeof raw.completedOrders === 'object'
+      ? raw.completedOrders : {};
+    function count(value) {
+      var n = Number(value);
+      return Number.isInteger(n) && n >= 0 ? n : null;
+    }
+    var total = count(orders.total);
+    var monthly = count(orders.monthly);
+    var last7 = count(orders.weekly);
+    if (total === null || monthly === null || last7 === null ||
+        monthly > total || last7 > total) return null;
+    var photo = typeof raw.profilePhotoDataUrl === 'string' &&
+      /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(raw.profilePhotoDataUrl)
+      ? raw.profilePhotoDataUrl : '';
+    var rank = raw.activityRank && typeof raw.activityRank === 'object'
+      ? raw.activityRank : {};
+    var highest = raw.highestActivityRank &&
+      typeof raw.highestActivityRank === 'object' ? raw.highestActivityRank : null;
+    var rating = raw.rating && typeof raw.rating === 'object' ? raw.rating : {};
+    var ratingsCount = count(rating.ratingsCount);
+    if (ratingsCount === null) return null;
+    var average = rating.averageRating === null ||
+      rating.averageRating === undefined ? null : Number(rating.averageRating);
+    if (average !== null && (!Number.isFinite(average) ||
+        average < 1 || average > 5)) return null;
+    var ratings = (Array.isArray(raw.ratings) ? raw.ratings : [])
+      .map(function (item) {
+        if (!item || typeof item !== 'object') return null;
+        var stars = Number(item.stars);
+        if (!Number.isInteger(stars) || stars < 1 || stars > 5) return null;
+        return {
+          stars: stars,
+          tags: (Array.isArray(item.tags) ? item.tags : [])
+            .filter(function (tag) { return typeof tag === 'string' && tag.trim(); })
+            .map(function (tag) { return tag.trim(); }).slice(0, 5),
+          comment: typeof item.comment === 'string' ? item.comment.trim() : '',
+          createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
+        };
+      })
+      .filter(function (item) { return Boolean(item); })
+      .slice(0, 20);
+    return {
+      id: String(raw.id),
+      firstName: name,
+      photo: photo,
+      rankLabel: typeof rank.label === 'string' ? rank.label.trim() : '',
+      highestLabel: highest && typeof highest.label === 'string'
+        ? highest.label.trim() : '',
+      highestReached: highest ? count(highest.reachedCount) : null,
+      total: total, monthly: monthly, last7: last7,
+      averageRating: average, ratingsCount: ratingsCount,
+      ratings: ratings,
+    };
+  }
+  function openCaptainProfile(id, returnTo) {
+    var cleanId = typeof id === 'string' ? id.trim() : '';
+    if (!cleanId) return;
+    captainProfileState.id = cleanId;
+    captainProfileState.returnTo = returnTo === 'orders' ? 'orders' : 'rankings';
+    captainProfileState.profile = null;
+    captainProfileState.error = '';
+    captainProfileState.notFound = false;
+    showView('captainProfile');
+    loadCaptainProfile();
+  }
+  function loadCaptainProfile() {
+    var s = captainProfileState;
+    if (!s.id || s.loading) return Promise.resolve();
+    s.loading = true;
+    s.error = '';
+    s.notFound = false;
+    s.slow = false;
+    var seq = ++s.seq;
+    var requestedId = s.id;
+    renderCaptainProfile();
+    var slowTimer = setTimeout(function () {
+      if (s.loading && !s.profile && s.seq === seq) {
+        s.slow = true;
+        renderCaptainProfile();
+      }
+    }, 8000);
+    return api('/api/captains/' + encodeURIComponent(requestedId) + '/profile')
+      .then(function (data) {
+        clearTimeout(slowTimer);
+        if (s.seq !== seq || s.id !== requestedId) return;
+        var profile = sanitizeCaptainProfile(data && data.captain, requestedId);
+        if (!profile) throw apiError(0, 'captain_profile_unavailable');
+        s.loading = false;
+        s.offline = false;
+        s.profile = profile;
+        renderCaptainProfile();
+      }).catch(function (err) {
+        clearTimeout(slowTimer);
+        if (s.seq !== seq || s.id !== requestedId) return;
+        s.loading = false;
+        s.offline = !navigator.onLine || (err && err.code === 'offline');
+        s.notFound = Boolean(err && err.status === 404);
+        s.error = s.notFound ? 'captainProfile.notFound'
+          : 'captainProfile.errorTitle';
+        renderCaptainProfile();
+      });
+  }
+  function renderCaptainProfile() {
+    if (!captainProfileRegion) return;
+    var s = captainProfileState;
+    var body = '<div class="order-head">' +
+      '<button class="ghost-btn small" type="button" id="captainProfileBack">' +
+      esc(t('order.back')) + '</button>' +
+      '<h1>' + esc(t('captainProfile.title')) + '</h1>' +
+      '<button class="ghost-btn small" type="button" id="captainProfileRefresh"' +
+      (s.loading ? ' disabled aria-busy="true"' : '') + '>' +
+      esc(t('orders.refresh')) + '</button></div>' +
+      '<details class="faq"><summary>' + esc(t('captainProfile.helpQ')) +
+      '</summary><p>' + esc(t('captainProfile.helpA')) + '</p><p>' +
+      esc(t('captainProfile.helpB')) + '</p></details>';
+    if (s.loading && !s.profile) {
+      body += loadingCard('captainProfile.loading', s.slow);
+    } else if (!s.profile) {
+      body += '<div class="state-card error-card" role="alert"><p><strong>' +
+        esc(t(s.error || 'captainProfile.errorTitle')) + '</strong></p>' +
+        (s.notFound ? '' : '<p class="sub">' +
+          esc(t('captainProfile.errorSub')) + '</p>') +
+        '<button class="retry-btn" type="button" id="captainProfileRetry">' +
+        esc(t('action.retry')) + '</button></div>';
+    } else {
+      var c = s.profile;
+      body += '<section class="state-card captain-profile-card">' +
+        '<div class="captain-profile-head">' +
+        (c.photo
+          ? '<img class="captain-profile-photo" src="' + esc(c.photo) +
+            '" alt="" loading="lazy" decoding="async">'
+          : '<span class="captain-profile-initial" aria-hidden="true">' +
+            esc(c.firstName.charAt(0)) + '</span>') +
+        '<div><h2>' + esc(c.firstName) + '</h2>' +
+        (c.rankLabel
+          ? '<p class="sub">' + esc(t('captainProfile.rank')) + ': <strong>' +
+            esc(c.rankLabel) + '</strong></p>'
+          : '') +
+        (c.highestLabel
+          ? '<p class="sub">' + esc(t('captainProfile.highest')) + ': <strong>' +
+            esc(c.highestLabel) + '</strong>' +
+            (c.highestReached === 1
+              ? ' · ' + esc(t('captainProfile.reachedOnce'))
+              : c.highestReached > 1
+                ? ' · ' + esc(t('captainProfile.reachedBefore')) + ' ' +
+                  esc(c.highestReached) + ' ' +
+                  esc(t('captainProfile.reachedTimes'))
+                : '') + '</p>'
+          : '<p class="sub">' + esc(t('captainProfile.noHighest')) + '</p>') +
+        '</div></div>' +
+        '<p class="sub">' + esc(t('captainProfile.firstNameNote')) + '</p>' +
+        (c.total === 0
+          ? '<p><strong>' + esc(t('captainProfile.newCaptain')) + '</strong></p>'
+          : '') +
+        '<div class="captain-profile-stats">' +
+        '<div><b>' + esc(c.total) + '</b><small>' +
+        esc(t('captainProfile.total')) + '</small></div>' +
+        '<div><b>' + esc(c.monthly) + '</b><small>' +
+        esc(t('captainProfile.monthly')) + '</small></div>' +
+        '<div><b>' + esc(c.last7) + '</b><small>' +
+        esc(t('captainProfile.last7')) + '</small></div>' +
+        '</div></section>';
+      body += '<section class="state-card"><h2>' +
+        esc(t('captainProfile.ratingsTitle')) + '</h2>';
+      if (c.averageRating !== null && c.ratingsCount > 0) {
+        body += '<p><strong>' + esc(t('rankings.rating')) + ' ' +
+          esc(c.averageRating.toFixed(1)) + ' ' +
+          esc(t('rankings.ratingOf')) + '</strong> · ' +
+          esc(t('order.of')) + ' ' +
+          esc(c.ratingsCount) + ' ' +
+          esc(t(c.ratingsCount === 1
+            ? 'captainProfile.ratingOne' : 'captainProfile.ratingMany')) + '</p>';
+      } else if (c.ratingsCount > 0) {
+        body += '<p class="sub">' + esc(c.ratingsCount) + ' ' +
+          esc(t(c.ratingsCount === 1
+            ? 'captainProfile.ratingOne' : 'captainProfile.ratingMany')) +
+          ' · ' + esc(t('captainProfile.ratingWait')) + '</p>';
+      } else {
+        body += '<p class="sub">' + esc(t('captainProfile.noRatings')) + '</p>';
+      }
+      if (c.ratings.length) {
+        if (c.ratingsCount > c.ratings.length) {
+          body += '<p class="sub">' +
+            esc(t('captainProfile.latestRatings')) + '</p>';
+        }
+        body += c.ratings.map(function (item) {
+          return '<article class="captain-rating-item"><p><strong ' +
+            'aria-label="' + esc(t('offers.rating')) + ' ' +
+            esc(item.stars) + ' ' + esc(t('captainProfile.starsOf')) + '">' +
+            esc(item.stars) + '/5</strong>' +
+            (item.createdAt
+              ? ' <small>' + esc(formatWhen(item.createdAt)) + '</small>' : '') +
+            '</p>' +
+            (item.tags.length
+              ? '<p class="sub">' + esc(item.tags.join(' · ')) + '</p>' : '') +
+            (item.comment ? '<p>' + esc(item.comment) + '</p>' : '') +
+            '</article>';
+        }).join('');
+      }
+      body += '</section>';
+    }
+    captainProfileRegion.innerHTML = body;
+    var back = captainProfileRegion.querySelector('#captainProfileBack');
+    if (back) back.addEventListener('click', function () {
+      if (s.returnTo === 'orders') openOrders();
+      else showView('rankings');
+    });
+    var refresh = captainProfileRegion.querySelector('#captainProfileRefresh');
+    if (refresh) refresh.addEventListener('click', function () {
+      loadCaptainProfile();
+    });
+    var retry = captainProfileRegion.querySelector('#captainProfileRetry');
+    if (retry) retry.addEventListener('click', function () {
+      loadCaptainProfile();
+    });
+  }
+  window.INGOBIA_V2.openCaptainProfile = openCaptainProfile;
 
   /* Legal pages inside v2: privacy, customer terms and the captain
      guide, readable by guests too (public documents, no sign-in).

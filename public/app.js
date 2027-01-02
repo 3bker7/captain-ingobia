@@ -4657,7 +4657,7 @@ function captainProfileView() {
     <section class="stat-grid captain-profile-stats" aria-label="طلبات الكابتن اللي خلصها">
       <div class="stat-card"><b>${Number(orders.total || 0)}</b><small>طلب خلصه كله</small></div>
       <div class="stat-card"><b>${Number(orders.monthly || 0)}</b><small>طلب الشهر ده</small></div>
-      <div class="stat-card"><b>${Number(orders.weekly || 0)}</b><small>طلب الأسبوع ده</small></div>
+      <div class="stat-card"><b>${Number(orders.weekly || 0)}</b><small>طلب آخر 7 أيام</small></div>
     </section>
     <section class="form-card"><h2>تقييم الناس له</h2>
       ${ratingCount && ratingAverage !== null && Number.isFinite(ratingAverage)
