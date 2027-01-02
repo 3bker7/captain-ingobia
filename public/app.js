@@ -2822,7 +2822,8 @@ function shell(content) {
     </header>
     ${connectionBannerHtml()}${state.termHelp ? `<div class="term-help-bar" role="status"><span>${esc(state.termHelp)}</span><button type="button" class="ghost small-btn" data-action="term-help-close" aria-label="قفل الشرح">تمام</button></div>` : ''}
     ${updateBanner()}
-    ${!authScreen && state.view === 'home' && installPromptEligible() && !onboardingVisible() ? `<div class="install-banner" role="status"><span><b>تحب تضيف انجوبيا على الشاشة؟</b><small>بيفتح أسرع من شاشة موبايلك</small></span><button class="btn small-btn" data-action="install-app">ضيفه</button><button class="ghost small-btn" data-action="dismiss-install" aria-label="تأجيل اقتراح التثبيت">مش دلوقتي</button></div>` : ''}
+    ${!authScreen && state.view === 'home' ? `<a class="new-look-banner" href="/v2/"><span><b>جرّب الشكل الجديد</b><small>نفس حسابك وطلباتك، بشكل أسهل وأسرع</small></span><span class="new-look-go" aria-hidden="true">افتح ←</span></a>` : ''}
+    ${!authScreen && state.view === 'home' && installPromptEligible() && !onboardingVisible() ? `<div class="install-banner" role="status"><span><b>ثبّت التطبيق</b><small>بيفتح أسرع من موبايلك</small></span><button class="btn small-btn" data-action="install-app">ثبّت</button><button class="ghost small-btn" data-action="dismiss-install" aria-label="تأجيل اقتراح التثبيت">مش دلوقتي</button></div>` : ''}
     <main class="wrap ${authScreen ? 'auth-main' : ''}" id="main-content" tabindex="-1">${content}
       ${authScreen ? '' : `<footer class="site-footer"><nav aria-label="روابط مهمة">
         <a href="/privacy" data-view="privacy">سياسة الخصوصية</a>
