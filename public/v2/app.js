@@ -127,6 +127,188 @@
     });
   }
 
+
+  /* تنبيه تحديث APK داخل التطبيق الأصلي بس: النسخة الحالية من الجهاز
+     نفسه (Capacitor App)، والأحدث وحد الإلزام ورابط التنزيل من إعدادات
+     الخادم بس، بلا نسخة أو رابط مكتوبين هنا وبلا تنزيل تلقائي.
+     التأجيل يوم واحد للاختياري بس وبنفس مفاتيح الواجهة الحالية؛
+     الإلزامي بقاعدة خادم صريحة (حد أدنى أعلى من الحالية) لا يتأجل. */
+  function isNativeApp() {
+    var cap = window.Capacitor;
+    return Boolean((cap && cap.isNativePlatform && cap.isNativePlatform())
+      || window.location.protocol === 'capacitor:'
+      || window.location.protocol === 'file:');
+  }
+  var apkUpdateState = {
+    loading: isNativeApp(), error: false, decision: null,
+    currentName: '', seq: 0,
+  };
+  function apkVersionCode(value) {
+    var code = Number(value);
+    return Number.isInteger(code) && code > 0 ? code : 0;
+  }
+  function apkVersionName(value) {
+    var name = String(value == null ? '' : value).trim();
+    return /^[0-9]+(\.[0-9]+){0,3}$/.test(name) ? name : '';
+  }
+  function apkDownloadUrl(value) {
+    try {
+      var url = new URL(String(value || ''));
+      if (url.protocol !== 'https:' || url.username || url.password) return '';
+      return url.href;
+    } catch (e) { return ''; }
+  }
+  function apkUpdateDecision(currentCode, androidApp, dismissedVersion,
+    deferredUntil, now) {
+    var current = apkVersionCode(currentCode);
+    var app = androidApp && typeof androidApp === 'object' ? androidApp : {};
+    var latest = apkVersionCode(app.latestVersionCode);
+    var minimum = Number(app.minimumSupportedVersionCode);
+    if (!current || !latest || !Number.isInteger(minimum) || minimum < 0) {
+      return { kind: 'invalid' };
+    }
+    if (latest <= current) {
+      return minimum > current ? { kind: 'invalid' }
+        : { kind: 'upToDate', currentCode: current, latestCode: latest };
+    }
+    var latestName = apkVersionName(app.latestVersionName);
+    var downloadUrl = apkDownloadUrl(app.downloadUrl);
+    if (!latestName || !downloadUrl || minimum > latest) {
+      return { kind: 'invalid' };
+    }
+    var required = minimum > current;
+    if (!required && Number(dismissedVersion || 0) >= latest
+      && Number(deferredUntil || 0) > now) {
+      return { kind: 'deferred', currentCode: current, latestCode: latest };
+    }
+    return {
+      kind: required ? 'required' : 'optional',
+      currentCode: current, latestCode: latest, latestName: latestName,
+      downloadUrl: downloadUrl,
+    };
+  }
+  function apkHelpHtml() {
+    return '<details class="faq"><summary>' + esc(t('apkUpdate.helpQ')) +
+      '</summary><p>' + esc(t('apkUpdate.helpA')) + '</p><p>' +
+      esc(t('apkUpdate.helpB')) + '</p></details>';
+  }
+  function renderApkUpdate() {
+    var host = document.getElementById('apkUpdateRegion');
+    if (!host) return;
+    if (!isNativeApp()) { host.innerHTML = ''; return; }
+    var s = apkUpdateState;
+    var d = s.decision;
+    if (d && d.kind === 'deferred' && !s.error) { host.innerHTML = ''; return; }
+    var html = '';
+    if (s.loading && !d) {
+      html = '<div class="apk-update">' +
+        loadingCard('apkUpdate.loading', false) + apkHelpHtml() + '</div>';
+    } else if (s.error && !d) {
+      html = '<div class="apk-update"><div class="state-card error-card" ' +
+        'role="alert"><p><strong>' + esc(t('apkUpdate.errorTitle')) +
+        '</strong></p><p class="sub">' + esc(t('apkUpdate.errorSub')) +
+        '</p><button class="retry-btn" type="button" id="apkUpdateRetry">' +
+        esc(t('action.retry')) + '</button></div>' + apkHelpHtml() + '</div>';
+    } else if (d && d.kind === 'upToDate') {
+      html = '<div class="apk-update"><div class="state-card" role="status">' +
+        '<p><strong>' + esc(t('apkUpdate.upToDate')) + '</strong></p>' +
+        (s.currentName ? '<p class="sub">' + esc(t('apkUpdate.current')) +
+          ': <span dir="ltr">' + esc(s.currentName) + '</span></p>' : '') +
+        '</div>' + apkHelpHtml() + '</div>';
+    } else if (d && (d.kind === 'optional' || d.kind === 'required')) {
+      var required = d.kind === 'required';
+      html = '<div class="apk-update"><div class="state-card' +
+        (required ? ' error-card' : '') + '" role="' +
+        (required ? 'alert' : 'status') + '"><p><strong>' +
+        esc(t(required ? 'apkUpdate.requiredTitle' : 'apkUpdate.title')) +
+        '</strong></p><p class="sub">' +
+        esc(t(required ? 'apkUpdate.requiredSub' : 'apkUpdate.optionalSub')) +
+        '</p><p class="sub">' + esc(t('apkUpdate.current')) +
+        ': <span dir="ltr">' + esc(s.currentName || d.currentCode) +
+        '</span> — ' + esc(t('apkUpdate.latest')) +
+        ': <span dir="ltr">' + esc(d.latestName) + '</span></p>' +
+        (s.error ? '<p class="sub" role="alert">' +
+          esc(t('apkUpdate.errorSub')) + '</p>' : '') +
+        '<div class="offer-actions"><a class="big-btn" href="' +
+        esc(d.downloadUrl) + '" download>' + esc(t('apkUpdate.download')) +
+        '</a>' + (required ? '' :
+          '<button class="ghost-btn" type="button" id="apkUpdateLater">' +
+          esc(t('apkUpdate.later')) + '</button>') +
+        '</div></div>' + apkHelpHtml() + '</div>';
+    }
+    host.innerHTML = html;
+    var retry = host.querySelector('#apkUpdateRetry');
+    if (retry) retry.addEventListener('click', function () { loadApkUpdate(); });
+    var later = host.querySelector('#apkUpdateLater');
+    if (later) later.addEventListener('click', function () {
+      try {
+        localStorage.setItem('ingobia_update_dismissed_version',
+          String(d.latestCode));
+        localStorage.setItem('ingobia_update_deferred_until',
+          String(Date.now() + 24 * 60 * 60 * 1000));
+      } catch (e) { /* التأجيل على الجهاز بس */ }
+      s.decision = { kind: 'deferred', latestCode: d.latestCode };
+      renderApkUpdate();
+      showToast(t('apkUpdate.deferred'));
+    });
+  }
+  function loadApkUpdate(knownConfig) {
+    if (!isNativeApp()) { renderApkUpdate(); return Promise.resolve(); }
+    var s = apkUpdateState;
+    if (s.loading && !knownConfig && s.seq > 0) return Promise.resolve();
+    s.loading = true;
+    s.seq += 1;
+    var seq = s.seq;
+    renderApkUpdate();
+    var appPlugin = window.Capacitor && window.Capacitor.Plugins
+      && window.Capacitor.Plugins.App;
+    var currentPromise = appPlugin && appPlugin.getInfo
+      ? appPlugin.getInfo()
+      : Promise.reject(new Error('app_info_unavailable'));
+    var configPromise = knownConfig ? Promise.resolve(knownConfig)
+      : fetch('/api/config', { headers: { accept: 'application/json' } })
+        .then(function (res) {
+          if (!res.ok) throw new Error('config');
+          return res.json();
+        });
+    return Promise.all([currentPromise, configPromise])
+      .then(function (pair) {
+        if (seq !== s.seq) return;
+        var info = pair[0] || {};
+        var dismissed = 0;
+        var deferredUntil = 0;
+        try {
+          dismissed = Number(localStorage.getItem(
+            'ingobia_update_dismissed_version') || 0);
+          deferredUntil = Number(localStorage.getItem(
+            'ingobia_update_deferred_until') || 0);
+        } catch (e) { /* بلا تأجيل محفوظ */ }
+        var decision = apkUpdateDecision(info.build,
+          pair[1] && pair[1].androidApp, dismissed, deferredUntil, Date.now());
+        s.loading = false;
+        if (decision.kind === 'invalid') {
+          s.error = true;
+          renderApkUpdate();
+          return;
+        }
+        s.error = false;
+        s.currentName = apkVersionName(info.version);
+        s.decision = decision;
+        renderApkUpdate();
+      })
+      .catch(function () {
+        if (seq !== s.seq) return;
+        s.loading = false;
+        s.error = true;
+        renderApkUpdate();
+      });
+  }
+  window.addEventListener('online', function () { loadApkUpdate(); });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) loadApkUpdate();
+  });
+  renderApkUpdate();
+
   document.getElementById('captainBtn').addEventListener('click', function () {
     if (window.INGOBIA_V2.openCaptain) window.INGOBIA_V2.openCaptain();
   });
@@ -192,13 +374,19 @@
         if (!res.ok) throw new Error('config');
         return res.json();
       })
-      .then(function () {
+      .then(function (config) {
         clearTimeout(slowTimer);
         renderState(pickState({}), false);
+        loadApkUpdate(config);
       })
       .catch(function () {
         clearTimeout(slowTimer);
         renderState(pickState({ error: true }), false);
+        if (isNativeApp()) {
+          apkUpdateState.loading = false;
+          apkUpdateState.error = true;
+          renderApkUpdate();
+        }
       });
   }
   /* رحلة اطلب بثلاث خطوات على نفس الخادم الحالي.
@@ -1399,7 +1587,7 @@
     if (name !== 'orders') stopStatusPoll();
     if (name !== 'chat') stopChatPoll();
     window.scrollTo(0, 0);
-    if (name === 'home') { renderActiveHome(); loadActiveHome(); }
+    if (name === 'home') { renderActiveHome(); loadActiveHome(); loadApkUpdate(); }
   }
   document.querySelectorAll('[data-nav]').forEach(function (el) {
     el.addEventListener('click', function () {
@@ -10936,6 +11124,7 @@
   window.INGOBIA_V2.adminActionMatch = adminActionMatch;
   window.INGOBIA_V2.secretLike = secretLike;
   window.INGOBIA_V2.activeHomeCard = activeHomeCard;
+  window.INGOBIA_V2.apkUpdateDecision = apkUpdateDecision;
 
   load();
   var params = new URLSearchParams(location.search);
