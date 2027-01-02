@@ -6970,6 +6970,8 @@
     fraudNotes: {},
     trustIncidents: null, trustQuery: '', trustFilter: 'open',
     trustNotes: {}, trustOutcomes: {},
+    feeTiers: null, tierMin: '', tierMax: '', tierFee: '',
+    tierReason: '', tierOffReasons: {},
     purchases: null, purchQuery: '', purchFilter: 'disputed',
     purchNotes: {}, purchRefs: {},
     settings: null, settingsHidden: 0, settingsCanManage: false,
@@ -7011,6 +7013,8 @@
       words: 'admin.actHiringWords' },
     { id: 'fees', name: 'admin.actFees', sub: 'admin.actFeesSub',
       words: 'admin.actFeesWords' },
+    { id: 'feeTiers', name: 'admin.actTiers', sub: 'admin.actTiersSub',
+      words: 'admin.actTiersWords' },
     { id: 'caps', name: 'admin.actCaps', sub: 'admin.actCapsSub',
       words: 'admin.actCapsWords' },
     { id: 'support', name: 'admin.actSupport', sub: 'admin.actSupportSub',
@@ -7051,6 +7055,10 @@
     if (a.id === 'trust') {
       return ['admin', 'developer'].indexOf(currentUser.role) !== -1 &&
         hasCap('trust.manage');
+    }
+    if (a.id === 'feeTiers') {
+      return ['admin', 'developer'].indexOf(currentUser.role) !== -1 &&
+        hasCap('fees.tiers');
     }
     if (a.id === 'purchases') {
       return currentUser.role !== 'support' && hasCap('points.manage');
@@ -7153,7 +7161,7 @@
     var s = adminState;
     return Boolean(s.orders || s.captainOrders || s.catalog || s.usersList ||
       s.coupons || s.ledger || s.complaints || s.fraudFlags ||
-      s.trustIncidents || s.purchases ||
+      s.trustIncidents || s.purchases || s.feeTiers ||
       s.settings || s.notifDeliveries || s.teamMetrics || s.teamTasks ||
       s.switches || s.auditRows);
   }
@@ -7219,6 +7227,8 @@
       : id === 'complaints' ? '/api/admin/dashboard?section=complaints&limit=30'
       : id === 'fraud' ? '/api/admin/dashboard?section=fraud&limit=30'
       : id === 'trust' ? '/api/admin/dashboard?section=trust&limit=30'
+      : id === 'feeTiers'
+        ? '/api/admin/dashboard?section=fee-tiers&limit=30'
       : id === 'purchases' ? '/api/admin/dashboard?section=purchases&limit=30'
       : id === 'settings' ? '/api/admin/power/settings'
       : id === 'notif'
@@ -7236,6 +7246,8 @@
         s.fraudFlags = (data && data.fraudFlags) || [];
       } else if (id === 'trust') {
         s.trustIncidents = (data && data.trustIncidents) || [];
+      } else if (id === 'feeTiers') {
+        s.feeTiers = (data && data.feeTiers) || [];
       } else if (id === 'purchases') {
         s.purchases = (data && data.pointPurchases) || [];
       } else if (id === 'settings') {
@@ -7294,6 +7306,7 @@
       else if (s.section === 'complaints') html += adminComplaintsHtml();
       else if (s.section === 'fraud') html += adminFraudHtml();
       else if (s.section === 'trust') html += adminTrustHtml();
+      else if (s.section === 'feeTiers') html += adminFeeTiersHtml();
       else if (s.section === 'purchases') html += adminPurchasesHtml();
       else if (s.section === 'settings') html += adminSettingsHtml();
       else if (s.section === 'notif') html += adminNotifHtml();
@@ -7479,7 +7492,12 @@
           return '<button type="button" class="choice' +
             (s.capRole === r[0] ? ' active' : '') + '" data-cap-role="' + r[0] +
             '"><strong>' + esc(t(r[1])) + '</strong></button>';
-        }).join('') + '</div>';
+        }).join('') +
+        (workState.feeTiers.some(function (tier) {
+          return Number(tier.minFare) <= 200.01 &&
+            (tier.maxFare == null || Number(tier.maxFare) > 200);
+        }) ? '' : '<p>' + esc(t('work.feeAbove200None')) + '</p>') +
+        '</div>';
     }
     html += '<h2>' + esc(t('admin.capsStep2')) + '</h2><div class="orders-list">' +
       (s.catalog || []).map(function (c) {
@@ -8198,6 +8216,78 @@
       return card + '</div>';
     }).join('');
   }
+  /* Fee tiers reuse the existing server table and routes as-is
+     (dashboard section=fee-tiers behind fees.view, create/deactivate
+     behind fees.tiers, admin/developer only, support hard-blocked
+     server-side even via a grant, reason required and audited, the
+     fee is fixed on the order at acceptance so a tier change never
+     reprices an accepted order). No rate is invented here: every
+     number shown or sent is typed by the admin or read from the
+     server, and a fare with no covering tier is refused by the
+     server instead of being charged a guessed fee. The fee is the
+     captain's alone and is never rendered on a customer screen. */
+  function adminFeeTiersHtml() {
+    var s = adminState;
+    if (['admin', 'developer'].indexOf(currentUser.role) === -1 ||
+        !hasCap('fees.tiers')) {
+      return '<div class="state-card"><p><strong>' +
+        esc(t('admin.tierForbidden')) + '</strong></p></div>';
+    }
+    var html = '<h2>' + esc(t('admin.tierTitle')) + '</h2>' +
+      '<details class="faq"><summary>' + esc(t('admin.tierHelpQ')) +
+      '</summary><p>' + esc(t('admin.tierHelpA')) + '</p><p>' +
+      esc(t('admin.tierHelpB')) + '</p></details>';
+    if (!s.feeTiers) return html;
+    var covered = s.feeTiers.some(function (tier) {
+      return Number(tier.minFare) <= 200.01 &&
+        (tier.maxFare == null || Number(tier.maxFare) > 200);
+    });
+    html += '<div class="state-card"><p>' +
+      (covered ? esc(t('admin.tierCovered'))
+        : '<strong>' + esc(t('admin.tierNotCovered')) + '</strong> ' +
+          esc(t('admin.tierStartHint'))) + '</p></div>';
+    if (!s.feeTiers.length) {
+      html += '<div class="state-card"><p>' +
+        esc(t('admin.tierEmpty')) + '</p></div>';
+    }
+    html += s.feeTiers.map(function (tier) {
+      return '<div class="state-card"><div class="order-card-top">' +
+        '<strong>' + esc(t('work.feeRange')) + ' ' +
+        esc(tier.minFare) + ' ' + esc(t('work.feeTo')) + ' ' +
+        (tier.maxFare == null ? esc(t('admin.tierOpen'))
+          : esc(tier.maxFare)) + ' ' + esc(t('order.currency')) +
+        '</strong><span class="status-chip">' +
+        esc(t('admin.tierFeeIs')) + ': ' +
+        (Number(tier.fee) === 0 ? esc(t('admin.tierFree'))
+          : money(tier.fee)) + '</span></div>' +
+        '<label class="field"><span>' +
+        esc(t('admin.tierOffReason')) + '</span>' +
+        '<input data-tier-off-reason="' + esc(tier.id) +
+        '" maxlength="500" value="' +
+        esc(s.tierOffReasons[tier.id] || '') + '"></label>' +
+        '<button class="ghost-btn" type="button" data-tier-off="' +
+        esc(tier.id) + '"' + (s.busy ? ' disabled' : '') + '>' +
+        esc(t('admin.tierOffBtn')) + '</button></div>';
+    }).join('');
+    html += '<div class="state-card"><h3>' +
+      esc(t('admin.tierAddTitle')) + '</h3>' +
+      '<label class="field"><span>' + esc(t('admin.tierMin')) +
+      '</span><input id="tierMin" type="number" min="30" step="0.01" ' +
+      'inputmode="decimal" value="' + esc(s.tierMin) + '"></label>' +
+      '<label class="field"><span>' + esc(t('admin.tierMax')) +
+      '</span><input id="tierMax" type="number" min="30" step="0.01" ' +
+      'inputmode="decimal" value="' + esc(s.tierMax) + '"></label>' +
+      '<label class="field"><span>' + esc(t('admin.tierFee')) +
+      '</span><input id="tierFee" type="number" min="0" step="1" ' +
+      'inputmode="numeric" value="' + esc(s.tierFee) + '"></label>' +
+      '<label class="field"><span>' + esc(t('admin.tierReason')) +
+      '</span><input id="tierReason" maxlength="500" value="' +
+      esc(s.tierReason) + '"></label>' +
+      '<button class="ghost-btn" type="button" id="tierAdd"' +
+      (s.busy ? ' disabled' : '') + '>' +
+      esc(t('admin.tierAddBtn')) + '</button></div>';
+    return html;
+  }
   /* Disputed point purchases reuse the existing server queue and
      decision routes as-is (points.manage, support hard-blocked, never
      own purchase, reason required, transfer reference for confirm and
@@ -8883,6 +8973,15 @@
     adminRegion.querySelectorAll('[data-trust-note]').forEach(function (el) {
       adminState.trustNotes[el.getAttribute('data-trust-note')] = el.value;
     });
+    v = elVal('#tierMin'); if (v !== null) adminState.tierMin = v;
+    v = elVal('#tierMax'); if (v !== null) adminState.tierMax = v;
+    v = elVal('#tierFee'); if (v !== null) adminState.tierFee = v;
+    v = elVal('#tierReason'); if (v !== null) adminState.tierReason = v;
+    adminRegion.querySelectorAll('[data-tier-off-reason]')
+      .forEach(function (el) {
+        adminState.tierOffReasons[el.getAttribute('data-tier-off-reason')] =
+          el.value;
+      });
     v = elVal('#purchSearch'); if (v !== null) adminState.purchQuery = v;
     adminRegion.querySelectorAll('[data-purch-note]').forEach(function (el) {
       adminState.purchNotes[el.getAttribute('data-purch-note')] = el.value;
@@ -9531,6 +9630,83 @@
             }
             adminState.notice = err && err.status === 403
               ? 'admin.trustForbidden' : 'admin.trustFailed';
+            renderAdmin();
+          });
+      });
+    });
+    var tierAdd = adminRegion.querySelector('#tierAdd');
+    if (tierAdd) tierAdd.addEventListener('click', function () {
+      syncAdminInputs();
+      if (['admin', 'developer'].indexOf(currentUser.role) === -1 ||
+          !hasCap('fees.tiers') || adminState.busy) return;
+      var minFare = Number(adminState.tierMin);
+      var maxFare = String(adminState.tierMax).trim() === ''
+        ? null : Number(adminState.tierMax);
+      var fee = Number(adminState.tierFee);
+      var reason = adminState.tierReason.trim();
+      if (reason.length < 3) {
+        adminState.notice = 'admin.tierNeedReason';
+        renderAdmin();
+        return;
+      }
+      if (!Number.isFinite(minFare) || minFare < 30 ||
+          !Number.isInteger(fee) || fee < 0 || fee > minFare ||
+          (maxFare !== null &&
+            (!Number.isFinite(maxFare) || maxFare < minFare))) {
+        adminState.notice = 'admin.tierBadNumbers';
+        renderAdmin();
+        return;
+      }
+      if (!window.confirm(t('admin.tierConfirmAdd'))) return;
+      adminState.busy = 'feeTiers'; renderAdmin();
+      api('/api/admin/fee-tiers', { method: 'POST', body: {
+        minFare: minFare, maxFare: maxFare, fee: fee, reason: reason,
+      } }).then(function (data) {
+        adminState.busy = ''; adminState.notice = 'admin.tierAdded';
+        adminState.feeTiers = (data && data.feeTiers) || [];
+        adminState.tierMin = ''; adminState.tierMax = '';
+        adminState.tierFee = ''; adminState.tierReason = '';
+        renderAdmin();
+      }).catch(function (err) {
+        adminState.busy = '';
+        adminState.notice = err && err.status === 409
+          ? 'admin.tierOverlap'
+          : err && err.status === 403
+            ? 'admin.tierForbidden' : 'admin.tierFailed';
+        renderAdmin();
+        if (err && err.status === 409) loadAdminSection('feeTiers');
+      });
+    });
+    adminRegion.querySelectorAll('[data-tier-off]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        if (['admin', 'developer'].indexOf(currentUser.role) === -1 ||
+            !hasCap('fees.tiers') || adminState.busy) return;
+        var tierId = el.getAttribute('data-tier-off');
+        var reason = (adminState.tierOffReasons[tierId] || '').trim();
+        if (reason.length < 3) {
+          adminState.notice = 'admin.tierNeedReason';
+          renderAdmin();
+          return;
+        }
+        if (!window.confirm(t('admin.tierConfirmOff'))) return;
+        adminState.busy = 'feeTiers'; renderAdmin();
+        api('/api/admin/fee-tiers/' + encodeURIComponent(tierId) +
+          '/deactivate', { method: 'POST', body: { reason: reason } })
+          .then(function (data) {
+            adminState.busy = ''; adminState.notice = 'admin.tierStopped';
+            adminState.feeTiers = (data && data.feeTiers) || [];
+            delete adminState.tierOffReasons[tierId];
+            renderAdmin();
+          }).catch(function (err) {
+            adminState.busy = '';
+            if (err && err.status === 409) {
+              adminState.notice = 'admin.tierAlready';
+              renderAdmin(); loadAdminSection('feeTiers');
+              return;
+            }
+            adminState.notice = err && err.status === 403
+              ? 'admin.tierForbidden' : 'admin.tierFailed';
             renderAdmin();
           });
       });

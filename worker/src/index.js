@@ -6224,6 +6224,7 @@ class ApiContext {
       caps.delete('coupons.view'); caps.delete('coupons.manage');
       caps.delete('documents.view'); caps.delete('documents.review');
       caps.delete('trust.manage');
+      caps.delete('fees.view'); caps.delete('fees.tiers');
     }
     return [...caps];
   }
@@ -13217,6 +13218,9 @@ export async function handleRequest(request, env = {}) {
       : 'dashboard.view';
     if (pathname.startsWith('/api/admin/coupons') && !['admin','developer'].includes(user.role)) {
       throw httpError(403, 'الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
+    }
+    if (pathname.startsWith('/api/admin/fee-tiers') && user.role === 'support') {
+      throw httpError(403, 'شرائح رسوم المنصة للمدير والمطور فقط', 'support_fee_tiers_forbidden');
     }
     if (pathname.startsWith('/api/admin/documents') && user.role === 'support') {
       throw httpError(403, 'مستندات الكباتن للإدارة والمطور فقط، وخدمة العملاء لا ترى صورها', 'document_support_forbidden');
