@@ -2,6 +2,11 @@
 
 Record every problem, cause, solution, and preventive check so recurrence is solved from this record (احمد, 2026-12-31).
 
+## Non-technical captain cannot submit documents himself
+- Cause: only the captain could upload his documents; support was hard-blocked from captain documents, so a captain sending photos to an employee outside the system (any app, a relative, in person — WhatsApp was only an example, Ahmed 2027-01-02 11:24) had no easy path.
+- Solution (Ahmed 2027-01-02 11:14): developer/admin/support upload each required slot (+ optional profile photo public/hidden) from the hiring panel in current UI and /v2/, with `submissionSource: staff` (no channel field/integration), `uploadedBy`, audit `uploaded_on_behalf`/`deleted_on_behalf`, captain notification, controlled delete/replace, search by name/phone/plate; activation still requires every required document approved + قبول وتعيين; self-review/upload-on-behalf-to-self forbidden; no public image links.
+- Prevention: tests/staff-captain-document-upload.test.js (Node+Worker roles, unauthorized denied, completeness gate, no double appoint, delete resets); privacy/capability tests updated to the new law.
+
 ## Admin search only searched the loaded first page / default captain
 - Cause: user, captain-fee and capability-subject pickers filtered the
   first 50 loaded users locally, so older accounts read as «no results»;

@@ -173,6 +173,8 @@ const ROUTES = [
   row('POST', '/api/admin/point-purchases/:id/resolve', 'cap:points.manage', 'admin/developer only in effect; not own purchase; reason required; credited dispute only', 'purchase', 're-credit clawed points, clear hold, audit/notification'),
   row('POST', '/api/admin/fee-tiers', 'cap:fees.tiers', 'admin/developer only in effect; support hard-denied; reason required', 'fee tier', 'tier/audit'),
   row('POST', '/api/admin/fee-tiers/:id/deactivate', 'cap:fees.tiers', 'admin/developer only in effect; support hard-denied; reason required', 'fee tier', 'tier deactivate/audit'),
+  row('POST', '/api/admin/users/:id/documents', 'cap:documents.upload', 'developer/admin/support; captain target; not self; however sent outside system', 'document metadata + document state', 'upload on behalf/audit/notification; verification reset'),
+  row('DELETE', '/api/admin/users/:id/documents/:id', 'cap:documents.upload', 'developer/admin/support; document belongs to captain; not self', 'ok or 404', 'delete on behalf/audit; verification reset'),
   row('GET', '/api/admin/documents/:id', 'cap:documents.view', 'captain document; image only here', 'document + image data', 'audit view'),
   row('POST', '/api/admin/documents/:id/review', 'cap:documents.review', 'captain document; rejection reason required', 'document metadata', 'review/audit/notification; offer invalidation'),
   row('POST', '/api/admin/incidents', 'cap:trust.manage', 'customer/captain target; order party=target if linked', 'incident/limited user unless users.view', 'incident/audit'),
@@ -298,7 +300,7 @@ function registryPatterns() {
       .replace(/^\/api\/orders\/:id(?:\/[a-z-]+)?$/, '/api/orders/:id/:action?')
       .replace(/^\/api\/support\/threads\/:id(?:\/[a-z-]+)?$/, '/api/support/threads/:id/:action?')
       .replace(/^\/api\/team\/tasks\/:id\/[a-z]+$/, '/api/team/tasks/:id/:action')
-      .replace(/^\/api\/admin\/users\/:id\/(?!multi-role$)[a-z-]+$/, '/api/admin/users/:id/:action')
+      .replace(/^\/api\/admin\/users\/:id\/(?!multi-role$|documents$)[a-z-]+$/, '/api/admin/users/:id/:action')
       .replace(/^\/api\/admin\/export\/(?:orders|users|ledger|complaints)\.csv$/, '/api/admin/export/:dataset.csv')
       .replace(/^\/api\/admin\/users\/:id\/phone-verification\/[a-z]+$/, '/api/admin/users/:id/phone-verification/:action')
       .replace(/^\/api\/admin\/point-purchases\/:id\/[a-z]+$/, '/api/admin/point-purchases/:id/:action')

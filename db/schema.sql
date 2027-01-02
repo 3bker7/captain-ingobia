@@ -382,6 +382,7 @@ CREATE TABLE IF NOT EXISTS captain_documents (
   data_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','superseded','expired')),
   review_note TEXT, reviewed_by TEXT, reviewed_at TIMESTAMPTZ, expires_at TIMESTAMPTZ, superseded_at TIMESTAMPTZ,
   image_width INTEGER, image_height INTEGER, image_destroyed_at TIMESTAMPTZ, image_destroyed_reason TEXT,
+  uploaded_by TEXT, submission_source TEXT NOT NULL DEFAULT 'captain' CHECK(submission_source IN ('captain','staff')),
   created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_consent_user ON consent_records(user_id,document,accepted_at DESC);

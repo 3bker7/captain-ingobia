@@ -110,8 +110,8 @@ async function exercise({ req, admin, sqlite }, label) {
   assert.equal(JSON.stringify(result.data).includes('data:image'), false,
     `${label}: queue carries metadata only, never image data`);
 
-  // Support never sees the queue (applicant PII + document metadata),
-  // even though the section exists.
+  // Ahmed 2027-01-02: support is on the document team and sees the queue
+  // (metadata only, no image data) to upload/activate on the captain's behalf.
   const staff = await register('customer');
   const mode = await req(`/api/admin/power/users/${staff.user.id}/action`, {
     method: 'POST', token: admin.token,
@@ -123,11 +123,11 @@ async function exercise({ req, admin, sqlite }, label) {
     method: 'POST', body: { identifier: staff.user.phone, password: 'password123' },
   });
   assert.equal(login.data.user.role, 'support', label);
-  const denied = await req('/api/admin/dashboard?section=captain-applications',
+  const supportQueue = await req('/api/admin/dashboard?section=captain-applications',
     { token: login.data.token });
-  assert.equal(denied.status, 403, `${label}: support cannot open the hiring queue`);
-  assert.equal(JSON.stringify(denied.data).includes(applicant.user.phone), false,
-    `${label}: denial leaks no applicant phone`);
+  assert.equal(supportQueue.status, 200, `${label}: support opens the hiring queue`);
+  assert.equal(JSON.stringify(supportQueue.data).includes('data:image'), false,
+    `${label}: support queue metadata only`);
 }
 
 test('Node hiring queue finds an applicant older than the generic pages', async (t) => {

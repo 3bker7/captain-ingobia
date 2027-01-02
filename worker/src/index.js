@@ -20,7 +20,7 @@ export const RANKING_MIN_COMPLETED = 50;
 export const OFFER_TTL_MINUTES = 10;
 export const RIDE_VEHICLE_CAPACITY = { taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 };
 export const WASLNY_SAFETY_REASON = 'الموتسيكل في وصلني لنفس النوع فقط: الراكب مع كابتن راجل والراكبة مع كابتن ست';
-export const LEGAL_DOCUMENTS={privacy:{version:'2026-12-31.1',updatedAt:'2026-12-31'},customerTerms:{version:'2027-01-02.1',updatedAt:'2027-01-02'},captainGuide:{version:'2027-01-02.2',updatedAt:'2027-01-02'}};
+export const LEGAL_DOCUMENTS={privacy:{version:'2026-12-31.1',updatedAt:'2026-12-31'},customerTerms:{version:'2027-01-02.1',updatedAt:'2027-01-02'},captainGuide:{version:'2027-01-02.3',updatedAt:'2027-01-02'}};
 export const COMPLAINT_SLA_HOURS=72;
 // Required captain verification set (Node parity): national ID front AND
 // back, three selfies (front/left/right), driving + vehicle licences,
@@ -954,7 +954,7 @@ const READINESS_COLUMNS = {
   push_devices: ["id","user_id","provider","platform","token","token_hash","status","last_seen_at","created_at","updated_at"],
   notification_deliveries: ["id","notification_id","user_id","device_id","channel","status","provider_message_id","attempts","next_attempt_at","last_error","created_at","updated_at"],
   consent_records: ["id","user_id","document","version","source","accepted_at"],
-  captain_documents: ["id","captain_id","document_type","file_name","mime_type","size_bytes","sha256","data_url","status","review_note","reviewed_by","reviewed_at","expires_at","superseded_at","image_width","image_height","image_destroyed_at","image_destroyed_reason","created_at","updated_at"],
+  captain_documents: ["id","captain_id","document_type","file_name","mime_type","size_bytes","sha256","data_url","status","review_note","reviewed_by","reviewed_at","expires_at","superseded_at","image_width","image_height","image_destroyed_at","image_destroyed_reason","uploaded_by","submission_source","created_at","updated_at"],
   trust_incidents: ["id","user_id","reporter_id","order_id","complaint_id","type","severity","status","details","evidence_note","review_note","reviewed_by","reviewed_at","probation_until","restriction","created_at","updated_at"],
   coupons: ["id","code","title","audience","reward_type","amount","max_redemptions","per_user_limit","starts_at","expires_at","active","redemption_count","created_by","created_at","updated_at"],
   coupon_redemptions: ["id","coupon_id","user_id","reward_type","amount","idempotency_key","created_at"],
@@ -1223,7 +1223,7 @@ const LEGACY_REFRESH_COOKIE = 'ingobia_refresh';
 export const CAPABILITY_CATALOG = [
   ['dashboard.view','لوحة المتابعة','عام'],['users.view','عرض المستخدمين','المستخدمون'],['users.view_limited','عرض محدود للمستخدمين','المستخدمون'],
   ['users.manage','إدارة الحسابات','المستخدمون'],['users.mode','تبديل وضع الحساب','المستخدمون'],['users.ban','الحظر والإغلاق','المستخدمون'],
-  ['users.sessions','إنهاء جلسات المستخدمين','المستخدمون'],['verification.review','مراجعة التحقق','التحقق'],['documents.view','عرض المستندات','التحقق'],['documents.review','مراجعة المستندات','التحقق'],
+  ['users.sessions','إنهاء جلسات المستخدمين','المستخدمون'],['verification.review','مراجعة التحقق','التحقق'],['documents.view','عرض المستندات','التحقق'],['documents.review','مراجعة المستندات','التحقق'],['documents.upload','رفع مستندات كابتن نيابة عنه','التحقق'],
   ['orders.view','عرض الطلبات','الطلبات'],['orders.view_limited','عرض محدود للطلبات','الطلبات'],['orders.manage','إدارة الطلبات','الطلبات'],
   ['complaints.view','عرض الشكاوى','الدعم'],['complaints.manage','معالجة الشكاوى','الدعم'],['support.view','صندوق شات الدعم','الدعم'],['support.reply','الرد في شات الدعم','الدعم'],['support.assign','تعيين وتحويل المحادثات','الدعم'],['support.notes','ملاحظات داخلية','الدعم'],['support.manage','إدارة شات الدعم','الدعم'],['support.contact','التواصل الاستباقي مع العملاء والكباتن','الدعم'],['support.escalate','تصعيد للمدير','الدعم'],['team.metrics.view','قياس أداء الفريق','الفريق'],['team.tasks.use','جلسات مهام الفريق','الفريق'],['team.tasks.manage','إدارة جلسات مهام الفريق','الفريق'],
   ['accounting.view','عرض المحاسبة','المحاسبة'],['accounting.adjust','تسويات محاسبية','المحاسبة'],['accounting.export','تصدير المحاسبة','المحاسبة'],
@@ -1236,7 +1236,7 @@ export const CAPABILITY_CATALOG = [
 export const CAPABILITY_KEYS = CAPABILITY_CATALOG.map(([key]) => key);
 export const ROLE_CAPABILITY_DEFAULTS = {
   admin: CAPABILITY_KEYS.filter((k) => !['capabilities.manage','system.manage','settings.manage'].includes(k)),
-  support: ['dashboard.view','users.view_limited','users.ban','orders.view_limited','orders.manage','complaints.view','complaints.manage','support.view','support.reply','support.assign','support.notes','support.manage','support.contact','support.escalate','team.metrics.view','team.tasks.use','fees.adjust','notifications.send','rank.view'],
+  support: ['dashboard.view','users.view_limited','users.ban','orders.view_limited','orders.manage','complaints.view','complaints.manage','support.view','support.reply','support.assign','support.notes','support.manage','support.contact','support.escalate','team.metrics.view','team.tasks.use','fees.adjust','notifications.send','rank.view','verification.review','documents.view','documents.review','documents.upload'],
   developer: CAPABILITY_KEYS,
 };
 const SUPPORT_STATUSES = ['open', 'pending', 'assigned', 'waiting_customer', 'waiting_staff', 'resolved', 'closed'];
@@ -3389,7 +3389,7 @@ const DASHBOARD_SECTION_CAPS = {
   purchases: 'points.manage', coupons: 'coupons.view',
   'fee-tiers': 'fees.view', fraud: 'trust.manage', trust: 'trust.manage',
   safety: 'trust.manage', providers: 'settings.view',
-  'provider-events': 'settings.view', 'phone-challenges': 'verification.review',
+  'provider-events': 'settings.view', 'phone-challenges': 'users.view',
   'notification-deliveries': 'notifications.manage', audit: 'audit.view',
   ledger: 'accounting.view',
 };
@@ -3485,7 +3485,7 @@ async function ensureSeedDataOnce(db, env) {
     CHECK(pin_confirmed = 0 OR (lat IS NOT NULL AND lng IS NOT NULL))
   )`, []]);
   schemaStatements.push([`CREATE TABLE IF NOT EXISTS consent_records (id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),document TEXT NOT NULL,version TEXT NOT NULL,source TEXT NOT NULL,accepted_at TEXT NOT NULL,UNIQUE(user_id,document,version))`, []]);
-  schemaStatements.push([`CREATE TABLE IF NOT EXISTS captain_documents (id TEXT PRIMARY KEY,captain_id TEXT NOT NULL REFERENCES users(id),document_type TEXT NOT NULL CHECK(document_type IN ('national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit','profile_photo','national_id')),file_name TEXT,mime_type TEXT NOT NULL,size_bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,data_url TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','superseded','expired')),review_note TEXT,reviewed_by TEXT,reviewed_at TEXT,expires_at TEXT,superseded_at TEXT,image_width INTEGER,image_height INTEGER,image_destroyed_at TEXT,image_destroyed_reason TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)`, []]);
+  schemaStatements.push([`CREATE TABLE IF NOT EXISTS captain_documents (id TEXT PRIMARY KEY,captain_id TEXT NOT NULL REFERENCES users(id),document_type TEXT NOT NULL CHECK(document_type IN ('national_id_front','national_id_back','selfie_front','selfie_left','selfie_right','driving_license','vehicle_license','vehicle_photo','driver_operation_card','vehicle_operation_permit','profile_photo','national_id')),file_name TEXT,mime_type TEXT NOT NULL,size_bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,data_url TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','superseded','expired')),review_note TEXT,reviewed_by TEXT,reviewed_at TEXT,expires_at TEXT,superseded_at TEXT,image_width INTEGER,image_height INTEGER,image_destroyed_at TEXT,image_destroyed_reason TEXT,uploaded_by TEXT,submission_source TEXT NOT NULL DEFAULT 'captain' CHECK(submission_source IN ('captain','staff')),created_at TEXT NOT NULL,updated_at TEXT NOT NULL)`, []]);
   schemaStatements.push([`CREATE TABLE IF NOT EXISTS saved_passengers (
     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
     relationship TEXT NOT NULL CHECK(relationship IN ('self','son','daughter','husband','wife','relative','other')), gender TEXT NOT NULL CHECK(gender IN ('male','female')), phone TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -3573,6 +3573,7 @@ async function ensureSeedDataOnce(db, env) {
     ['captain_documents','expires_at','TEXT'], ['captain_documents','superseded_at','TEXT'],
     ['captain_documents','image_width','INTEGER'], ['captain_documents','image_height','INTEGER'],
     ['captain_documents','image_destroyed_at','TEXT'], ['captain_documents','image_destroyed_reason','TEXT'],
+    ['captain_documents','uploaded_by','TEXT'], ['captain_documents','submission_source',"TEXT NOT NULL DEFAULT 'captain' CHECK(submission_source IN ('captain','staff'))"],
     ['sessions','active_role','TEXT'], ['sessions','last_seen_at','TEXT'], ['sessions','refresh_hash','TEXT'], ['sessions','prev_refresh_hash','TEXT'], ['sessions','refresh_expires_at','TEXT'], ['sessions','device_label','TEXT'], ['sessions','revoked_at','TEXT'], ['sessions','session_id','TEXT'], ['users','ban_until','TEXT'], ['users','ban_reason','TEXT'], ['users','closed_at','TEXT'], ['users','force_profile_completion',"INTEGER NOT NULL DEFAULT 0"], ['users','profile_photo_visibility',"TEXT NOT NULL DEFAULT 'hidden' CHECK(profile_photo_visibility IN ('public','hidden'))"], ['users','avatar3d_id','TEXT'],
     ['provider_events','claim_token','TEXT'], ['provider_events','claim_expires_at','TEXT'],
     ['provider_events','attempts',"INTEGER NOT NULL DEFAULT 0"], ['provider_events','last_error','TEXT'],
@@ -5533,7 +5534,7 @@ class ApiContext {
     const e=httpError(409,message,'captain_document_duplicate');
     e.documentStatus=existing.status;e.documentType=existing.document_type;return e;
   }
-  captainDocumentView(d){return d?{id:d.id,captainId:d.captain_id,documentType:d.document_type,fileName:d.file_name,mimeType:d.mime_type,sizeBytes:d.size_bytes,sha256:d.sha256,status:d.status,reviewNote:d.review_note,reviewedBy:d.reviewed_by,reviewedAt:d.reviewed_at,expiresAt:d.expires_at||null,supersededAt:d.superseded_at||null,imageWidth:d.image_width||null,imageHeight:d.image_height||null,imageDestroyedAt:d.image_destroyed_at||null,imageDestroyedReason:d.image_destroyed_reason||null,duplicateAcrossAccounts:Boolean(d.duplicate_across_accounts),createdAt:d.created_at,updatedAt:d.updated_at}:null;}
+  captainDocumentView(d){return d?{id:d.id,captainId:d.captain_id,documentType:d.document_type,fileName:d.file_name,mimeType:d.mime_type,sizeBytes:d.size_bytes,sha256:d.sha256,status:d.status,reviewNote:d.review_note,reviewedBy:d.reviewed_by,reviewedAt:d.reviewed_at,expiresAt:d.expires_at||null,supersededAt:d.superseded_at||null,imageWidth:d.image_width||null,imageHeight:d.image_height||null,imageDestroyedAt:d.image_destroyed_at||null,imageDestroyedReason:d.image_destroyed_reason||null,uploadedBy:d.uploaded_by||null,submissionSource:d.submission_source||'captain',duplicateAcrossAccounts:Boolean(d.duplicate_across_accounts),createdAt:d.created_at,updatedAt:d.updated_at}:null;}
   requiredCaptainDocuments(vehicleType){
     const vehicle=this.normalizeCaptainVehicle(vehicleType);
     const byVehicle={taxi:CAPTAIN_DOCUMENT_TYPES,private_car:CAPTAIN_DOCUMENT_TYPES,microbus:CAPTAIN_DOCUMENT_TYPES,motorcycle:CAPTAIN_DOCUMENT_TYPES};
@@ -5968,7 +5969,7 @@ class ApiContext {
           createdAt:r.created_at })),
       couponRedemptions: (await this.exportRows('SELECT r.id,r.reward_type,r.amount,r.created_at,c.code,c.title FROM coupon_redemptions r JOIN coupons c ON c.id=r.coupon_id WHERE r.user_id=? ORDER BY r.created_at DESC,r.id DESC', user.id))
         .map((r) => ({ id:r.id, code:r.code, title:r.title, rewardType:r.reward_type, amount:r.amount, createdAt:r.created_at })),
-      captainDocuments: await this.exportRows('SELECT id,document_type,mime_type,size_bytes,status,review_note,reviewed_at,expires_at,superseded_at,image_width,image_height,image_destroyed_at,image_destroyed_reason,created_at,updated_at FROM captain_documents WHERE captain_id=? ORDER BY created_at,id', user.id),
+      captainDocuments: await this.exportRows('SELECT id,document_type,mime_type,size_bytes,status,review_note,reviewed_at,expires_at,superseded_at,image_width,image_height,image_destroyed_at,image_destroyed_reason,uploaded_by,submission_source,created_at,updated_at FROM captain_documents WHERE captain_id=? ORDER BY created_at,id', user.id),
       authIdentities: await this.exportRows('SELECT provider,email,created_at,updated_at FROM auth_identities WHERE user_id=? ORDER BY created_at,provider', user.id),
       sessions: await this.exportRows('SELECT created_at,expires_at FROM sessions WHERE user_id=? ORDER BY created_at DESC,expires_at DESC', user.id),
       pointPurchases: await this.exportRows('SELECT id,points,amount,currency,status,provider,provider_status,expires_at,confirmed_at,created_at,updated_at FROM point_purchases WHERE captain_id=? ORDER BY created_at DESC,id DESC', user.id),
@@ -6425,7 +6426,6 @@ class ApiContext {
     for (const g of grants) if (g.effect === 'deny') caps.delete(g.capability);
     if (user.role === 'support') {
       caps.delete('coupons.view'); caps.delete('coupons.manage');
-      caps.delete('documents.view'); caps.delete('documents.review');
       caps.delete('trust.manage');
       caps.delete('fees.view'); caps.delete('fees.tiers');
     }
@@ -6488,12 +6488,6 @@ class ApiContext {
     if (section === 'coupons' && user.role === 'support') {
       throw httpError(403, 'الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
     }
-    if (section === 'documents' && user.role === 'support') {
-      throw httpError(403, 'مستندات الكباتن للإدارة والمطور فقط، وخدمة العملاء لا ترى صورها', 'document_support_forbidden');
-    }
-    if (section === 'captain-applications' && user.role === 'support') {
-      throw httpError(403, 'طلبات توظيف الكباتن للإدارة والمطور فقط', 'captain_applications_support_forbidden');
-    }
     if (user.role === 'support' && ['purchases', 'fee-tiers'].includes(section)) forbidden();
     const needed = DASHBOARD_SECTION_CAPS[section];
     if (needed && !caps.has(needed)) forbidden();
@@ -6543,7 +6537,7 @@ class ApiContext {
           documents: canViewDocuments
             ? (await this.db.all(`SELECT id,captain_id,document_type,file_name,mime_type,size_bytes,sha256,status,
                  review_note,reviewed_by,reviewed_at,expires_at,superseded_at,image_width,
-                 image_height,image_destroyed_at,image_destroyed_reason,created_at,updated_at,
+                 image_height,image_destroyed_at,image_destroyed_reason,uploaded_by,submission_source,created_at,updated_at,
                  EXISTS (SELECT 1 FROM captain_documents other WHERE other.sha256=captain_documents.sha256
                    AND other.captain_id<>captain_documents.captain_id
                    AND other.status NOT IN ('superseded','expired')) AS duplicate_across_accounts
@@ -6591,7 +6585,7 @@ class ApiContext {
       return descPage('captainDocuments', 'captain_documents',
         `id,captain_id,document_type,file_name,mime_type,size_bytes,sha256,status,
          review_note,reviewed_by,reviewed_at,expires_at,superseded_at,image_width,
-         image_height,image_destroyed_at,image_destroyed_reason,created_at,updated_at,
+         image_height,image_destroyed_at,image_destroyed_reason,uploaded_by,submission_source,created_at,updated_at,
          EXISTS (SELECT 1 FROM captain_documents other WHERE other.sha256=captain_documents.sha256
            AND other.captain_id<>captain_documents.captain_id
            AND other.status NOT IN ('superseded','expired')) AS duplicate_across_accounts`,
@@ -9796,12 +9790,12 @@ export async function handleRequest(request, env = {}) {
     // retained count/bytes quota is part of the same guarded INSERT
     // (C-12), so parallel uploads cannot both pass a stale pre-check.
     await ctx.db.batch([
-      [`INSERT INTO captain_documents(id,captain_id,document_type,file_name,mime_type,size_bytes,sha256,data_url,status,image_width,image_height,created_at,updated_at)
-        SELECT ?,?,?,?,?,?,?,?,'pending',?,?,?,?
+      [`INSERT INTO captain_documents(id,captain_id,document_type,file_name,mime_type,size_bytes,sha256,data_url,status,image_width,image_height,uploaded_by,submission_source,created_at,updated_at)
+        SELECT ?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?
         WHERE NOT EXISTS (SELECT 1 FROM captain_documents WHERE captain_id=? AND sha256=? AND status<>'superseded')
           AND (SELECT COUNT(*) FROM captain_documents WHERE captain_id=? AND image_destroyed_at IS NULL) < 24
           AND (SELECT COALESCE(SUM(size_bytes),0) FROM captain_documents WHERE captain_id=? AND image_destroyed_at IS NULL) + ? <= 16000000`,
-        [docId,user.id,doc.type,doc.fileName,doc.mimeType,doc.sizeBytes,doc.sha256,doc.dataUrl,doc.width,doc.height,stamp,stamp,user.id,doc.sha256,user.id,user.id,doc.sizeBytes]],
+        [docId,user.id,doc.type,doc.fileName,doc.mimeType,doc.sizeBytes,doc.sha256,doc.dataUrl,doc.width,doc.height,user.id,'captain',stamp,stamp,user.id,doc.sha256,user.id,user.id,doc.sizeBytes]],
       ["UPDATE captain_documents SET status='superseded',superseded_at=?,updated_at=? WHERE captain_id=? AND document_type=? AND status<>'superseded' AND id<>? AND EXISTS (SELECT 1 FROM captain_documents WHERE id=?)",[stamp,stamp,user.id,doc.type,docId,docId]],
       ...(requiredDocument?[
         ["UPDATE users SET verification_status='pending',verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL WHERE id=? AND EXISTS (SELECT 1 FROM captain_documents WHERE id=?)",[user.id,docId]],
@@ -12646,11 +12640,6 @@ export async function handleRequest(request, env = {}) {
           && ![baseRole(subjectUser), ...grantedRoles(subjectUser)].some((role) => ['admin','developer'].includes(role))))) {
         throw httpError(403, 'الكوبونات للمطور والمدير فقط', 'coupon_support_forbidden');
       }
-      if (action === 'grant' && capability.startsWith('documents.') && ((subjectType === 'role' && subjectId === 'support')
-        || (subjectUser && [baseRole(subjectUser), ...grantedRoles(subjectUser)].includes('support')
-          && ![baseRole(subjectUser), ...grantedRoles(subjectUser)].some((role) => ['admin','developer'].includes(role))))) {
-        throw httpError(403, 'مستندات الكباتن للإدارة والمطور فقط، وخدمة العملاء لا ترى صورها', 'document_support_forbidden');
-      }
       if (user.role !== 'developer' && !(await ctx.hasCap(capability))) throw httpError(403, 'لا يمكنك منح صلاحية لا تملكها');
       if (action === 'grant' && user.role !== 'developer') {
         const ownRoles = new Set([user.role, baseRole(user), ...grantedRoles(user)]);
@@ -13635,6 +13624,7 @@ const captainDebtSettlement = pathname.match(/^\/api\/admin\/power\/captains\/([
       : pathname.startsWith('/api/admin/coupons') ? (method === 'GET' ? 'coupons.view' : 'coupons.manage')
       : pathname.startsWith('/api/admin/export/') ? `exports.${pathname.split('/').pop().replace('.csv','')}`
       : /\/multi-role$/.test(pathname) ? 'users.mode'
+      : (pathname.includes('/users/') && pathname.includes('/documents')) ? 'documents.upload'
       : /\/documents\/[^/]+\/review$/.test(pathname) ? 'documents.review'
       : pathname.startsWith('/api/admin/documents') ? 'documents.view'
       : pathname.startsWith('/api/admin/point-purchases') ? 'points.manage'
@@ -13650,9 +13640,6 @@ const captainDebtSettlement = pathname.match(/^\/api\/admin\/power\/captains\/([
     }
     if (pathname.startsWith('/api/admin/fee-tiers') && user.role === 'support') {
       throw httpError(403, 'شرائح رسوم المنصة للمدير والمطور فقط', 'support_fee_tiers_forbidden');
-    }
-    if (pathname.startsWith('/api/admin/documents') && user.role === 'support') {
-      throw httpError(403, 'مستندات الكباتن للإدارة والمطور فقط، وخدمة العملاء لا ترى صورها', 'document_support_forbidden');
     }
     await ctx.requireCap(capNeeded);
     const multiRoleGrant = pathname.match(/^\/api\/admin\/users\/([^/]+)\/multi-role$/);
@@ -13883,7 +13870,7 @@ const captainDebtSettlement = pathname.match(/^\/api\/admin\/power\/captains\/([
       ]);
       await ctx.expireCaptainDocuments();
       const captainDocumentRows = await ctx.db.all(`SELECT id,captain_id,document_type,file_name,mime_type,size_bytes,sha256,status,
-        review_note,reviewed_by,reviewed_at,expires_at,superseded_at,image_width,image_height,image_destroyed_at,image_destroyed_reason,created_at,updated_at,
+        review_note,reviewed_by,reviewed_at,expires_at,superseded_at,image_width,image_height,image_destroyed_at,image_destroyed_reason,uploaded_by,submission_source,created_at,updated_at,
         EXISTS (SELECT 1 FROM captain_documents other WHERE other.sha256=captain_documents.sha256
           AND other.captain_id<>captain_documents.captain_id
           AND other.status NOT IN ('superseded','expired')) AS duplicate_across_accounts
@@ -13915,7 +13902,7 @@ const captainDebtSettlement = pathname.match(/^\/api\/admin\/power\/captains\/([
       // Full payload: every key survives only with its own capability.
       const keyCaps = { captainDocuments: 'documents.view', pointPurchases: 'points.manage',
         providers: 'settings.view', providerEvents: 'settings.view',
-        phoneVerificationChallenges: 'verification.review',
+        phoneVerificationChallenges: 'users.view',
         notificationDeliveries: 'notifications.manage', feeTiers: 'fees.view',
         coupons: 'coupons.view', audit: 'audit.view', ledger: 'accounting.view',
         fraudFlags: 'trust.manage', trustIncidents: 'trust.manage', safetyViolations: 'trust.manage' };
@@ -14168,6 +14155,77 @@ const captainDebtSettlement = pathname.match(/^\/api\/admin\/power\/captains\/([
       await ctx.audit(user.id, 'fee_tier', tier.id, 'deactivated', { reason, minFare: tier.min_fare, maxFare: tier.max_fare, fee: tier.fee,
         fromStatus: 'active', toStatus: 'inactive', effect: 'future_orders_in_range_need_another_tier' });
       return json(request, 200, { feeTiers: await ctx.feeTiers() });
+    }
+
+
+    // Ahmed 2027-01-02: developer/admin/support upload captain documents
+    // from their panel, however he sent them outside the system;
+    // activation still needs every
+    // required document approved + قبول وتعيين. Mirrors Node.
+    const adminCaptainDocuments=pathname.match(/^\/api\/admin\/users\/([^/]+)\/documents$/);
+    if(adminCaptainDocuments&&method==='POST'){
+      const target=await ctx.db.one('SELECT * FROM users WHERE id=?',adminCaptainDocuments[1]);
+      if(!target)throw httpError(404,'الكابتن غير موجود');
+      if(target.id===user.id){const e=httpError(403,'ارفع مستنداتك من حسابك ككابتن، مش من لوحة الفريق');e.code='self_document_upload_forbidden';throw e;}
+      if(!hasGrantedRole(target,'captain')||target.deleted_at||target.status==='deleted')throw httpError(422,'الحساب ده مش كابتن','document_target_not_captain');
+      if(!ctx.captainDocumentUploadsEnabled()){const e=httpError(503,'رفع صور المستندات غير مفعل بعد');e.code='document_uploads_not_enabled';throw e;}
+      const source='staff';
+      const visibility=body.profilePhotoVisibility===undefined?null:String(body.profilePhotoVisibility);
+      if(visibility!==null&&!['public','hidden'].includes(visibility))throw httpError(422,'اختر الصورة الشخصية عامة أو مخفية','profile_photo_visibility_invalid');
+      await rateLimit(ctx,request,'captain-document-upload',`${user.id}:${target.id}`);
+      const doc=await ctx.validateCaptainDocument(body);const docId=newId('doc');
+      await ctx.expireCaptainDocuments(target.id);
+      const duplicate=await ctx.db.one("SELECT id,document_type,status,review_note FROM captain_documents WHERE captain_id=? AND sha256=? AND status<>'superseded' ORDER BY created_at DESC,id DESC LIMIT 1",target.id,doc.sha256);
+      if(duplicate)throw ctx.captainDocumentDuplicateError(duplicate,doc.type);
+      const quota=await ctx.db.one('SELECT COUNT(*) c,COALESCE(SUM(size_bytes),0) bytes FROM captain_documents WHERE captain_id=? AND image_destroyed_at IS NULL',target.id);
+      if(quota.c>=24||quota.bytes+doc.sizeBytes>16000000){const e=httpError(413,'وصل لحد صور المستندات المحفوظة للكابتن ده');e.code='captain_document_quota_exceeded';throw e;}
+      const replaced=await ctx.db.all("SELECT id,status FROM captain_documents WHERE captain_id=? AND document_type=? AND status<>'superseded'",target.id,doc.type);
+      const requiredDocument=ctx.isRequiredCaptainDocumentType(target.vehicle_type,doc.type);
+      const stamp=nowIso();
+      await ctx.db.batch([
+        [`INSERT INTO captain_documents(id,captain_id,document_type,file_name,mime_type,size_bytes,sha256,data_url,status,image_width,image_height,uploaded_by,submission_source,created_at,updated_at)
+          SELECT ?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?
+          WHERE NOT EXISTS (SELECT 1 FROM captain_documents WHERE captain_id=? AND sha256=? AND status<>'superseded')
+            AND (SELECT COUNT(*) FROM captain_documents WHERE captain_id=? AND image_destroyed_at IS NULL) < 24
+            AND (SELECT COALESCE(SUM(size_bytes),0) FROM captain_documents WHERE captain_id=? AND image_destroyed_at IS NULL) + ? <= 16000000`,
+          [docId,target.id,doc.type,doc.fileName,doc.mimeType,doc.sizeBytes,doc.sha256,doc.dataUrl,doc.width,doc.height,user.id,source,stamp,stamp,target.id,doc.sha256,target.id,target.id,doc.sizeBytes]],
+        ["UPDATE captain_documents SET status='superseded',superseded_at=?,updated_at=? WHERE captain_id=? AND document_type=? AND status<>'superseded' AND id<>? AND EXISTS (SELECT 1 FROM captain_documents WHERE id=?)",[stamp,stamp,target.id,doc.type,docId,docId]],
+        ...(doc.type==='profile_photo'&&visibility?[["UPDATE users SET profile_photo_visibility=? WHERE id=? AND EXISTS (SELECT 1 FROM captain_documents WHERE id=?)",[visibility,target.id,docId]]]:[]),
+        ...(requiredDocument?[
+          ["UPDATE users SET verification_status='pending',verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL WHERE id=? AND EXISTS (SELECT 1 FROM captain_documents WHERE id=?)",[target.id,docId]],
+          ["UPDATE offers SET status='rejected',updated_at=? WHERE captain_id=? AND status='pending' AND EXISTS (SELECT 1 FROM captain_documents WHERE id=?)",[stamp,target.id,docId]],
+        ]:[]),
+      ]);
+      const landed=await ctx.db.one('SELECT id FROM captain_documents WHERE id=?',docId);
+      if(!landed){
+        const raced=await ctx.db.one("SELECT id,document_type,status,review_note FROM captain_documents WHERE captain_id=? AND sha256=? AND status<>'superseded' ORDER BY created_at DESC,id DESC LIMIT 1",target.id,doc.sha256);
+        if(raced)throw ctx.captainDocumentDuplicateError(raced,doc.type);
+        const e=httpError(413,'وصل لحد صور المستندات المحفوظة للكابتن ده');e.code='captain_document_quota_exceeded';throw e;
+      }
+      await ctx.destroyCaptainDocumentImages(target.id);
+      await ctx.audit(user.id,'captain_document',docId,'uploaded_on_behalf',{captainId:target.id,documentType:doc.type,submissionSource:source,actorRole:user.role,sizeBytes:doc.sizeBytes,sha256:doc.sha256,supersededDocumentIds:replaced.map(row=>row.id)});
+      const crossAccount=await ctx.db.one(`SELECT captain_id FROM captain_documents WHERE sha256=? AND captain_id<>? AND status NOT IN ('superseded','expired') ORDER BY created_at LIMIT 1`,doc.sha256,target.id);
+      if(crossAccount)await ctx.recordFraudSignal({userId:target.id,relatedUserId:crossAccount.captain_id,type:'shared_identity_document',hashValue:doc.sha256,severity:'high',details:{documentType:doc.type,crossAccount:true,uploadedBy:user.id},flagReason:'captain_document_shared_across_accounts'});
+      await ctx.notify(target.id,'اترفع مستند لحسابك','فريق انجوبيا رفع مستند من اللي بعتّه، وهيتراجع قبل تفعيل حسابك ككابتن.');
+      const state=await ctx.captainDocumentState(await ctx.db.one('SELECT * FROM users WHERE id=?',target.id));
+      return json(request,201,{document:ctx.captainDocumentView(await ctx.db.one('SELECT * FROM captain_documents WHERE id=?',docId)),requiredDocuments:state.required,optionalDocuments:state.optional,missingDocuments:state.missing,documentStatuses:state.statuses,optionalDocumentStatuses:state.optionalStatuses,documentsComplete:state.complete});
+    }
+    const adminCaptainDocumentDelete=pathname.match(/^\/api\/admin\/users\/([^/]+)\/documents\/([^/]+)$/);
+    if(adminCaptainDocumentDelete&&method==='DELETE'){
+      const target=await ctx.db.one('SELECT * FROM users WHERE id=?',adminCaptainDocumentDelete[1]);
+      if(!target)throw httpError(404,'الكابتن غير موجود');
+      if(target.id===user.id){const e=httpError(403,'احذف مستنداتك من حسابك ككابتن');e.code='self_document_upload_forbidden';throw e;}
+      await ctx.expireCaptainDocuments(target.id);
+      const doc=await ctx.db.one('SELECT * FROM captain_documents WHERE id=? AND captain_id=?',adminCaptainDocumentDelete[2],target.id);
+      if(!doc)throw httpError(404,'المستند غير موجود');
+      const statements=[['DELETE FROM captain_documents WHERE id=? AND captain_id=?',[doc.id,target.id]]];
+      if(['approved','pending'].includes(doc.status)&&ctx.isRequiredCaptainDocumentType(target.vehicle_type,doc.document_type))statements.push(
+        ["UPDATE users SET verification_status='pending',verification_note=NULL,verification_reviewed_at=NULL,verification_reviewed_by=NULL WHERE id=?",[target.id]],
+        ["UPDATE offers SET status='rejected',updated_at=? WHERE captain_id=? AND status='pending'",[nowIso(),target.id]],
+      );
+      await ctx.db.batch(statements);
+      await ctx.audit(user.id,'captain_document',doc.id,'deleted_on_behalf',{captainId:target.id,documentType:doc.document_type,previousStatus:doc.status,actorRole:user.role});
+      return json(request,200,{ok:true});
     }
 
     const adminDocument=pathname.match(/^\/api\/admin\/documents\/([^/]+)$/);

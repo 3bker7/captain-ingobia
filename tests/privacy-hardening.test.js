@@ -99,23 +99,20 @@ async function exercise({ req, admin, sqlite }, label) {
   const viewer = await makeSupport(true);
   const blind = await makeSupport(false);
 
-  assert.ok(!viewer.user.capabilities.includes('documents.view'), `${label}: support grant stripped`);
-  assert.ok(!viewer.user.capabilities.includes('documents.review'), `${label}: support review stripped`);
-  for (const staff of [viewer, blind]) {
-    result = await req('/api/admin/dashboard?section=documents', { token: staff.token });
-    assert.equal(result.status, 403, `${label}: support cannot list documents`);
-    assert.equal(result.data.code, 'document_support_forbidden', label);
-    assert.equal(JSON.stringify(result.data).includes('data:image'), false, `${label}: support response carries no image`);
-    result = await req(`/api/admin/documents/${doc.id}`, { token: staff.token });
-    assert.equal(result.status, 403, `${label}: support cannot view image`);
-    assert.equal(result.data.code, 'document_support_forbidden', label);
-    result = await req(`/api/admin/documents/${doc.id}/review`, { method: 'POST', token: staff.token, body: { status: 'approved' } });
-    assert.equal(result.status, 403, `${label}: support cannot decide`);
-    assert.equal(result.data.code, 'document_support_forbidden', label);
+  // Ahmed 2027-01-02: support may view/review/upload captain documents
+  // from their panel (WhatsApp submission); caps are role defaults now.
+  for (const cap of ['documents.view', 'documents.review', 'documents.upload', 'verification.review']) {
+    assert.ok(viewer.user.capabilities.includes(cap), `${label}: support has ${cap}`);
   }
-  assert.equal(sqlite.prepare('SELECT status FROM captain_documents WHERE id=?').get(doc.id).status, 'pending', label);
-  result = await req('/api/admin/dashboard', { token: viewer.token });
-  assert.equal(result.data.captainDocuments, undefined, `${label}: legacy dashboard hides document metadata from support`);
+  result = await req('/api/admin/dashboard?section=documents', { token: viewer.token });
+  assert.equal(result.status, 200, `${label}: support lists documents`);
+  result = await req(`/api/admin/documents/${doc.id}`, { token: viewer.token });
+  assert.equal(result.status, 200, `${label}: support views image via audited route`);
+  assert.ok(result.data.document.dataUrl.startsWith('data:image/png'), label);
+  // Customers still cannot reach document routes at all.
+  result = await req(`/api/admin/documents/${doc.id}`, { token: customer.token });
+  assert.equal(result.status, 403, `${label}: customer cannot view image`);
+  assert.equal(JSON.stringify(result.data).includes('data:image'), false, label);
 
   // View/review remain separate for admin: denying review leaves the
   // audited image view available but blocks the decision.

@@ -3204,18 +3204,15 @@ function adminHome() {
   // management counters. Counts name exactly what the tap opens.
   const chatButton = '<button class="btn wide" data-view="support">شات خدمة العملاء</button>';
   const workspaceButton = `<button class="btn ${role === 'developer' ? '' : 'light '}wide" data-view="admin">افتح ${label}</button>`;
-  const cards = role === 'support'
-    ? `<button class="stat-card" data-view="support"><b>${d.stats.waitingSupportThreads ?? '—'}</b><small>محادثات مستنية رد</small></button>
-      <button class="stat-card" data-view="support"><b>${d.stats.openComplaints ?? '—'}</b><small>شكاوى مفتوحة</small></button>`
-    : role === 'developer'
-      ? `<button class="stat-card" data-view="captainApplications"><b>${d.stats.pendingCaptains ?? '—'}</b><small>طلبات توظيف كابتن</small></button>
-      <button class="stat-card" data-view="orders"><b>${d.stats.orders ?? '—'}</b><small>كل الطلبات</small></button>
-      <button class="stat-card" data-view="support"><b>${d.stats.waitingSupportThreads ?? '—'}</b><small>محادثات مستنية رد</small></button>`
-      : `<button class="stat-card" data-view="captainApplications"><b>${d.stats.pendingCaptains ?? '—'}</b><small>طلبات توظيف كابتن</small></button>
-      <button class="stat-card" data-view="support"><b>${d.stats.openComplaints ?? '—'}</b><small>شكاوى مفتوحة</small></button>
-      <button class="stat-card" data-view="orders"><b>${d.stats.orders ?? '—'}</b><small>كل الطلبات</small></button>`;
+  const stat = (view, value, label) => `<button class="stat-card" data-view="${view}"><b>${value ?? '—'}</b><small>${label}</small></button>`;
+  const hireCard = stat('captainApplications', d.stats.pendingCaptains, 'توظيف كابتن');
+  const ordersCard = stat('orders', d.stats.orders, 'كل الطلبات');
+  const waitingCard = stat('support', d.stats.waitingSupportThreads, 'محادثات مستنية رد');
+  const cards = role === 'support' ? waitingCard + hireCard
+    : role === 'developer' ? hireCard + ordersCard + waitingCard
+      : hireCard + stat('support', d.stats.openComplaints, 'شكاوى مفتوحة') + ordersCard;
   const lead = role === 'support' ? chatButton : role === 'developer' ? workspaceButton : '';
-  const rest = role === 'support' ? workspaceButton : role === 'developer' ? chatButton : `${chatButton}${workspaceButton}`;
+  const rest = role === 'admin' ? chatButton + workspaceButton : role === 'support' ? workspaceButton : chatButton;
   return `${activeFirstSection(ownActiveOrders(), 'طلبك النشط')}<section class="page-title"><small>${label}</small><h1>أهلًا ${esc(state.user.name)}</h1>${state.adminRefreshedAt && !state.adminError ? `<small>آخر تحديث للأرقام: ${elapsed(state.adminRefreshedAt)}</small>` : ''}</section>
     ${adminErrorHtml()}${lead}
     <section class="stat-grid">${cards}</section>
@@ -5071,8 +5068,8 @@ function profileView() {
   } else {
     const all = renderRows(accountSections());
     groups = all ? `<section class="menu-card profile-group">${all}</section>` : '';
-    if (['admin', 'developer'].includes(state.user.role)) {
-      groups += `<section class="menu-card profile-group"><h2>شغل الإدارة</h2>${menuRow('captainApplications', 'user', 'طلبات توظيف كابتن')}${menuRow('orders', 'orders', 'كل الطلبات')}</section>`;
+    if (PRIVILEGED_ROLES.includes(state.user.role)) {
+      groups += `<section class="menu-card profile-group"><h2>الإدارة</h2>${menuRow('captainApplications', 'user', 'طلبات توظيف كابتن')}</section>`;
     }
   }
   return `<section class="profile-head"><span class="avatar large">${esc(state.user.name.trim().charAt(0))}</span>
@@ -5118,7 +5115,7 @@ function isSupportStaff() {
   return PRIVILEGED_ROLES.includes(state.user?.role)
     || hasCapabilityPattern(['support', 'thread', 'ticket']);
 }
-const SUPPORT_DEFAULT_CAPABILITIES = ['dashboard.view','users.view_limited','users.ban','orders.view_limited','orders.manage','complaints.view','complaints.manage','support.view','support.reply','support.assign','support.notes','support.manage','support.contact','support.escalate','team.metrics.view','team.tasks.use','fees.adjust','notifications.send','rank.view'];
+const SUPPORT_DEFAULT_CAPABILITIES = ['dashboard.view','users.view_limited','users.ban','orders.view_limited','orders.manage','complaints.view','complaints.manage','support.view','support.reply','support.assign','support.notes','support.manage','support.contact','support.escalate','team.metrics.view','team.tasks.use','fees.adjust','notifications.send','rank.view','verification.review','documents.view','documents.review','documents.upload'];
 const isSupportRole = () => state.user?.role === 'support';
 function hasAnyCapability(keys) {
   const caps = userCapabilities().map((c) => c.toLowerCase());
@@ -5218,7 +5215,7 @@ function ensureViewData(view) {
     && !state.captainProfileLoading && !state.captainProfileError) {
     loadCaptainProfile(state.captainProfileId).catch(() => {});
   }
-  if (view === 'captainApplications' && ['admin', 'developer'].includes(state.user.role)) {
+  if (view === 'captainApplications' && PRIVILEGED_ROLES.includes(state.user.role)) {
     loadCaptainApplications({ force: true }).catch(() => {});
   }
   if (view === 'support') {
@@ -6113,7 +6110,7 @@ function adminOperationsHtml() {
     ['الرسوم والكوبونات', ['fee-tiers', 'coupons'], role !== 'support'],
     ['شراء النقاط', ['purchases'], role !== 'developer' && accounting],
     ['الشكاوى والاحتيال', accounting ? ['complaints', 'fraud'] : ['complaints'], role !== 'developer'],
-    ['مستندات الكباتن', ['documents'], role !== 'support' && hasAnyCapability(['documents.view'])],
+    ['مستندات الكباتن', ['documents'], hasAnyCapability(['documents.view'])],
     ['الثقة والسلامة', ['trust', 'safety'], role !== 'support'],
     ['حالة الخدمات', ['providers', 'provider-events', 'phone-challenges', 'notification-deliveries'], accounting],
     ['المال والتدقيق', role === 'developer' ? ['audit'] : ['ledger', 'audit'], accounting],
@@ -6452,8 +6449,9 @@ const CAPABILITY_EFFECTS = {
   'users.ban': 'يحظر حساب أو يقفله أو يرجّعه للخدمة.',
   'users.sessions': 'يقفل دخول حساب من كل أجهزته.',
   'verification.review': 'يراجع طلبات اعتماد الكباتن.',
-  'documents.view': 'يفتح صور مستندات الكباتن؛ للإدارة والمطور فقط، وخدمة العملاء لا تراها.',
-  'documents.review': 'يقبل أو يرفض مستندات الكباتن؛ للإدارة والمطور فقط.',
+  'documents.view': 'يفتح صور مستندات الكباتن، وكل عرض بيتسجل.',
+  'documents.review': 'يقبل أو يرفض مستندات الكباتن.',
+  'documents.upload': 'يرفع مستندات كابتن نيابة عنه من لوحة الفريق.',
   'orders.view': 'يشوف تفاصيل كل الطلبات.',
   'orders.view_limited': 'يشوف بيانات الطلب الأساسية بس.',
   'orders.manage': 'يلغي طلب أو يغيّر الكابتن؛ التصعيد صلاحية منفصلة.',
@@ -7538,7 +7536,7 @@ function captainFeeButtonsHtml(user) {
   </span>`;
 }
 async function loadCaptainApplications({ force = false } = {}) {
-  if (!['admin', 'developer'].includes(state.user?.role) || state.captainApplicationsLoading) return;
+  if (!PRIVILEGED_ROLES.includes(state.user?.role) || state.captainApplicationsLoading) return;
   if (!force && state.captainApplications !== null) return;
   const roleContext = currentRoleContext();
   state.captainApplicationsLoading = true;
@@ -7564,6 +7562,32 @@ async function loadCaptainApplications({ force = false } = {}) {
   }
 }
 
+function staffDocSearch(field) {
+  state.captainApplicationsSearch = field.value;
+  const cursor = field.selectionStart;
+  render(false);
+  const next = document.getElementById('captain-applications-search');
+  if (next) { next.focus(); try { next.setSelectionRange(cursor, cursor); } catch { /* search */ } }
+}
+async function staffDocDelete(button) {
+  if (!confirm('تحذف مستند الكابتن ده؟ هيتسجل مين حذفه، وهيحتاج يترفع تاني قبل التفعيل.')) return;
+  await api(`/api/admin/users/${encodeURIComponent(button.dataset.user)}/documents/${encodeURIComponent(button.dataset.id)}`, { method: 'DELETE' });
+  state.captainApplications = null;
+  await refresh('اتحذف المستند');
+}
+async function staffDocUpload(form, data) {
+  const file = form.querySelector('[name="documentFile"]')?.files?.[0];
+  if (!file) throw new Error('اختر صورة المستند الأول.');
+  if (file.size > 2000000) throw new Error('صورة المستند أكبر من 2 ميجا. اختار صورة أصغر.');
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader(); reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('معرفناش نقرا الصورة؛ اختارها تاني.')); reader.readAsDataURL(file);
+  });
+  await api(`/api/admin/users/${encodeURIComponent(form.dataset.user)}/documents`, { method: 'POST',
+    body: { documentType: data.documentType, dataUrl, fileName: file.name, profilePhotoVisibility: data.profilePhotoVisibility } });
+  state.captainApplications = null;
+  await refresh('اترفع المستند وبقى قيد المراجعة');
+}
 function adminView() {
   if (!state.user) return authView();
   const allowed = POWER_SECTIONS.filter(([key]) => canPowerSection(key));
@@ -7594,14 +7618,17 @@ function adminView() {
 
 function captainApplicationsView() {
   if (!state.user) return authView();
-  if (!['admin', 'developer'].includes(state.user.role)) {
-    return '<div class="empty-card"><b>الشاشة دي للمدير والمطور بس</b><small>طلبات توظيف الكباتن فيها بيانات ومستندات خاصة.</small><button type="button" class="btn light" data-view="home">رجوع للرئيسية</button></div>';
+  if (!PRIVILEGED_ROLES.includes(state.user.role)) {
+    return '<div class="empty-card"><b>الشاشة دي لفريق انجوبيا بس</b><small>طلبات توظيف الكباتن فيها بيانات ومستندات خاصة.</small><button type="button" class="btn light" data-view="home">رجوع للرئيسية</button></div>';
   }
-  const applicants = asArray(state.captainApplications);
+  const searchQuery = String(state.captainApplicationsSearch || '').trim().toLowerCase();
+  const applicants = asArray(state.captainApplications).filter((u) => !searchQuery
+    || [u.name, u.phone, u.vehiclePlate].join(' ').toLowerCase().includes(searchQuery));
   const loaded = state.captainApplications !== null;
   const canReviewVerification = hasAnyCapability(['verification.review']);
   const canViewDocuments = hasAnyCapability(['documents.view']);
   const canReviewDocuments = hasAnyCapability(['documents.review']);
+  const canUploadDocuments = hasAnyCapability(['documents.upload']);
   const applicantCard = (u) => {
     const ownDocs = asArray(u.documents);
     const missingTypes = new Set(asArray(u.missingDocuments));
@@ -7620,9 +7647,11 @@ function captainApplicationsView() {
       ${ownDocs.length ? ownDocs.map((doc) => `<div class="admin-line applicant-document">
           <span><b>${esc(captainDocumentTypeLabel(doc.documentType))} · ${esc(documentStatusLabel(doc.status))}</b>
           <small>${esc(doc.fileName || 'صورة')}${doc.sizeBytes ? ` · ${Math.ceil(Number(doc.sizeBytes) / 1024)} كيلوبايت` : ''}${doc.expiresAt ? ` · ينتهي ${esc(String(doc.expiresAt).slice(0, 10))}` : ''}</small>
+          ${doc.submissionSource === 'staff' ? '<small>رفعه فريق انجوبيا من لوحته</small>' : ''}
           ${doc.reviewNote ? `<small>ملاحظة المراجعة: ${esc(doc.reviewNote)}</small>` : ''}
           ${doc.imageDestroyedAt ? '<small>الصورة اتلفت، والسجل الوصفي بس هو اللي باقي.</small>' : ''}</span>
           ${canViewDocuments && !doc.imageDestroyedAt ? `<span class="actions"><button type="button" class="btn light small-btn" data-action="admin-view-document" data-id="${esc(doc.id)}">عرض الصورة</button></span>` : ''}
+          ${canUploadDocuments && !isSelf ? `<span class="actions"><button type="button" class="btn danger small-btn" data-action="admin-delete-captain-document" data-user="${esc(u.id)}" data-id="${esc(doc.id)}">احذف المستند</button></span>` : ''}
           ${canReviewDocuments && doc.status === 'pending' ? `<form class="admin-document-review-form inline-form" data-id="${esc(doc.id)}">
             <div><label for="applicant-document-status-${esc(doc.id)}">قرار المستند</label><select id="applicant-document-status-${esc(doc.id)}" name="status"><option value="approved">قبول</option><option value="rejected">رفض</option></select></div>
             <div><label for="applicant-document-note-${esc(doc.id)}">ملاحظة</label><input id="applicant-document-note-${esc(doc.id)}" name="note" placeholder="إلزامية عند الرفض"></div>
@@ -7634,6 +7663,14 @@ function captainApplicationsView() {
         </div>`).join('')
         : u.documentsHidden ? '<p class="one-line">صور المستندات مش متاحة لصلاحيات حسابك، وحالة كل مستند مطلوب باينة تحت.</p>'
         : '<p class="one-line">لسه ما رفعش صور مستندات.</p>'}
+      ${canUploadDocuments && !isSelf ? `<form class="doc-up-form form-card" data-user="${esc(u.id)}">
+        <h3>ارفع مستنداته من عندك</h3>
+        <p class="one-line">ارفع صوره هنا خانة خانة، مهما بعتها بأي طريقة. التفعيل بعد قبول كل المطلوب.</p>
+        <label>المستند<select name="documentType">${[...CAPTAIN_REQUIRED_DOCUMENTS, ...CAPTAIN_OPTIONAL_DOCUMENTS].map(([type,label]) => `<option value="${type}">${esc(label)}</option>`).join('')}</select></label>
+        <label>الصورة<input type="file" name="documentFile" accept="image/jpeg,image/png,image/webp" required></label>
+        <label>الصورة الشخصية لو اخترتها<select name="profilePhotoVisibility"><option value="hidden">مخفية</option><option value="public">عامة</option></select></label>
+        <button class="btn small-btn">ارفع المستند</button>
+      </form>` : ''}
       ${missing.length ? `<p class="one-line">لسه مش مقبول من المطلوب: ${missing.map(([type, label]) => `${esc(label)} (${esc(u.documentStatuses?.[type] === 'approved' || !u.documentStatuses?.[type] ? 'مش مرفوع' : documentStatusLabel(u.documentStatuses[type]))})`).join('، ')}. زر قبول وتعيين هيفتح بعد قبولها كلها.</p>`
         : '<p class="one-line">كل المستندات المطلوبة مقبولة، وتقدر تدوس قبول وتعيين.</p>'}
       <div class="actions wrap-actions applicant-actions">
@@ -7652,6 +7689,7 @@ function captainApplicationsView() {
       <small>${loaded ? `${applicants.length} طلب مستني المراجعة، الأقدم الأول${state.captainApplicationsPagination?.hasMore ? '، وفي طلبات تانية تحت' : ''}` : 'بنجهزها…'}</small></div>
       <button type="button" class="btn light refresh-btn ${state.captainApplicationsLoading ? 'is-refreshing' : ''}" data-action="captain-applications-retry" ${state.captainApplicationsLoading ? 'disabled aria-busy="true"' : ''}>${icon('refresh')}<span>${state.captainApplicationsLoading ? 'بنحدّث…' : 'تحديث'}</span></button>
     </section>
+    <label class="field"><span>دور على كابتن</span><input type="search" id="captain-applications-search" value="${esc(state.captainApplicationsSearch || '')}" placeholder="الاسم أو رقم الهاتف أو اللوحة"></label>
     ${state.captainApplicationsError ? `<div class="notice-card compact" role="alert"><b>ما اتحدّثتش، حاول تاني</b><button type="button" class="btn light small-btn" data-action="captain-applications-retry">حاول تاني</button></div>` : ''}
     ${!loaded && state.captainApplicationsLoading ? skeletonCards(3, 'بنحمّل طلبات توظيف الكباتن')
       : applicants.length ? applicants.map(applicantCard).join('')
@@ -7659,6 +7697,7 @@ function captainApplicationsView() {
       : ''}
     ${loadMoreButton('captain-applications', Boolean(state.captainApplicationsPagination?.hasMore), 'عرض طلبات توظيف تانية')}`;
 }
+
 // __LAZY_STAFF_END__
 function providerStatusCards(providers = {}) {
   const card = (iconName, title, available, configured, detail) => {
@@ -7800,7 +7839,7 @@ function legacyAdminView() {
 const LEGAL_DOCUMENT_FALLBACK = {
   privacy: { version: '2026-12-31.1', updatedAt: '2026-12-31' },
   customerTerms: { version: '2027-01-02.1', updatedAt: '2027-01-02' },
-  captainGuide: { version: '2027-01-02.2', updatedAt: '2027-01-02' },
+  captainGuide: { version: '2027-01-02.3', updatedAt: '2027-01-02' },
 };
 function legalShell(title, body, updated = '30 ديسمبر 2026') {
   const current = (view) => state.view === view ? ' aria-current="page"' : '';
@@ -7951,7 +7990,7 @@ function captainGuideView() {
       <li>رخصة القيادة ورخصة الوسيلة وصورة الوسيلة.</li>
     </ul>
     <p>صورة البروفايل اختيارية، وتقدر تخليها ظاهرة للعميل أو مخفية.</p>
-    <p>لو رفع صور المستندات مش متاح في حسابك، اكتب رقم مستند التحقق والإدارة هتراجع بياناتك قبل الاعتماد. لازم المستندات تكون سارية وواضحة ومطابقة لبياناتك ووسيلتك المسجلة، وتجددها قبل انتهائها أو عند تغيير الوسيلة أو اللوحة؛ وقد يتوقف اعتمادك حتى مراجعة المستند الجديد. لو انتهى مستند مطلوب، هتتوقف الطلبات الجديدة لحد ما تجدده ويُعتمد، والطلب المسند ليك والجاري فعلًا بيكمل لحد التسليم أو الوصول. مراجعة انجوبيا للمستندات واعتمادها لا تعفيك من مسؤوليتك القانونية: أنت المسؤول عن امتلاك رخصة القيادة ورخصة الوسيلة والتصاريح والتأمين اللازمين قانونًا لعملك ونقل الركاب، وعن سلامة الوسيلة وصيانتها، واعتماد المنصة ليس بديلًا عن أي ترخيص أو تأمين يطلبه القانون.</p>
+    <p>تقدر ترفع مستنداتك بنفسك من حسابك، أو تبعتها لفريق انجوبيا بأي وسيلة بره النظام وهم يرفعوها من لوحتهم نيابة عنك مع تسجيل من رفعها، ومراجعتها قبل الاعتماد. لو رفع صور المستندات مش متاح في حسابك، اكتب رقم مستند التحقق والإدارة هتراجع بياناتك قبل الاعتماد. لازم المستندات تكون سارية وواضحة ومطابقة لبياناتك ووسيلتك المسجلة، وتجددها قبل انتهائها أو عند تغيير الوسيلة أو اللوحة؛ وقد يتوقف اعتمادك حتى مراجعة المستند الجديد. لو انتهى مستند مطلوب، هتتوقف الطلبات الجديدة لحد ما تجدده ويُعتمد، والطلب المسند ليك والجاري فعلًا بيكمل لحد التسليم أو الوصول. مراجعة انجوبيا للمستندات واعتمادها لا تعفيك من مسؤوليتك القانونية: أنت المسؤول عن امتلاك رخصة القيادة ورخصة الوسيلة والتصاريح والتأمين اللازمين قانونًا لعملك ونقل الركاب، وعن سلامة الوسيلة وصيانتها، واعتماد المنصة ليس بديلًا عن أي ترخيص أو تأمين يطلبه القانون.</p>
     <h2>2. استقبال الطلبات</h2>
     <p>يعرض كل طلب الغرض ومكان الشراء أو الاستلام وعنوان التوصيل وحد مبلغ المشتريات الذي أذن به العميل وأجرة العميل المقترحة. ويعرض المشوار مكان الركوب والوجهة وعدد الركاب وتفضيل السيارة ومحطات التوقف وأجرة العميل المقترحة. راجع التفاصيل والمسافة والوقت قبل القبول أو التفاوض.</p>
     <h2>3. القبول المباشر</h2>
@@ -8351,6 +8390,7 @@ document.addEventListener('focusout', (event) => {
 // and every edit is remembered for the next repaint.
 document.addEventListener('input', (event) => {
   const field = event.target;
+  if (field?.id === 'captain-applications-search') { staffDocSearch(field); return; }
   if (!field?.form) return;
   if (isNumericFormField(field) && typeof field.value === 'string') {
     const normalized = normalizeFormDigits(field.value);
@@ -9710,6 +9750,7 @@ document.addEventListener('click', async (event) => {
       await api(`/api/me/documents/${button.dataset.id}`, { method: 'DELETE' });
       await refresh('اتحذفت صورة المستند');
     }
+    if (action === 'admin-delete-captain-document') await staffDocDelete(button);
     if (action === 'admin-view-document') {
       const result = await api(`/api/admin/documents/${button.dataset.id}`);
       state.adminDocumentPreview = result.document;
@@ -10530,6 +10571,7 @@ document.addEventListener('submit', async (event) => {
         : 'اتحذف حسابك، لكن تعذر حذف جلسة الجهاز من التخزين الآمن. اقفل التطبيق وافتحه للتأكد.');
       return;
     }
+    if (form.classList.contains('doc-up-form')) { await staffDocUpload(form, data); return; }
     if (form.classList.contains('admin-document-review-form')) {
       if (data.status === 'rejected' && !String(data.note || '').trim()) {
         const noteField = form.querySelector('[name="note"]');

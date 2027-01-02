@@ -95,7 +95,6 @@ test('role journeys: five homes lead with the role job; server rejects cross-rol
     ['captain', 'POST', '/api/orders', { type: 'purchase' }],
     ['captain', 'GET', '/api/admin/power/overview'],
     ['support', 'GET', '/api/admin/coupons'],
-    ['support', 'GET', '/api/admin/documents/doc_x'],
     ['admin', 'POST', '/api/orders', { type: 'purchase' }],
     ['developer', 'GET', '/api/orders/open'],
   ];

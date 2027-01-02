@@ -237,7 +237,7 @@ function splitAdmin(coreSource) {
 // between markers. Dependencies are explicit; every function declared in
 // the section is exported back to the wrappers below.
 const STAFF_DEPS = [
-  'state', 'TERM_HELP', 'ACCOUNTING_ADJUSTMENT_TYPES', 'CAPTAIN_REQUIRED_DOCUMENTS', 'OFFER_VEHICLE_LABELS', 'captainDocumentTypeLabel', 'documentStatusLabel', 'emptyState', 'loadAdminListSections', 'safeImageDataUrl', 'ADMIN_LIST_SECTION_KEYS',
+  'state', 'TERM_HELP', 'ACCOUNTING_ADJUSTMENT_TYPES', 'CAPTAIN_REQUIRED_DOCUMENTS', 'CAPTAIN_OPTIONAL_DOCUMENTS', 'OFFER_VEHICLE_LABELS', 'captainDocumentTypeLabel', 'documentStatusLabel', 'emptyState', 'loadAdminListSections', 'safeImageDataUrl', 'ADMIN_LIST_SECTION_KEYS',
   'POWER_SECTIONS', 'PRIVILEGED_ROLES', 'ROLE_LABELS',
   'SUPPORT_DEFAULT_CAPABILITIES', 'activeSearchChipsHtml', 'adminErrorHtml',
   'api', 'asArray', 'authView', 'canPowerSection', 'currentRoleContext',
@@ -343,6 +343,9 @@ function captainApplicationsView() {
   return '<section class="form-card" aria-busy="true"><h1>طلبات توظيف كابتن</h1><p role="status">بنحمّل طلبات التوظيف…</p></section>';
 }
 function loadCaptainApplications(options) { return staffAsync('loadCaptainApplications', undefined, [options]); }
+function staffDocSearch(field) { return staffSync('staffDocSearch', undefined, [field]); }
+function staffDocDelete(button) { return staffAsync('staffDocDelete', undefined, [button], true); }
+function staffDocUpload(form, data) { return staffAsync('staffDocUpload', undefined, [form, data], true); }
 function canUseAdminCommandPalette() { return ['admin', 'developer'].includes(state.user?.role); }
 function powerUsers() {
   if (staffWorkspace) return staffWorkspace.powerUsers();

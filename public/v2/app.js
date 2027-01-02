@@ -6094,6 +6094,9 @@
         var row = '<div class="doc-slot"><div class="doc-slot-head"><strong>' +
           esc(docLabel(doc.documentType)) + '</strong><span class="status-chip">' +
           esc(t(docStatusKey(doc.status))) + '</span></div>';
+        if (doc.submissionSource === 'staff') {
+          row += '<p class="sub">' + esc(t('hiring.staffUploaded')) + '</p>';
+        }
         if (doc.reviewNote) row += '<p class="sub">' + esc(doc.reviewNote) + '</p>';
         if (preview) {
           row += '<img class="doc-preview" src="' + preview + '" alt="' +
@@ -6104,6 +6107,11 @@
           row += '<button class="ghost-btn doc-delete" type="button" data-view-doc="' +
             esc(doc.id) + '"' + (s.busy ? ' disabled' : '') + '>' +
             esc(t(preview ? 'hiring.hidePhoto' : 'hiring.viewPhoto')) + '</button>';
+        }
+        if (hasCap('documents.upload') && !isSelf) {
+          row += '<button class="ghost-btn doc-delete" type="button" data-delete-staff-doc="' +
+            esc(doc.id) + '" data-captain-id="' + esc(u.id) + '"' + (s.busy ? ' disabled' : '') + '>' +
+            esc(t('hiring.deleteDoc')) + '</button>';
         }
         row += '</div>';
         if (hasCap('documents.review') && doc.status === 'pending' && !isSelf) {
@@ -6118,6 +6126,23 @@
         }
         return row + '</div>';
       }).join('');
+    }
+    if (hasCap('documents.upload') && !isSelf) {
+      html += '<div class="doc-slot"><strong>' + esc(t('hiring.uploadTitle')) + '</strong>' +
+        '<p class="sub">' + esc(t('hiring.uploadHint')) + '</p>' +
+        '<label class="field"><span>' + esc(t('hiring.uploadDoc')) + '</span>' +
+        '<select data-staff-doc-type="' + esc(u.id) + '">' +
+        CAPTAIN_DOCS.map(function (d) {
+          return '<option value="' + esc(d.type) + '">' + esc(t(d.name)) + '</option>';
+        }).join('') + '</select></label>' +
+        '<label class="field"><span>' + esc(t('hiring.uploadFile')) + '</span>' +
+        '<input type="file" accept="image/jpeg,image/png,image/webp" data-staff-doc-file="' + esc(u.id) + '"></label>' +
+        '<label class="field"><span>' + esc(t('hiring.profileVisibility')) + '</span>' +
+        '<select data-staff-doc-visibility="' + esc(u.id) + '">' +
+        '<option value="hidden">' + esc(t('hiring.visibilityHidden')) + '</option>' +
+        '<option value="public">' + esc(t('hiring.visibilityPublic')) + '</option></select></label>' +
+        '<button class="retry-btn" type="button" data-upload-staff-doc="' + esc(u.id) + '"' +
+        (s.busy ? ' disabled' : '') + '>' + esc(t('hiring.uploadButton')) + '</button></div>';
     }
     html += missing.length
       ? '<p class="field-error">' + esc(t('hiring.notApprovedPrefix') +
@@ -6220,6 +6245,16 @@
         reviewHiringDoc(btn.getAttribute('data-reject-doc'), 'rejected');
       });
     });
+    hiringRegion.querySelectorAll('[data-upload-staff-doc]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        uploadStaffDoc(btn.getAttribute('data-upload-staff-doc'));
+      });
+    });
+    hiringRegion.querySelectorAll('[data-delete-staff-doc]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        deleteStaffDoc(btn.getAttribute('data-captain-id'), btn.getAttribute('data-delete-staff-doc'));
+      });
+    });
     hiringRegion.querySelectorAll('[data-accept-appoint]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         s.confirmId = btn.getAttribute('data-accept-appoint');
@@ -6282,6 +6317,54 @@
     }).catch(function () {
       s.busy = '';
       s.error = 'hiring.docFailed';
+      renderHiring();
+    });
+  }
+  function uploadStaffDoc(captainId) {
+    var s = hiringState;
+    var typeEl = hiringRegion.querySelector('[data-staff-doc-type="' + captainId + '"]');
+    var fileEl = hiringRegion.querySelector('[data-staff-doc-file="' + captainId + '"]');
+    var sourceEl = hiringRegion.querySelector('[data-staff-doc-source="' + captainId + '"]');
+    var visEl = hiringRegion.querySelector('[data-staff-doc-visibility="' + captainId + '"]');
+    var file = fileEl && fileEl.files && fileEl.files[0];
+    if (!file) { s.error = 'hiring.needFile'; renderHiring(); return; }
+    if (!file.size || file.size > 2000000) { s.error = 'hiring.uploadFailed'; renderHiring(); return; }
+    s.busy = 'upload:' + captainId;
+    s.error = '';
+    renderHiring();
+    var reader = new FileReader();
+    reader.onload = function () {
+      api('/api/admin/users/' + encodeURIComponent(captainId) + '/documents', {
+        method: 'POST', timeoutMs: 30000,
+        body: { documentType: typeEl ? typeEl.value : '', dataUrl: String(reader.result || ''),
+          fileName: file.name,
+          profilePhotoVisibility: visEl ? visEl.value : 'hidden' },
+      }).then(function () {
+        s.busy = '';
+        s.notice = 'hiring.uploaded';
+        loadHiring(false);
+      }).catch(function () {
+        s.busy = '';
+        s.error = 'hiring.uploadFailed';
+        renderHiring();
+      });
+    };
+    reader.onerror = function () { s.busy = ''; s.error = 'hiring.uploadFailed'; renderHiring(); };
+    reader.readAsDataURL(file);
+  }
+  function deleteStaffDoc(captainId, docId) {
+    if (!window.confirm(t('hiring.deleteConfirm'))) return;
+    var s = hiringState;
+    s.busy = 'delete:' + docId;
+    renderHiring();
+    api('/api/admin/users/' + encodeURIComponent(captainId) + '/documents/' +
+      encodeURIComponent(docId), { method: 'DELETE' }).then(function () {
+      s.busy = '';
+      s.notice = 'hiring.deleted';
+      loadHiring(false);
+    }).catch(function () {
+      s.busy = '';
+      s.error = 'hiring.uploadFailed';
       renderHiring();
     });
   }

@@ -231,7 +231,6 @@ async function scenario(t, kind) {
     ['POST', '/api/admin/power/settings', { key: 'x', value: 'y', reason: 'محاولة' }],
     ['POST', '/api/admin/power/notification-deliveries/nope/retry', { reason: 'محاولة' }],
     ['POST', '/api/admin/power/referral-reviews/nope/review', { decision: 'approve', reason: 'محاولة' }],
-    ['POST', '/api/admin/documents/doc_a/review', { decision: 'approved', note: 'محاولة' }],
     ['GET', '/api/admin/export/users.csv', undefined], ['GET', '/api/admin/export/orders.csv', undefined],
     ['GET', '/api/admin/export/ledger.csv', undefined], ['GET', '/api/admin/export/complaints.csv', undefined],
   ];

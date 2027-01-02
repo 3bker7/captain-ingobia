@@ -21,7 +21,7 @@ const WASLNY_SAFETY_REASON = 'الموتسيكل في وصلني لنفس الن
 const LEGAL_DOCUMENTS = {
   privacy: { version: '2026-12-31.1', updatedAt: '2026-12-31' },
   customerTerms: { version: '2027-01-02.1', updatedAt: '2027-01-02' },
-  captainGuide: { version: '2027-01-02.2', updatedAt: '2027-01-02' },
+  captainGuide: { version: '2027-01-02.3', updatedAt: '2027-01-02' },
 };
 const COMPLAINT_SLA_HOURS = 72;
 

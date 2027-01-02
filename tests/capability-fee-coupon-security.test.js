@@ -99,11 +99,11 @@ for (const kind of ['node', 'worker']) {
       r = await grant(dev.token, { subjectType: 'role', subjectId: 'support', capability, expiresAt: inDays(30) });
       assert.equal(r.status, 403, capability); assert.equal(r.data.code, 'coupon_support_forbidden');
     }
-    // Captain document images are likewise admin/developer only: support
-    // can neither be granted view nor review.
-    for (const capability of ['documents.view', 'documents.review']) {
+    // Ahmed 2027-01-02: support handles captain documents from their
+    // panel, so document capabilities are grantable to support.
+    for (const capability of ['documents.view', 'documents.review', 'documents.upload']) {
       r = await grant(dev.token, { subjectType: 'role', subjectId: 'support', capability, expiresAt: inDays(30) });
-      assert.equal(r.status, 403, capability); assert.equal(r.data.code, 'document_support_forbidden');
+      assert.equal(r.status, 200, `${capability}: ${JSON.stringify(r.data)}`);
     }
     // Legacy permanent grant confers nothing; a dated grant works and is audited with granter role.
     const stamp = new Date().toISOString();

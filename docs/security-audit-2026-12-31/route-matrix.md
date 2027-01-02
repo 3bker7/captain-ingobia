@@ -2,7 +2,7 @@
 
 - **التاريخ:** 2026-12-31
 - **المصدر الحاكم:** `src/route-registry.js`؛ هذه الوثيقة مولدة منه بـ`node scripts/check-route-registry.mjs --write` ولا تُحرر يدويًا.
-- **الجرد:** 148 صف method+path، 99 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
+- **الجرد:** 150 صف method+path، 101 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
 - **بوابة fail-closed:** أي route pattern جديد أو محذوف أو action بديل جديد في أي خادم دون صف سجل يفشل `scripts/check-route-registry.mjs` واختبار `tests/route-capability-ownership.test.js`.
 - **ملاحظة:** `cap:*` تعني قدرة فوق دور مميز نشط (support/admin/developer) ما لم يُذكر غير ذلك. الملكية قاعدة object-level مستقلة عن الدور.
 
@@ -166,6 +166,8 @@
 | POST | `/api/admin/point-purchases/:id/resolve` | cap:points.manage | admin/developer only in effect; not own purchase; reason required; credited dispute only | purchase | re-credit clawed points, clear hold, audit/notification |
 | POST | `/api/admin/fee-tiers` | cap:fees.tiers | admin/developer only in effect; support hard-denied; reason required | fee tier | tier/audit |
 | POST | `/api/admin/fee-tiers/:id/deactivate` | cap:fees.tiers | admin/developer only in effect; support hard-denied; reason required | fee tier | tier deactivate/audit |
+| POST | `/api/admin/users/:id/documents` | cap:documents.upload | developer/admin/support; captain target; not self; however sent outside system | document metadata + document state | upload on behalf/audit/notification; verification reset |
+| DELETE | `/api/admin/users/:id/documents/:id` | cap:documents.upload | developer/admin/support; document belongs to captain; not self | ok or 404 | delete on behalf/audit; verification reset |
 | GET | `/api/admin/documents/:id` | cap:documents.view | captain document; image only here | document + image data | audit view |
 | POST | `/api/admin/documents/:id/review` | cap:documents.review | captain document; rejection reason required | document metadata | review/audit/notification; offer invalidation |
 | POST | `/api/admin/incidents` | cap:trust.manage | customer/captain target; order party=target if linked | incident/limited user unless users.view | incident/audit |
