@@ -437,3 +437,22 @@ html[data-theme="dark"] .danger-fill{color:#14100c}
 .notif-prefs-save{min-height:48px;width:100%}
 .notif-prefs-save[disabled]{opacity:.55}
 @media (max-width:360px){.notif-pref-row{gap:8px}.notif-pref-row input{width:26px;height:26px}}
+
+/* Legal pages inside v2: canonical text, phone-readable, 48px touch. */
+.legal-home-links{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.legal-home-links a{display:inline-flex;align-items:center;min-height:48px;padding:0 14px;border:1px solid var(--border);border-radius:12px;color:var(--text);text-decoration:none}
+#legalRegion{min-width:0}
+#legalRegion .legal-search{margin:10px 0}
+#legalRegion .legal-search input{min-height:48px;width:100%}
+#legalRegion article.legal{overflow-wrap:anywhere;line-height:1.9;font-size:16px}
+#legalRegion article.legal>.text-btn{display:none}
+#legalRegion article.legal>h1{font-size:24px;margin:8px 0 4px}
+#legalRegion .legal-updated{color:var(--muted);margin:0 0 12px}
+#legalRegion article.legal h2{font-size:19px;margin:20px 0 6px}
+#legalRegion article.legal p,#legalRegion article.legal li{margin:0 0 8px}
+#legalRegion article.legal ul{padding-inline-start:22px;margin:0 0 10px}
+#legalRegion .legal-links{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 8px}
+#legalRegion .legal-links a{display:inline-flex;align-items:center;min-height:48px;padding:0 14px;border:1px solid var(--border);border-radius:12px;color:var(--text);text-decoration:none}
+#legalRegion .legal-links a[aria-current="page"]{border-color:var(--primary);font-weight:700}
+#legalRegion .retry-btn{min-height:48px}
+@media (max-width:360px){#legalRegion .legal-links a,.legal-home-links a{flex:1 1 100%;justify-content:center}}

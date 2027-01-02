@@ -1371,9 +1371,12 @@
     if (passengersEl) passengersEl.hidden = name !== 'passengers';
     var consentsEl = document.getElementById('consentsRegion');
     if (consentsEl) consentsEl.hidden = name !== 'consents';
+    var legalEl = document.getElementById('legalRegion');
+    if (legalEl) legalEl.hidden = name !== 'legal';
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       var active = el.getAttribute('data-nav') === name ||
         (name === 'order' && el.getAttribute('data-nav') === 'home') ||
+        (name === 'legal' && el.getAttribute('data-nav') === 'home') ||
         (name === 'auth' && el.getAttribute('data-nav') === 'account') ||
         ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work' || name === 'notif' || name === 'acct' || name === 'places' || name === 'passengers' || name === 'consents') && el.getAttribute('data-nav') === 'account');
       el.classList.toggle('active', active);
@@ -1806,8 +1809,10 @@
         ? '<div class="state-card error-card" role="alert"><p><strong data-x="authError"></strong></p></div>'
         : '') +
       (authNotice ? '<p class="preview-note" data-x="authNotice"></p>' : '') +
-      '<p class="auth-links"><a href="/customer-terms" data-x="terms"></a>' +
-      '<a href="/privacy" data-x="privacy"></a></p>';
+      '<p class="auth-links"><a href="/customer-terms" data-x="terms" ' +
+      'data-legal-doc="customerTerms" data-legal-return="auth"></a>' +
+      '<a href="/privacy" data-x="privacy" data-legal-doc="privacy" ' +
+      'data-legal-return="auth"></a></p>';
     var fill = function (name, key) {
       var el = authRegion.querySelector('[data-x="' + name + '"]');
       if (el) el.textContent = t(key);
@@ -4119,7 +4124,8 @@
             ? '<p class="sub">' + esc(t('consents.acceptedOn')) + ' ' +
               esc(consentDate(accepted.acceptedAt)) + '</p>' : '') +
           '<div class="place-actions">' +
-          '<a class="ghost-btn link-btn" href="' + def.href + '">' +
+          '<a class="ghost-btn link-btn" href="' + def.href + '" ' +
+          'data-legal-doc="' + doc + '" data-legal-return="consents">' +
           esc(t('consents.read')) + '</a>' +
           (active && !confirming
             ? '<button class="ghost-btn danger-btn" type="button" ' +
@@ -4255,6 +4261,246 @@
         });
       });
   }
+
+  /* Legal pages inside v2: privacy, customer terms and the captain
+     guide, readable by guests too (public documents, no sign-in).
+     The text is NOT copied here: the build points v2 at the same
+     canonical lazy legal chunk the current site loads, generated
+     from the one source in public/app.js, so the two can never
+     drift. Versions come fresh from the public /api/config; if that
+     check fails the page still opens with the chunk's known version
+     and says so, instead of hiding legal text over metadata. Search
+     filters whole sections and never hides the version line. */
+  var legalRegion = document.getElementById('legalRegion');
+  var LEGAL_DOCS = {
+    privacy: { name: 'consents.docPrivacy', view: 'privacyView' },
+    customerTerms: { name: 'consents.docCustomerTerms', view: 'customerTermsView' },
+    captainGuide: { name: 'consents.docCaptainGuide', view: 'captainGuideView' },
+  };
+  var legalState = {
+    doc: '', returnTo: 'home', loading: false, error: '', slow: false,
+    html: '', versionKnown: true, query: '', seq: 0,
+  };
+  var legalFactory = null;
+  var legalLoadPromise = null;
+  function loadLegalScript(src) {
+    return new Promise(function (resolve, reject) {
+      var script = document.createElement('script');
+      script.src = src;
+      script.async = true;
+      script.onload = function () { resolve(); };
+      script.onerror = function () { reject(new Error('legal load failed')); };
+      document.head.appendChild(script);
+    });
+  }
+  function loadLegalFactory() {
+    if (legalFactory) return Promise.resolve(legalFactory);
+    if (legalLoadPromise) return legalLoadPromise;
+    legalLoadPromise = loadLegalScript('/v2/legal-path.js').then(function () {
+      var path = window.__ingobiaV2LegalPath;
+      if (!/^\/assets\/legal\.[a-f0-9]{12}\.min\.js$/.test(String(path || ''))) {
+        throw new Error('legal path missing');
+      }
+      return loadLegalScript(path);
+    }).then(function () {
+      if (typeof window.__ingobiaLegalFactory !== 'function') {
+        throw new Error('legal chunk missing');
+      }
+      legalFactory = window.__ingobiaLegalFactory;
+      return legalFactory;
+    }).catch(function (err) {
+      legalLoadPromise = null;
+      throw err;
+    });
+    return legalLoadPromise;
+  }
+  function sanitizeLegalDocuments(data) {
+    var docs = data && data.legalDocuments;
+    if (!docs || typeof docs !== 'object') return null;
+    var clean = {};
+    Object.keys(LEGAL_DOCS).forEach(function (doc) {
+      var row = docs[doc];
+      if (row && typeof row.version === 'string' &&
+          typeof row.updatedAt === 'string') {
+        clean[doc] = { version: row.version, updatedAt: row.updatedAt };
+      }
+    });
+    return Object.keys(clean).length ? clean : null;
+  }
+  function openLegal(doc, returnTo) {
+    if (!LEGAL_DOCS[doc]) return;
+    legalState.doc = doc;
+    legalState.returnTo = ['home', 'auth', 'consents'].indexOf(returnTo) !== -1
+      ? returnTo : 'home';
+    legalState.query = '';
+    legalState.html = '';
+    legalState.error = '';
+    showView('legal');
+    loadLegal();
+  }
+  function loadLegal() {
+    var s = legalState;
+    if (!LEGAL_DOCS[s.doc]) return Promise.resolve();
+    var seq = ++s.seq;
+    var doc = s.doc;
+    s.loading = true;
+    s.error = '';
+    s.slow = false;
+    renderLegal();
+    var slowTimer = setTimeout(function () {
+      if (s.loading && s.seq === seq) { s.slow = true; renderLegal(); }
+    }, 8000);
+    var configPromise = fetch('/api/config', { headers: { accept: 'application/json' } })
+      .then(function (res) {
+        if (!res.ok) throw new Error('config');
+        return res.json();
+      })
+      .then(sanitizeLegalDocuments)
+      .catch(function () { return null; });
+    return Promise.all([loadLegalFactory(), configPromise]).then(function (parts) {
+      clearTimeout(slowTimer);
+      if (s.seq !== seq) return;
+      var views = parts[0]({ view: doc, config: { legalDocuments: parts[1] } });
+      var html = views && typeof views[LEGAL_DOCS[doc].view] === 'function'
+        ? views[LEGAL_DOCS[doc].view]() : '';
+      s.loading = false;
+      if (!html) { s.error = 'legal.errorTitle'; renderLegal(); return; }
+      s.html = html;
+      s.versionKnown = Boolean(parts[1] && parts[1][doc]);
+      renderLegal();
+    }).catch(function () {
+      clearTimeout(slowTimer);
+      if (s.seq !== seq) return;
+      s.loading = false;
+      s.error = 'legal.errorTitle';
+      renderLegal();
+    });
+  }
+  function normalizeLegalSearch(text) {
+    return String(text || '')
+      .replace(/[\u064B-\u0652\u0640]/g, '')
+      .replace(/[\u0625\u0623\u0622]/g, '\u0627')
+      .replace(/\u0649/g, '\u064A')
+      .replace(/\u0629/g, '\u0647')
+      .replace(/\u0624/g, '\u0648')
+      .replace(/\u0626/g, '\u064A')
+      .toLowerCase();
+  }
+  function groupLegalSections(article) {
+    var nav = article.querySelector('.legal-links');
+    var nodes = [];
+    Array.prototype.forEach.call(article.children, function (node) {
+      if (node !== nav && !node.classList.contains('legal-updated') &&
+          node.tagName !== 'H1' && !node.classList.contains('text-btn')) {
+        nodes.push(node);
+      }
+    });
+    var group = null;
+    nodes.forEach(function (node) {
+      if (!group || node.tagName === 'H2') {
+        group = document.createElement('div');
+        group.className = 'legal-group';
+        article.insertBefore(group, nav);
+      }
+      group.appendChild(node);
+    });
+  }
+  function filterLegalSections() {
+    var s = legalState;
+    var tokens = normalizeLegalSearch(s.query).split(/\s+/).filter(Boolean);
+    var shown = 0;
+    legalRegion.querySelectorAll('.legal-group').forEach(function (group) {
+      var text = normalizeLegalSearch(group.textContent);
+      var match = tokens.every(function (token) {
+        return text.indexOf(token) !== -1;
+      });
+      group.hidden = !match;
+      if (match) shown += 1;
+    });
+    var empty = legalRegion.querySelector('#legalNoResults');
+    if (empty) empty.hidden = shown !== 0;
+  }
+  function renderLegal() {
+    if (!legalRegion || !LEGAL_DOCS[legalState.doc]) return;
+    var s = legalState;
+    var state = pickState({
+      error: Boolean(s.error) && !s.html,
+      loading: s.loading && !s.html,
+    });
+    var body = '<div class="order-head"><button class="ghost-btn small" type="button" ' +
+      'id="legalBack">' + esc(t('order.back')) + '</button><div><h1>' +
+      esc(t(LEGAL_DOCS[s.doc].name)) + '</h1></div></div>' +
+      '<details class="faq"><summary>' + esc(t('legal.helpQ')) +
+      '</summary><p>' + esc(t('legal.helpA')) + '</p></details>';
+    if (state === 'loading') body += loadingCard('legal.loading', s.slow);
+    else if (state === 'error') {
+      body += '<div class="state-card error-card" role="alert"><p><strong>' +
+        esc(t('legal.errorTitle')) + '</strong></p><p class="sub">' +
+        esc(t('legal.errorSub')) + '</p>' +
+        '<button class="retry-btn" type="button" id="legalRetry">' +
+        esc(t('legal.retry')) + '</button></div>';
+    } else if (s.html) {
+      body += '<label class="field legal-search"><span>' +
+        esc(t('legal.searchLabel')) + '</span>' +
+        '<input id="legalSearch" type="search" value="' + esc(s.query) +
+        '" placeholder="' + esc(t('legal.searchHint')) + '"></label>' +
+        (s.versionKnown ? ''
+          : '<p class="preview-note">' + esc(t('legal.versionUnknown')) + '</p>') +
+        '<div id="legalBody">' + s.html + '</div>' +
+        '<div class="state-card" id="legalNoResults" hidden><p><strong>' +
+        esc(t('legal.noResults')) + '</strong></p>' +
+        '<button class="retry-btn" type="button" id="legalClearSearch">' +
+        esc(t('legal.clearSearch')) + '</button></div>';
+    }
+    legalRegion.innerHTML = body;
+    var article = legalRegion.querySelector('article.legal');
+    if (article) groupLegalSections(article);
+    if (s.html) filterLegalSections();
+    bindLegal();
+  }
+  function bindLegal() {
+    var s = legalState;
+    var back = legalRegion.querySelector('#legalBack');
+    if (back) back.addEventListener('click', function () {
+      showView(s.returnTo);
+    });
+    var retry = legalRegion.querySelector('#legalRetry');
+    if (retry) retry.addEventListener('click', function () { loadLegal(); });
+    var search = legalRegion.querySelector('#legalSearch');
+    if (search) search.addEventListener('input', function () {
+      s.query = search.value;
+      filterLegalSections();
+    });
+    var clear = legalRegion.querySelector('#legalClearSearch');
+    if (clear) clear.addEventListener('click', function () {
+      s.query = '';
+      renderLegal();
+      var input = legalRegion.querySelector('#legalSearch');
+      if (input) input.focus();
+    });
+  }
+  document.addEventListener('click', function (event) {
+    var link = event.target && event.target.closest
+      ? event.target.closest('[data-legal-doc]') : null;
+    if (link && LEGAL_DOCS[link.getAttribute('data-legal-doc')]) {
+      event.preventDefault();
+      openLegal(link.getAttribute('data-legal-doc'),
+        link.getAttribute('data-legal-return'));
+      return;
+    }
+    var nav = event.target && event.target.closest
+      ? event.target.closest('#legalRegion [data-view]') : null;
+    if (!nav) return;
+    var view = nav.getAttribute('data-view');
+    if (LEGAL_DOCS[view]) {
+      event.preventDefault();
+      openLegal(view, legalState.returnTo);
+    } else if (view === 'home') {
+      event.preventDefault();
+      showView(legalState.returnTo);
+    }
+    /* trust / account-deletion keep their standalone pages. */
+  });
 
   /* Captain application + hiring queue on the same server.
      The server owns role, document, permission and appointment decisions;
