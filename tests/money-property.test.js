@@ -277,6 +277,10 @@ for (const kind of ['node', 'worker']) {
     for (const [index, c] of cases.entries()) {
       // Top the fixture balance up to the case credit (grant path itself
       // is covered by the coupon suites; here completion is under test).
+      // Fixture only: debt-limit gate is covered by its own suite; keep
+      // this captain able to offer across property cases.
+      s.sqlite.prepare('UPDATE orders SET debt_applied_at=NULL WHERE captain_id=?')
+        .run(captain.user.id);
       balanceCents = c.creditCents;
       s.sqlite.prepare('UPDATE users SET fare_credit_balance=? WHERE id=?')
         .run(egp(balanceCents), customer.user.id);
@@ -337,8 +341,8 @@ for (const kind of ['node', 'worker']) {
       assert.equal(cents(order.fareCreditApplied), appliedCents,
         'credit applies once, capped at the fare');
       assert.equal(cents(order.customerDueTotal),
-        c.purchaseCents + c.fareCents - appliedCents,
-        'customer due = purchase + fare - platform-funded credit');
+        c.purchaseCents + c.fareCents + cents(order.customerFee || 0) - appliedCents,
+        'customer due = purchase + fare + app fee - platform-funded credit');
       assert.ok(order.customerDueTotal >= 0, 'customer due never negative');
 
       const ledger = s.sqlite.prepare(

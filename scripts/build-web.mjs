@@ -237,7 +237,7 @@ function splitAdmin(coreSource) {
 // between markers. Dependencies are explicit; every function declared in
 // the section is exported back to the wrappers below.
 const STAFF_DEPS = [
-  'state', 'ACCOUNTING_ADJUSTMENT_TYPES', 'CAPTAIN_REQUIRED_DOCUMENTS', 'OFFER_VEHICLE_LABELS', 'captainDocumentTypeLabel', 'documentStatusLabel', 'emptyState', 'loadAdminListSections', 'safeImageDataUrl', 'ADMIN_LIST_SECTION_KEYS',
+  'state', 'TERM_HELP', 'ACCOUNTING_ADJUSTMENT_TYPES', 'CAPTAIN_REQUIRED_DOCUMENTS', 'OFFER_VEHICLE_LABELS', 'captainDocumentTypeLabel', 'documentStatusLabel', 'emptyState', 'loadAdminListSections', 'safeImageDataUrl', 'ADMIN_LIST_SECTION_KEYS',
   'POWER_SECTIONS', 'PRIVILEGED_ROLES', 'ROLE_LABELS',
   'SUPPORT_DEFAULT_CAPABILITIES', 'activeSearchChipsHtml', 'adminErrorHtml',
   'api', 'asArray', 'authView', 'canPowerSection', 'currentRoleContext',

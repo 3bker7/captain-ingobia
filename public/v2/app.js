@@ -2599,7 +2599,12 @@
           : '<strong>' + esc(captain.name || t('status.captainIs')) + '</strong>') +
         '<span class="fare-big">' + esc(offer.fare) + ' ' + esc(t('order.currency')) + '</span></div>' +
         '<p class="sub">' + esc(facts.join(' — ')) + '</p>' +
-        (offer.customerTotalBeforeFareCredit && order.type === 'purchase'
+        (offer.customerFeeFreeApplied
+          ? '<p class="sub">' + esc(t('offers.freeFirst')) + '</p>'
+          : offer.customerFee != null
+            ? '<p class="sub">' + esc(t('offers.appFee')) + ': ' +
+              esc(offer.customerFee) + ' ' + esc(t('order.currency')) + '</p>' : '') +
+        (offer.customerTotalBeforeFareCredit != null
           ? '<p class="sub">' + esc(t('offers.total')) + ': ' +
             esc(offer.customerTotalBeforeFareCredit) + ' ' + esc(t('order.currency')) + '</p>' : '') +
         (expired
@@ -2659,6 +2664,17 @@
     }
     html += '<p class="sub">' + esc(t(order.finalFare ? 'status.finalFare' : 'status.yourFare')) +
       ': ' + esc(order.finalFare || order.proposedFare) + ' ' + esc(t('order.currency')) + '</p>';
+    if (order.customerFeeFreeApplied) {
+      html += '<p class="sub">' + esc(t('offers.freeFirst')) + '</p>';
+    } else if (order.customerFee != null) {
+      html += '<p class="sub">' + esc(t('offers.appFee')) + ': ' +
+        esc(order.customerFee) + ' ' + esc(t('order.currency')) +
+        (order.customerFeeEstimated ? ' (' + esc(t('status.appFeeEstimate')) + ')' : '') + '</p>';
+    }
+    if (order.estimatedCustomerTotal != null && order.status !== 'completed') {
+      html += '<p class="sub">' + esc(t('status.totalWithFee')) + ': ' +
+        esc(order.estimatedCustomerTotal) + ' ' + esc(t('order.currency')) + '</p>';
+    }
     if (order.type === 'purchase') {
       html += '<p class="sub">' + esc(t('status.purchaseLimitLine')) + ': ' +
         esc(order.purchaseLimit) + ' ' + esc(t('order.currency')) + '</p>';
@@ -2828,9 +2844,9 @@
       esc(t(s.panelBusy ? 'close.disputeBusy' : 'close.disputeConfirm')) + '</button></div></section>';
   }
   /* Invoice of a finished order, owner only: server numbers as-is.
-     Fare and purchase price stay separate lines; the platform fee is
-     the captain's alone, so its amount never enters the customer
-     total and is not shown here. A missing line says so honestly. */
+     Fare, purchase price and the customer app fee stay separate
+     lines; the captain's own fee never enters the customer total
+     and is not shown here. A missing line says so honestly. */
   function invoiceHtml(order) {
     var s = statusState;
     function amount(v) {
@@ -2863,6 +2879,12 @@
       if (purchase === null) {
         html += '<p class="hint-line">' + esc(t('invoice.purchaseMissing')) + '</p>';
       }
+    }
+    if (order.customerFeeFreeApplied) {
+      html += '<div class="invoice-line"><span>' + esc(t('offers.freeFirst')) +
+        '</span><b>0 ' + esc(t('order.currency')) + '</b></div>';
+    } else if (amount(order.customerFee) !== null) {
+      html += line('offers.appFee', amount(order.customerFee), false);
     }
     if (credit !== null && credit > 0) {
       html += '<div class="invoice-line"><span>' + esc(t('invoice.credit')) +
@@ -7947,6 +7969,7 @@
       '/orders?limit=30').then(function (data) {
         adminState.loading = false;
         adminState.captainOrders = (data && data.orders) || [];
+        adminState.captainDebt = (data && data.captainDebt) || null;
         renderAdmin();
       }).catch(function () {
         adminState.loading = false;
@@ -8196,7 +8219,10 @@
           '<p class="sub">' + esc(t('admin.feeNow')) + ': ' + esc(o.platformFee) +
           ' — ' + esc(t('admin.feeOriginal')) + ': ' + esc(o.standardPlatformFee) +
           ' — ' + esc(t('admin.feeReliefBefore')) + ': ' + esc(p.priorRelief || 0) +
-          '</p><p class="sub">' + esc(formatWhen(o.completedAt || o.createdAt)) + '</p>' +
+          '</p><p class="sub">' + esc(t('admin.orderCustomerFee')) + ': ' +
+          esc(o.customerFee || 0) + ' — ' + esc(t('admin.orderDebtDue')) +
+          ': ' + esc(o.debtDue || 0) + '</p>' +
+          '<p class="sub">' + esc(formatWhen(o.completedAt || o.createdAt)) + '</p>' +
           '<button class="ghost-btn" type="button" data-fee-order="' + esc(o.id) + '">' +
           esc(t('chat.feeDiscount')) + '</button>';
         if (open && hasCap('fees.adjust')) {
@@ -8237,6 +8263,37 @@
         }
         return card + '</div>';
       }).join('');
+    }
+    if (s.captainDebt) {
+      var cDebt = s.captainDebt;
+      html += '<section class="state-card"><h2>' + esc(t('admin.debtTitle')) +
+        '</h2><p><strong>' + esc(t('admin.debtDue')) + ': ' + esc(cDebt.debt) +
+        ' ' + esc(t('order.currency')) + '</strong></p><p class="sub">' +
+        esc(t('admin.debtAccrued')) + ': ' + esc(cDebt.accrued) + ' · ' +
+        esc(t('admin.debtSettled')) + ': ' + esc(cDebt.settled) + ' · ' +
+        esc(t('admin.debtLimit')) + ': ' + esc(cDebt.limit) + '</p>' +
+        (cDebt.blocked ? '<p class="preview-note" role="alert">' +
+          esc(t('admin.debtBlocked')) + '</p>' : '') +
+        (hasCap('accounting.adjust')
+          ? '<label class="field"><span>' + esc(t('admin.debtSettleAmount')) +
+            '</span><input id="adminDebtAmount" type="number" min="0" step="0.01" value="' +
+            esc(s.debtAmount || '') + '"></label>' +
+            '<label class="field"><span>' + esc(t('admin.debtSettleMethod')) +
+            '</span><select id="adminDebtMethod">' +
+            [['cash', 'admin.debtMethodCash'], ['instapay', 'admin.debtMethodInstapay'],
+             ['wallet', 'admin.debtMethodWallet'], ['bank', 'admin.debtMethodBank'],
+             ['other', 'admin.debtMethodOther']].map(function (m) {
+              return '<option value="' + m[0] + '"' +
+                ((s.debtMethod || 'cash') === m[0] ? ' selected' : '') + '>' +
+                esc(t(m[1])) + '</option>';
+            }).join('') + '</select></label>' +
+            '<label class="field"><span>' + esc(t('admin.debtSettleReference')) +
+            '</span><input id="adminDebtReference" maxlength="120" value="' +
+            esc(s.debtReference || '') + '"></label>' +
+            '<button class="big-btn" type="button" id="adminDebtSettle"' +
+            (s.busy ? ' disabled' : '') + '>' +
+            esc(t('admin.debtSettleApply')) + '</button>'
+          : '') + '</section>';
     }
     if (hasCap('fees.exempt') && currentUser.role !== 'support') {
       html += '<section class="state-card"><h2>' + esc(t('admin.grantFree')) + '</h2>' +
@@ -8525,6 +8582,10 @@
       '<p class="hint-line">' + esc(t('admin.historyNote')) + '</p>' +
       '<section class="state-card">' +
       line('admin.acctNetFees', sum.netPlatformFees) +
+      line('work.customerFees', sum.customerFees) +
+      line('admin.acctDebtAccrued', sum.captainDebtAccrued) +
+      line('admin.acctDebtSettled', sum.captainDebtSettled) +
+      line('admin.acctDebtOutstanding', sum.captainDebtOutstanding) +
       line('admin.acctStandardFees', sum.standardPlatformFees) +
       line('admin.acctRelief', sum.feeExemptionRelief) +
       line('admin.acctAdjustments', sum.feeAdjustments) +
@@ -9752,6 +9813,9 @@
     v = elVal('#adminManagerNote'); if (v !== null) adminState.managerNote = v;
     v = elVal('#adminGrantCount'); if (v !== null) adminState.grantCount = v;
     v = elVal('#adminGrantReason'); if (v !== null) adminState.grantReason = v;
+    v = elVal('#adminDebtAmount'); if (v !== null) adminState.debtAmount = v;
+    v = elVal('#adminDebtMethod'); if (v !== null) adminState.debtMethod = v;
+    v = elVal('#adminDebtReference'); if (v !== null) adminState.debtReference = v;
     v = elVal('#adminCapUserSearch'); if (v !== null) adminState.capUserQuery = v;
     v = elVal('#adminCapReason'); if (v !== null) adminState.capReason = v;
     var revoke = adminRegion.querySelector('[data-revoke-reason]');
@@ -9953,6 +10017,47 @@
         }).catch(function () {
           adminState.busy = '';
           adminState.notice = 'admin.grantFailed';
+          renderAdmin();
+        });
+    });
+    var debtBtn = adminRegion.querySelector('#adminDebtSettle');
+    if (debtBtn) debtBtn.addEventListener('click', function () {
+      var amountEl = adminRegion.querySelector('#adminDebtAmount');
+      var methodEl = adminRegion.querySelector('#adminDebtMethod');
+      var refEl = adminRegion.querySelector('#adminDebtReference');
+      adminState.debtAmount = amountEl ? amountEl.value : '';
+      adminState.debtMethod = methodEl ? methodEl.value : 'cash';
+      adminState.debtReference = refEl ? refEl.value : '';
+      if (!(Number(adminState.debtAmount) > 0) || !adminState.captain) {
+        adminState.notice = 'admin.debtSettleFailed';
+        renderAdmin();
+        return;
+      }
+      var body = { amount: Number(adminState.debtAmount),
+        method: adminState.debtMethod, reference: adminState.debtReference };
+      var sig = JSON.stringify(body) + adminState.captain.id;
+      if (!adminState.debtKey || adminState.debtSig !== sig) {
+        adminState.debtKey = newClientKey();
+        adminState.debtSig = sig;
+      }
+      body.idempotencyKey = adminState.debtKey;
+      adminState.busy = 'debt';
+      renderAdmin();
+      api('/api/admin/power/captains/' +
+        encodeURIComponent(adminState.captain.id) + '/debt-settlements',
+        { method: 'POST', body: body }).then(function (data) {
+          adminState.busy = '';
+          adminState.debtKey = '';
+          adminState.debtSig = '';
+          adminState.debtAmount = '';
+          adminState.debtReference = '';
+          if (data && data.captainDebt) adminState.captainDebt = data.captainDebt;
+          adminState.notice = 'admin.debtSettleDone';
+          renderAdmin();
+          loadCaptainOrders();
+        }).catch(function () {
+          adminState.busy = '';
+          adminState.notice = 'admin.debtSettleFailed';
           renderAdmin();
         });
     });
@@ -11144,6 +11249,11 @@
             html += '<p class="sub">' + esc(t('work.moneyRelief')) + ': ' +
               money(period.feeRelief) + '</p>';
           }
+          if (period.customerFees) {
+            html += '<p class="sub">' + esc(t('work.customerFees')) + ': ' +
+              money(period.customerFees) + ' · ' + esc(t('work.debtPeriod')) +
+              ': ' + money(period.debtAccrued || 0) + '</p>';
+          }
           if (period.priorOrderFeeAdjustments) {
             html += '<p class="sub">' + esc(t('work.moneyAdj')) + ': ' +
               money(period.priorOrderFeeAdjustments) + '</p>';
@@ -11151,6 +11261,17 @@
         }
         html += '</div>';
       });
+    }
+    if (s && s.captainDebt) {
+      var debt = s.captainDebt;
+      html += '<div class="work-card"><p><strong>' + esc(t('work.debtTitle')) +
+        ': ' + money(debt.debt) + '</strong></p>' +
+        '<p class="sub">' + esc(t('work.debtAccrued')) + ': ' + money(debt.accrued) +
+        ' · ' + esc(t('work.debtSettled')) + ': ' + money(debt.settled) +
+        ' · ' + esc(t('work.debtLimit')) + ': ' + money(debt.limit) + '</p>' +
+        (debt.blocked ? '<p class="preview-note" role="alert">' +
+          esc(t('work.debtBlocked')) + '</p>' : '') +
+        '<p class="sub">' + esc(t('work.debtNote')) + '</p></div>';
     }
     html += '<div class="work-stats">' +
       workStat((p.freeRemaining != null ? p.freeRemaining : 0) + '/' + (p.freeTotal || 3),

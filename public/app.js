@@ -518,7 +518,7 @@ const state = {
   captainOrderFeeReason: '', captainOrderFeeManagerNote: '', captainOrderFeeConfirm: false,
   captainFeeOrders: [], captainFeeOrdersCaptainId: '', captainFeeOrdersQuery: '',
   captainFeeOrdersCursor: null, captainFeeOrdersHasMore: false, captainFeeOrdersTotal: 0,
-  captainFeeOrdersLoading: false, captainFeeOrdersError: '',
+  captainFeeOrdersLoading: false, captainFeeOrdersError: '', captainDebt: null,
   captainOrderFeePreview: null, captainOrderFeePreviewSignature: '',
   captainOrderFeePreviewLoading: false, captainOrderFeePreviewError: '',
   accountingUserId: '', powerOrderActionType: 'cancel', powerOrderActionOrderId: '',
@@ -2822,8 +2822,8 @@ function shell(content) {
     </header>
     ${connectionBannerHtml()}${state.termHelp ? `<div class="term-help-bar" role="status"><span>${esc(state.termHelp)}</span><button type="button" class="ghost small-btn" data-action="term-help-close" aria-label="قفل الشرح">تمام</button></div>` : ''}
     ${updateBanner()}
-    ${!authScreen && state.view === 'home' ? `<a class="new-look-banner" href="/v2/"><span><b>جرّب الشكل الجديد</b><small>نفس حسابك وطلباتك، بشكل أسهل وأسرع</small></span><span class="new-look-go" aria-hidden="true">افتح ←</span></a>` : ''}
-    ${!authScreen && state.view === 'home' && installPromptEligible() && !onboardingVisible() ? `<div class="install-banner" role="status"><span><b>ثبّت التطبيق</b><small>بيفتح أسرع من موبايلك</small></span><button class="btn small-btn" data-action="install-app">ثبّت</button><button class="ghost small-btn" data-action="dismiss-install" aria-label="تأجيل اقتراح التثبيت">مش دلوقتي</button></div>` : ''}
+    ${!authScreen && state.view === 'home' ? `<a class="new-look-banner" href="/v2/"><span><b>جرّب الشكل الجديد</b><small>نفس حسابك، بشكل أسهل</small></span><span class="new-look-go" aria-hidden="true">افتح ←</span></a>` : ''}
+    ${!authScreen && state.view === 'home' && installPromptEligible() && !onboardingVisible() ? `<div class="install-banner" role="status"><span><b>ثبّت التطبيق</b><small>يفتح أسرع</small></span><button class="btn small-btn" data-action="install-app">ثبّت</button><button class="ghost small-btn" data-action="dismiss-install" aria-label="تأجيل اقتراح التثبيت">مش دلوقتي</button></div>` : ''}
     <main class="wrap ${authScreen ? 'auth-main' : ''}" id="main-content" tabindex="-1">${content}
       ${authScreen ? '' : `<footer class="site-footer"><nav aria-label="روابط مهمة">
         <a href="/privacy" data-view="privacy">سياسة الخصوصية</a>
@@ -2841,36 +2841,20 @@ function shell(content) {
 // Plain-Arabic glossary: every hard term gets a short «؟» explanation
 // (owner order 2026-12-31: complex terms with no ?). Tap shows one line.
 const TERM_HELP = {
-  'رسوم المنصة': 'مبلغ صغير يدفعه الكابتن للمنصة بعد طلب ناجح، مش العميل.',
-  'نقاط التفاوض': 'كل كابتن له 3 محاولات سعر مجانًا في اليوم، وبعدها النقطة بـ5 جنيه.',
-  'صلاحية': 'إذن لشخص من الفريق يعمل حاجة معينة بس.',
-  'صلاحيات الفريق': 'مين من الفريق يقدر يعمل إيه، ولمدة قد إيه.',
-  'حظر': 'منع حساب من الاستخدام لمدة محددة أو نهائيًا بسبب مخالفة.',
-  'تصعيد': 'نقل المشكلة لمدير أعلى لو الدعم مقدرش يحلها.',
-  'إسناد': 'توجيه المحادثة لموظف دعم معين يتابعها.',
-  'اعتماد': 'قبول الكابتن بعد مراجعة مستنداته عشان يستقبل طلبات.',
-  'مطابقة': 'التأكد إن الأرقام المسجلة زي اللي حصل فعلًا.',
-  'حالة النظام والمخطط': 'هل الخدمة شغالة وقاعدة البيانات سليمة ولا فيه نقص.',
-  'إيقاف جزئي وقت الحوادث': 'زر طوارئ يوقف جزء من الخدمة مؤقتًا وقت مشكلة كبيرة.',
-  'التشغيل اليومي': 'أرقام النهارده: طلبات وشكاوى وانتظار.',
-  'ثقتي': 'نقاط من طلبات حقيقية وتقييمات، ما بتتشريش.',
-  'الكوبونات': 'خصومات أو إعفاءات يعملها المدير أو المطور بس.',
-  'إدارة المحادثة': 'أدوات الدعم: حل، حظر مؤقت، أو تصعيد لمدير.',
-  'أقسام الإدارة': 'كل أدوات المدير في مكان واحد، ابحث بالفعل اللي عاوزه.',
-  'حسابات الناس': 'ابحث عن عميل أو كابتن وكلّمه أو عدّل حسابه.',
-  'مشكلة في طلب': 'اختر طلبًا وبعدين إلغاء أو تغيير كابتن أو تخفيض رسوم.',
-  'فلوس وحركات': 'كل حركة فلوس مسجلة وما بتتمسحش.',
-  'إعفاءات الكباتن': 'إعفاء كابتن من رسوم المنصة أو تخفيضها.',
-  'مين يقدر يعمل إيه': 'صلاحيات كل واحد في الفريق ولمدة قد إيه.',
-  'طلبات توظيف كابتن': 'ناس قدمت تبقى كباتن ومستنية مراجعة صورها وبياناتها.',
-  'كل الطلبات': 'طلبات كل العملاء والكباتن، مش طلباتك أنت بس.',
-  'ملف الكابتن': 'صفحة الكابتن العامة: طلباته وتقييمات الناس له.',
-  'أعلى رتبة': 'أعلى مستوى نشاط وصله الكابتن قبل كده.',
-  'صورتك اللي الناس تشوفها': 'اختار صورتك الحقيقية تظهر للناس ولا تفضل مخفية.',
-  'الأفاتار': 'صورة كرتونية تختارها، بتظهر بدل صورتك لو خفيتها.',
-  'صافيك': 'اللي يفضل لك من الأجرة بعد رسوم المنصة.',
-  'قرارك': 'الخطوة اللي مستنية اختيارك دلوقتي.',
-  'مستندات التحقق المطلوبة': 'صور لازم ترفعها عشان الإدارة تتأكد إنك صاحب الحساب.',
+  'رسوم المنصة': 'رسوم كابتن حسب أجرته + رسم تطبيق عميل: أول 3 مكتملة صفر، ثم تحت 200 صفر، 200–300 خمسة، فوق 300 نسبة 2.5٪. الكابتن يوردها.',
+  'نقاط التفاوض': '3 محاولات سعر مجانًا يوميًا، وبعدها النقطة بـ5 جنيه.',
+  'حظر': 'منع حساب لمدة أو نهائيًا لمخالفة.',
+  'اعتماد': 'قبول الكابتن بعد مراجعة مستنداته.',
+  'ثقتي': 'نقاط طلبات حقيقية، ما بتتشريش.',
+  'الكوبونات': 'خصومات يعملها المدير/المطور بس.',
+  'كل الطلبات': 'طلبات الكل، مش طلباتك بس.',
+  'ملف الكابتن': 'طلباته وتقييمات الناس له.',
+  'أعلى رتبة': 'أعلى نشاط وصله قبل كده.',
+  'صورتك اللي الناس تشوفها': 'تظهر للناس ولا مخفية؟',
+  'الأفاتار': 'صورة كرتونية بدل صورتك.',
+  'صافيك': 'أجرتك بعد الرسوم.',
+  'قرارك': 'خطوة مستنية اختيارك.',
+  'مستندات التحقق المطلوبة': 'صور تثبت إنك صاحب الحساب.',
 };
 function helpBtn(term) {
   const text = TERM_HELP[term];
@@ -3549,7 +3533,7 @@ function createOrderView() {
         <div class="step-group"><h2 class="step-group-title"><span>1</span> الملخص</h2>${reviewSummary(d)}</div>
         <div class="step-group"><h2 class="step-group-title"><span>2</span> الأجرة</h2>
         <div class="total-box"><span>الأجرة المعروضة</span><b id="order-total">${egp(fare)}</b></div>
-        <div class="assure">${icon('shield')}<span>دي أجرتك المعروضة للكباتن، مش نهائية: الكابتن يقبلها أو يفاوض، والأجرة بتثبت بس لما تختار عرض. مفيش رسوم إضافية على العميل.</span></div>
+        <div class="assure">${icon('shield')}<span>دي أجرتك المعروضة للكباتن، مش نهائية: الأجرة بتثبت بس لما تختار عرض. أول 3 طلبات مكتملة من غير رسوم تطبيق.</span></div>
         <p class="one-line">راجع رقم لوحة السيارة واسم الكابتن قبل الركوب.</p></div>
         <div class="step-group"><h2 class="step-group-title"><span>3</span> مين ينفّذ</h2>
         ${captainPreferenceChoice(d)}
@@ -3562,7 +3546,7 @@ function createOrderView() {
         ${fareField}
         <div class="total-box"><span>${isPurchase ? 'أعلى إجمالي من غير موافقة جديدة' : 'أجرة التوصيل'}</span><b id="order-total">${isPurchase ? (hasPurchaseEstimate ? egp(purchase + fare) : 'لسه ناقص حد المشتريات') : egp(fare)}</b></div>
         <p class="one-line" id="total-note">${isPurchase ? (hasPurchaseEstimate ? 'حد المشتريات + أجرة الكابتن. السعر الفعلي ممكن يقل، وأي زيادة محتاجة موافقتك قبل الشراء.' : 'الإجمالي هيظهر بعد ما تكتب حد المشتريات.') : 'الإجمالي أجرة التوصيل فقط.'}</p>
-        <div class="assure">${icon('shield')}<span>الأجرة التي تحددها هي التي تدفعها. الرسوم على الكابتن فقط، وتُحسب بعد اكتمال الطلب.</span></div></div>
+        <div class="assure">${icon('shield')}<span>أول 3 من غير رسوم تطبيق. بعدها: تحت 200 صفر، 200–300 خمسة، فوق 300 نسبة 2.5٪.</span></div></div>
         <div class="step-group"><h2 class="step-group-title"><span>2</span> مين ينفّذ</h2>
         ${captainPreferenceChoice(d)}
         ${phoneField}</div>
@@ -3995,9 +3979,12 @@ function offerCard(order, offer) {
   const totalLabel = order.type === 'purchase'
     ? 'أعلى إجمالي قبل موافقة جديدة'
     : 'إجمالي الأجرة';
+  const feeText = offer.customerFeeFreeApplied
+    ? 'أول 3 طلبات من غير رسوم تطبيق'
+    : `رسوم تطبيق ${egp(offer.customerFee || 0)}`;
   const totalBreakdown = order.type === 'purchase'
-    ? `حد المشتريات ${egp(purchaseLimit)} + أجرة الكابتن ${egp(offer.fare)}`
-    : 'أجرة فقط، من غير قيمة مشتريات';
+    ? `حد المشتريات ${egp(purchaseLimit)} + أجرة الكابتن ${egp(offer.fare)} + ${feeText}`
+    : `أجرة الكابتن ${egp(offer.fare)} + ${feeText}`;
   const captainId = offer.captainId || offer.captain?.id || '';
   return `<article class="offer-card ${expired ? 'expired' : ''}" aria-label="عرض ${esc(offer.captain?.name || 'كابتن')}، ${esc(vehicle)}، التقييم ${esc(rating)}، الأجرة ${esc(egp(offer.fare))}، ${esc(totalLabel)} ${esc(egp(total))}، ${esc(expiry)}">
     <div class="captain-line">${captainId ? `<button type="button" class="captain-open" data-action="captain-profile-open" data-id="${esc(captainId)}" aria-label="شوف ملف الكابتن ${esc(offer.captain?.name || 'كابتن')}">
@@ -4257,6 +4244,7 @@ function orderCard(order, context = 'mine') {
       <div><small>أجرة الكابتن</small><b>${egp(order.finalFare || order.proposedFare)}</b><small>${order.finalFare ? 'نهائية' : 'مقترحة'}</small></div>
       <div class="total"><small>الإجمالي</small><b>${egp(order.customerDueTotal ?? ((order.finalPurchaseAmount ?? order.authorizedPurchaseLimit ?? order.purchaseLimit ?? order.purchaseEstimate) + (order.finalFare || order.proposedFare)))}</b><small>${order.fareCreditApplied ? `بعد رصيد كوبون ${egp(order.fareCreditApplied)} من المنصة` : order.finalPurchaseAmount !== null && order.finalPurchaseAmount !== undefined ? 'حالي' : 'أعلى إجمالي من غير موافقة جديدة'}</small></div>
     </div>`}
+    ${order.customerFee !== null && order.customerFee !== undefined && order.status !== 'cancelled' ? `<p class="one-line">${order.customerFeeFreeApplied ? 'أول 3 طلبات من غير رسوم تطبيق.' : `رسوم التطبيق ${egp(order.customerFee)}${order.customerFeeEstimated ? ' (تقديرية، تثبت على الفعلي)' : ''} في الإجمالي، والكابتن يوردها.`}</p>` : ''}
     ${stageStepper(order)}
     ${staleWaitingHtml(order)}${orderUpdatedHtml(order)}${promisedMinutesHtml(order)}${unknownOrderStatusHtml(order)}${cancellationHtml(order)}
     ${customerApprovalTrackingHtml(order)}${orderProblemLine(order)}
@@ -4272,7 +4260,7 @@ function orderCard(order, context = 'mine') {
     ${isAssignedCaptain ? captainActions(order) : ''}
     ${isCustomer ? customerActions(order) : ''}
     ${order.status === 'completed' && (isCustomer || isAssignedCaptain) ? ratingComplaintForms(order) : ''}
-    ${order.status === 'completed' && isAssignedCaptain ? `<p class="one-line">أجرتك ${egp(order.finalFare || 0)} · رسوم قياسية ${egp(order.standardPlatformFee ?? order.platformFee ?? 0)}${Number(order.standardPlatformFee ?? order.platformFee ?? 0) > Number(order.platformFee || 0) ? ` · إعفاء/تخفيض ${egp(Number(order.standardPlatformFee) - Number(order.platformFee || 0))}` : ''} · رسوم محصلة ${egp(order.platformFee || 0)} · <b>صافي أرباحك ${egp(Number(order.finalFare || 0) - Number(order.platformFee || 0))}</b>.${order.fareCreditApplied ? ` رصيد كوبون العميل ${egp(order.fareCreditApplied)} تحملته المنصة ومش مخصوم من أجرتك.` : ''}</p>` : ''}
+    ${order.status === 'completed' && isAssignedCaptain ? `<p class="one-line">أجرتك ${egp(order.finalFare || 0)} · رسوم قياسية ${egp(order.standardPlatformFee ?? order.platformFee ?? 0)}${Number(order.standardPlatformFee ?? order.platformFee ?? 0) > Number(order.platformFee || 0) ? ` · إعفاء/تخفيض ${egp(Number(order.standardPlatformFee) - Number(order.platformFee || 0))}` : ''} · رسوم محصلة ${egp(order.platformFee || 0)} · رسوم تطبيق العميل ${egp(order.customerFee || 0)} · <b>صافي أرباحك ${egp(Number(order.finalFare || 0) - Number(order.platformFee || 0))}</b> · عليك توريد ${egp(order.captainDebtDue ?? (Number(order.platformFee || 0) + Number(order.customerFee || 0)))} لانجوبيا من الطلب ده.${order.fareCreditApplied ? ` رصيد كوبون العميل ${egp(order.fareCreditApplied)} تحملته المنصة ومش مخصوم من أجرتك.` : ''}</p>` : ''}
     ${['completed', 'cancelled'].includes(order.status) && isCustomer ? `<button class="btn light wide reorder-btn" data-action="reorder" data-order="${esc(order.id)}">${icon('repeat')} اطلب تاني</button><p class="one-line reorder-note">هنفتح مراجعة الموقع والسعر الأول؛ الأجرة وحد المشتريات وتأكيد الدبوس وبيانات الراكب أو المستلم مش هيتنقلوا.</p>` : ''}
   </article>`;
 }
@@ -4445,6 +4433,7 @@ function pointsView() {
     ${state.myOrdersError ? `<div class="notice-card compact" role="alert"><b>أرباحك ما اتحدّثتش</b><p>${esc(state.myOrdersError)}</p><button type="button" class="btn light small-btn" data-action="orders-refresh">حاول تاني</button></div>` : ''}
     <section class="earnings-card"><small>صافي الطلبات المكتملة${state.myOrdersError && summary ? ' (آخر أرقام وصلتنا)' : ''}</small><b>${summary ? egp(summary.netEarnings) : '—'}</b>
       ${summary ? `<div><span>أجور ${egp(gross)}</span><span>رسوم قياسية ${egp(summary.standardPlatformFees ?? fees)}</span><span>إعفاء/تخفيض رسوم ${egp(summary.feeRelief ?? 0)}</span><span>رسوم محصلة ${egp(fees)}</span><span>${completedCount} طلب</span></div>` : '<div><span>مش قادرين نجيب أرباحك دلوقتي</span></div>'}</section>
+    ${summary?.captainDebt ? `<section class="earnings-card"><small>اللي عليك لانجوبيا</small><b>${egp(summary.captainDebt.debt)}</b><div><span>اتجمع ${egp(summary.captainDebt.accrued)}</span><span>سددت ${egp(summary.captainDebt.settled)}</span><span>الحد ${egp(summary.captainDebt.limit)}</span></div>${summary.captainDebt.blocked ? '<p role="alert">عديت الحد: مفيش طلبات جديدة لحد السداد، والجاري يكمل.</p>' : '<p>سدد عشان تكمل استلام طلبات.</p>'}</section>` : ''}
     ${summary?.fareCreditApplied ? `<p class="one-line">رصيد كوبونات العملاء في طلباتك المكتملة ${egp(summary.fareCreditApplied)}؛ ده مبلغ تحملته المنصة ومش مخصوم من أجرتك ولا من صافيك.</p>` : ''}
     ${summary && !completedCount ? '<p class="one-line">لسه مفيش أرباح — أول ما تخلّص طلب، صافيّه هيظهر هنا بعد رسوم المنصة.</p>' : ''}
     <p class="one-line">الصافي ده سجل طلباتك المكتملة بعد رسوم المنصة، ومش وعد بموعد تحويل أو سحب.</p>
@@ -4473,7 +4462,7 @@ function pointsView() {
     <section class="form-card"><h2>رسوم المنصة</h2>
       ${(state.config?.feeTiers || []).map((t) => `<div class="fee-line"><span>أجرة ${t.minFare}–${t.maxFare ?? 'أكتر'} ج</span><b>${t.fee === 0 ? 'إعفاء' : egp(t.fee)}</b></div>`).join('')}
       ${feeTierAbove200() ? '' : '<p class="one-line"><b>أجرة 201 ج:</b> مش مغطاة بشريحة رسوم حاليًا، فالأجرة فوق 200 مش هتتقبل إلا لو الشريحة المعلنة بتغطيها.</p>'}
-      <p class="one-line">الرسوم من أجرتك بس، وبعد ما الطلب يخلص. رصيد كوبون العميل تتحمله المنصة ولا ينقص أجرتك.</p></section>`;
+      <p class="one-line">رسومك + رسم العميل مديونية عليك. أول 3 طلبات للعميل من غير رسوم تطبيق. كوبون العميل على المنصة ومش مخصوم من أجرتك.</p></section>`;
 }
 function rankingsView() {
   const captains = Array.isArray(state.rankings) ? state.rankings.slice(0, 100) : null;
@@ -5847,6 +5836,24 @@ const ACCOUNTING_ADJUSTMENT_TYPES = [
   ['reversal', 'عكس قيد أصلي'],
 ];
 // __LAZY_STAFF_START__
+Object.assign(TERM_HELP || {}, {
+  'صلاحية': 'إذن لشخص من الفريق يعمل حاجة معينة بس.',
+  'صلاحيات الفريق': 'مين من الفريق يقدر يعمل إيه، ولمدة قد إيه.',
+  'تصعيد': 'نقل المشكلة لمدير أعلى لو الدعم مقدرش يحلها.',
+  'إسناد': 'توجيه المحادثة لموظف دعم معين يتابعها.',
+  'مطابقة': 'التأكد إن الأرقام المسجلة زي اللي حصل فعلًا.',
+  'حالة النظام والمخطط': 'هل الخدمة شغالة وقاعدة البيانات سليمة ولا فيه نقص.',
+  'إيقاف جزئي وقت الحوادث': 'زر طوارئ يوقف جزء من الخدمة مؤقتًا وقت مشكلة كبيرة.',
+  'التشغيل اليومي': 'أرقام النهارده: طلبات وشكاوى وانتظار.',
+  'إدارة المحادثة': 'أدوات الدعم: حل، حظر مؤقت، أو تصعيد لمدير.',
+  'أقسام الإدارة': 'كل أدوات المدير في مكان واحد، ابحث بالفعل اللي عاوزه.',
+  'حسابات الناس': 'ابحث عن عميل أو كابتن وكلّمه أو عدّل حسابه.',
+  'مشكلة في طلب': 'اختر طلبًا وبعدين إلغاء أو تغيير كابتن أو تخفيض رسوم.',
+  'فلوس وحركات': 'كل حركة فلوس مسجلة وما بتتمسحش.',
+  'إعفاءات الكباتن': 'إعفاء كابتن من رسوم المنصة أو تخفيضها.',
+  'مين يقدر يعمل إيه': 'صلاحيات كل واحد في الفريق ولمدة قد إيه.',
+  'طلبات توظيف كابتن': 'ناس قدمت تبقى كباتن ومستنية مراجعة صورها وبياناتها.',
+});
 async function loadPowerOverview({ silent = false, section = null } = {}) {
   const roleContext = currentRoleContext();
   if (!silent) { state.powerLoading = true; if (state.view === 'admin') render(false); }
@@ -6078,6 +6085,8 @@ function powerSummaryCards(summary) {
     users: 'كل المستخدمين', customers: 'عملاء', captains: 'كباتن', orders: 'طلبات', completedOrders: 'طلبات خلصت',
     openThreads: 'محادثات مفتوحة', waitingSupportThreads: 'محادثات مستنية رد', supportThreads: 'محادثات دعم', openComplaints: 'شكاوى مفتوحة',
     platformFees: 'رسوم محصلة', fees: 'رسوم', totalFees: 'إجمالي الرسوم', refunds: 'استردادات',
+    customerFees: 'رسوم تطبيق العميل', captainDebtAccrued: 'مديونية كباتن اتجمعت',
+    captainDebtSettled: 'مديونية كباتن اتسددت', captainDebtOutstanding: 'مديونية كباتن باقية',
     exemptions: 'إعفاءات نشطة', activeExemptions: 'إعفاءات نشطة', adjustments: 'تسويات', balance: 'الرصيد',
     revenue: 'الإيراد', pendingCaptains: 'تحقق مستني', bannedUsers: 'حسابات محظورة', activeSessions: 'جلسات نشطة',
     exemptionsGranted: 'إعفاءات ممنوحة', exemptionsRevoked: 'إعفاءات ملغاة', adjustmentsTotal: 'إجمالي التسويات',
@@ -7008,6 +7017,7 @@ async function loadCaptainFeeOrders({ append = false } = {}) {
         ...incoming.filter((order) => !seen.has(order.id))];
     } else state.captainFeeOrders = incoming;
     state.captainFeeOrdersTotal = Number(data.total ?? data.pagination?.total ?? state.captainFeeOrders.length);
+    if (data.captainDebt) state.captainDebt = data.captainDebt;
     state.captainFeeOrdersCursor = data.pagination?.nextCursor || null;
     state.captainFeeOrdersHasMore = Boolean(data.pagination?.hasMore);
     return true;
@@ -7238,8 +7248,45 @@ function powerExemptionsHtml() {
         <button type="button" class="btn" data-action="captain-order-fee-confirm">أيوه، عدّل الرسوم</button></div></div>`
         : `<button type="button" class="btn wide" data-action="captain-order-fee-review" ${captainOrderFeePreviewReady(selectedOrder) ? '' : 'disabled aria-disabled="true"'}>${state.captainOrderFeePreviewLoading ? 'بنحسب…' : 'راجع تعديل الرسوم'}</button>`}
       ` : '<p class="one-line">تعديل رسوم طلب معين مش متاح لصلاحيات حسابك.</p>'}
+    </section>
+    <section class="admin-step" id="captain-debt"><h3><span>5</span> مديونية الكابتن لانجوبيا</h3>
+      ${state.captainDebt ? `<p class="one-line">عليه <b>${egp(state.captainDebt.debt)}</b> (اتجمع ${egp(state.captainDebt.accrued)}: رسومه ${egp(state.captainDebt.captainFees)} + رسوم تطبيق ${egp(state.captainDebt.customerFees)}، وسدد ${egp(state.captainDebt.settled)}). حد الإيقاف ${egp(state.captainDebt.limit)}${state.captainDebt.blocked ? ' — عدى الحد، فمش هيستقبل طلبات جديدة لحد السداد، وطلبه الجاري يكمل.' : '.'}${state.captainDebt.lastSettlementAt ? ` آخر سداد ${formatDateTime(state.captainDebt.lastSettlementAt)}.` : ''}</p>` : '<p class="one-line">بنحمّل مديونية الكابتن…</p>'}
+      ${hasAnyCapability(['accounting.adjust']) ? `
+      <label for="captain-debt-amount">مبلغ السداد بالجنيه</label>
+      <input id="captain-debt-amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="مثال: 50">
+      <label for="captain-debt-method">طريقة السداد</label>
+      <select id="captain-debt-method">
+        <option value="cash">كاش</option><option value="instapay">إنستاباي</option>
+        <option value="wallet">محفظة</option><option value="bank">تحويل بنكي</option>
+        <option value="other">طريقة تانية</option>
+      </select>
+      <label for="captain-debt-reference">مرجع العملية (اختياري)</label>
+      <input id="captain-debt-reference" maxlength="120" autocomplete="off" placeholder="رقم عملية التحويل بس">
+      <button type="button" class="btn wide" data-action="captain-debt-settle-confirm">سجّل السداد</button>
+      <p class="one-line">السداد بيتسجل بتاريخه في كشف الحساب وبيقلل المديونية، ومش بيتمسح.</p>`
+      : '<p class="one-line">تسجيل السداد محتاج صلاحية التسويات المحاسبية.</p>'}
     </section>` : ''}
   </section>`;
+}
+async function executeCaptainDebtSettlement() {
+  const captain = selectedCaptainFeeUser();
+  if (!captain) { toast('اختار الكابتن الأول'); return; }
+  const amount = Number(document.getElementById('captain-debt-amount')?.value || 0);
+  if (!(amount > 0)) { toast('اكتب مبلغ سداد أكبر من صفر'); return; }
+  try {
+    const data = await api(`/api/admin/power/captains/${encodeURIComponent(captain.id)}/debt-settlements`, {
+      method: 'POST',
+      body: { amount, method: document.getElementById('captain-debt-method')?.value || 'other',
+        reference: document.getElementById('captain-debt-reference')?.value || '',
+        idempotencyKey: idempotencyKey() },
+    });
+    state.captainDebt = data.captainDebt || state.captainDebt;
+    state.captainFeeMessage = `اتسجل سداد ${egp(amount)}. اللي على الكابتن دلوقتي ${egp(state.captainDebt?.debt || 0)}.`;
+    toast('اتسجل السداد');
+  } catch (error) {
+    state.captainFeeMessage = `السداد ما اتسجلش: ${friendlyErrorMessage(error, 'تعذر تسجيل السداد.')}`;
+  }
+  render(false);
 }
 async function refreshCaptainFeeData() {
   await loadPowerOverview({ silent: true, section: 'exemptions' }).catch(() => {});
@@ -7752,8 +7799,8 @@ function legacyAdminView() {
 // __LAZY_LEGAL_START__
 const LEGAL_DOCUMENT_FALLBACK = {
   privacy: { version: '2026-12-31.1', updatedAt: '2026-12-31' },
-  customerTerms: { version: '2026-12-31.4', updatedAt: '2026-12-31' },
-  captainGuide: { version: '2026-12-31.4', updatedAt: '2026-12-31' },
+  customerTerms: { version: '2027-01-02.1', updatedAt: '2027-01-02' },
+  captainGuide: { version: '2027-01-02.1', updatedAt: '2027-01-02' },
 };
 function legalShell(title, body, updated = '30 ديسمبر 2026') {
   const current = (view) => state.view === view ? ' aria-current="page"' : '';
@@ -7857,11 +7904,11 @@ function customerTermsView() {
     <h2>العروض والتفاوض</h2>
     <p>قد يقبل الكابتن الأجرة المقترحة مباشرة أو يقدم عرض تفاوض بأجرة مختلفة. لا يثبت الكابتن ولا الأجرة إلا بعد اختيار العميل للعرض. لا تتغير الأجرة المتفق عليها بعد الاختيار دون موافقة موثقة جديدة من العميل.</p>
     <h2>حد مبلغ المشتريات والأجرة</h2>
-    <p>حد مبلغ المشتريات هو أعلى مبلغ يأذن العميل للكابتن بالشراء به دون موافقة جديدة، وأجرة الكابتن تخص خدمة الشراء والتوصيل بصورة منفصلة. الإجمالي الظاهر قبل إرسال الطلب هو حد المشتريات مضافًا إلى الأجرة، وقد يقل السعر النهائي. لا تضمن انجوبيا سعر الغرض أو توفره في المكان الذي اختاره العميل. رسوم منصة انجوبيا تُحسب من أجرة الكابتن وتتحملها أجرة الكابتن، ولا تُضاف كرسم منصة مستقل على العميل. رصيد أجرة الكوبون، عند توفره، تتحمله المنصة ويُطبق عند اكتمال الطلب حتى قيمة الأجرة، ولا يقلل أجرة الكابتن المتفق عليها، ولا يُستهلك عند إلغاء الطلب.</p>
+    <p>حد مبلغ المشتريات هو أعلى مبلغ يأذن العميل للكابتن بالشراء به دون موافقة جديدة، وأجرة الكابتن تخص خدمة الشراء والتوصيل بصورة منفصلة. الإجمالي الظاهر قبل إرسال الطلب هو حد المشتريات مضافًا إلى الأجرة ورسوم التطبيق التقديرية، وقد يقل السعر النهائي. لا تضمن انجوبيا سعر الغرض أو توفره في المكان الذي اختاره العميل. أول 3 طلبات مكتملة للعميل من غير رسوم تطبيق، فيدفع أجرة الكابتن وسعر الحاجة فقط. ومن الطلب الرابع المكتمل: رسوم التطبيق صفر إذا كان مجموع الأجرة النهائية وسعر الحاجة الفعلي أقل من 200 جنيه، و5 جنيهات إذا كان من 200 إلى 300 جنيه شاملًا، و2.5٪ من المجموع إذا زاد عن 300 جنيه. تظهر الرسوم تقديرية قبل البدء على أساس الحد المتوقع، وتثبت عند الإكمال على السعر الفعلي، ويأخذ الكابتن المبلغ كله ويورد رسوم التطبيق لانجوبيا. رسوم الكابتن الخاصة به منفصلة وتتحملها أجرته. رصيد أجرة الكوبون، عند توفره، تتحمله المنصة ويُطبق عند اكتمال الطلب حتى قيمة الأجرة، ولا يقلل أجرة الكابتن المتفق عليها، ولا يُستهلك عند إلغاء الطلب.</p>
     <h2>فرق السعر والبدائل</h2>
     <p>إذا وجد الكابتن سعرًا أعلى من حد العميل أو لم يتوفر الغرض واقترح بديلًا، يعرض السعر المقترح والفرق أو البديل على العميل وينتظر موافقته المسجلة قبل الشراء. الموافقة تأذن بالشراء حتى السعر المقترح ولا تعني أن الشراء تم؛ وبعد الشراء يسجل الكابتن السعر النهائي ويرفع صورة الفاتورة عند توفرها. إذا رفض العميل، لا يشتري الكابتن بالسعر أو البديل المرفوض ولا يدخل المبلغ المرفوض في إجمالي العميل. أي زيادة أخرى فوق الحد المعتمد تحتاج موافقة جديدة.</p>
     <h2>المشاوير والسلامة</h2>
-    <p>قبل الركوب، تحقق من اسم الكابتن وبيانات السيارة ورقم اللوحة الظاهرة في الطلب. التزم بعدد الركاب المعلن وبقواعد المرور والسلامة، ولا تطلب من الكابتن مخالفة القانون أو القيادة بصورة خطرة. أجرة المشوار هي الأجرة المتفق عليها في الطلب، ورسوم المنصة تُحسب منها وتتحملها أجرة الكابتن دون رسم منصة مستقل على العميل. أي تغيير جوهري في الوجهة أو محطات التوقف يحتاج اتفاقًا موثقًا جديدًا قبل تنفيذه.</p>
+    <p>قبل الركوب، تحقق من اسم الكابتن وبيانات السيارة ورقم اللوحة الظاهرة في الطلب. التزم بعدد الركاب المعلن وبقواعد المرور والسلامة، ولا تطلب من الكابتن مخالفة القانون أو القيادة بصورة خطرة. أجرة المشوار هي الأجرة المتفق عليها في الطلب. أول 3 طلبات مكتملة للعميل من غير رسوم تطبيق، ومن الطلب الرابع تُحسب رسوم التطبيق على الأجرة وحدها بالقانون المعلن أعلاه وتظهر في الإجمالي، ويأخذها الكابتن ويوردها لانجوبيا، بينما رسوم الكابتن الخاصة تتحملها أجرته. أي تغيير جوهري في الوجهة أو محطات التوقف يحتاج اتفاقًا موثقًا جديدًا قبل تنفيذه.</p>
     <h2>الاستلام والتأكيد</h2>
     <p>عند وصول الكابتن يظهر لصاحب الطلب كود تأكيد من 4 أرقام صالح لمدة 30 دقيقة. لا تعطِ الكود للكابتن إلا بعد استلام الغرض أو الوصول في المشوار، لأن إدخال الكابتن للكود ينهي الطلب. يمكن طلب كود جديد فيبطل القديم. خمس محاولات خاطئة تقفل الكود وتحتاج مراجعة الدعم، ويمكنك طلب مراجعة الدعم من الطلب إذا تعذر الإكمال بالكود. إذا وجدت مشكلة، افتح شكوى أو نزاعًا من الطلب وبيّن سببها بدقة.</p>
     <h2>اختيار نوع الكابتن</h2>
@@ -7890,7 +7937,7 @@ function customerTermsView() {
     <p>تظهر ثقة الكابتن وشاراتها وشرح عواملها قبل اختيار عرضه، وتظهر ثقة العميل للكابتن قبل قبول الطلب أو التفاوض عليه. تعتمد الثقة على طلبات مكتملة وتقييم وإلغاء ووقت وتحقق ووقائع مثبتة فقط، ولا تُشترى ولا يرفعها شراء نقاط التفاوض. الحساب الجديد يظهر بلا نقاط حتى يكمل 3 طلبات حقيقية. الشكوى وحدها لا تخفض الثقة؛ فإذا ثبتت واقعة بعد مراجعة الإدارة، قد يوضع الحساب تحت متابعة مؤقتة مع قيد متناسب، مثل حد لقيمة المشتريات أو إيقاف مؤقت للطلبات في الوقائع الخطيرة كالسرقة أو الاحتيال أو السلامة.</p>
     <h2>مسؤوليات العميل</h2>
     <p>يتحمل العميل صحة بياناته وتعليماته وعناوينه، وتوفره للرد أثناء التنفيذ، وسداد قيمة المشتريات المعتمدة أو أجرة المشوار، وأجرة الكابتن المتفق عليها بالوسيلة المتاحة في انجوبيا أو عند التسليم بحسب ما يظهر في الطلب.</p>
-    `, '31 ديسمبر 2026');
+    `, '2 يناير 2027');
 }
 function captainGuideView() {
   return legalShell('دليل الكباتن', `
@@ -7925,6 +7972,8 @@ function captainGuideView() {
       <li>رصيد أجرة الكوبون تتحمله المنصة ولا يقلل أجرتك ولا يغيّر رسوم المنصة المحسوبة من الأجرة.</li>
       <li>تُحسب الرسوم من أجرة الكابتن أو أجرة المشوار فقط، لا من قيمة المشتريات، وتُسجل بعد اكتمال الطلب بنجاح.</li>
       <li>لا تُفعّل أجرة أعلى من النطاقات المعلنة قبل إعلان رسومها داخل انجوبيا.</li>
+      <li>رسوم تطبيق العميل: أول 3 طلبات مكتملة للعميل من غير رسوم تطبيق، ومن الطلب الرابع صفر تحت 200 جنيه لمجموع الأجرة وسعر الحاجة الفعلي، و5 جنيهات من 200 إلى 300 جنيه، و2.5٪ فوق 300 جنيه. أنت تأخذ المبلغ كله من العميل.</li>
+      <li>مديونيتك لانجوبيا تزيد عند إكمال كل طلب برسومك الخاصة مضافًا إليها رسوم تطبيق العميل، مرة واحدة لكل طلب، وتظهر لك في «فلوسك» وللإدارة. لازم تسددها بالطريقة والموعد المعلنين من الإدارة؛ وإذا تجاوزت حد المديونية المعلن يتوقف استقبالك وقبولك لطلبات جديدة حتى السداد، دون إيقاف طلب جارٍ.</li>
     </ul>
     <h2>6. تنفيذ الطلب</h2>
     <ol>
@@ -7964,7 +8013,7 @@ function captainGuideView() {
       <li>افتح شكوى من الطلب عند حدوث مشكلة، واذكر الوقائع بدقة.</li>
       <li>قد يؤدي الاحتيال أو الإساءة أو تكرار الإلغاء غير المبرر إلى إيقاف الحساب.</li>
     </ul>
-    `, '31 ديسمبر 2026');
+    `, '2 يناير 2027');
 }
 
 function trustView() {
@@ -9303,6 +9352,7 @@ document.addEventListener('click', async (event) => {
     }
     if (action === 'captain-order-fee-confirm-cancel') { state.captainOrderFeeConfirm = false; render(false); return; }
     if (action === 'captain-order-fee-confirm') { button.disabled = true; await executeCaptainOrderFee(); return; }
+    if (action === 'captain-debt-settle-confirm') { button.disabled = true; await executeCaptainDebtSettlement(); return; }
     if (action === 'power-order-action-type') { state.powerOrderActionType = button.dataset.type; render(false); return; }
     if (action === 'support-order-actions') {
       state.powerOrderActionOrderId = button.dataset.order || '';

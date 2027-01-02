@@ -24,7 +24,7 @@ test('v2 marketing: fare explained with minimum 30 and no invented claims', () =
   assert.match(copy['market.fareMin'], /30/);
   assert.match(copy['market.how2'], /30/);
   assert.match(copy['market.fareSeparate'], /لوحده/);
-  assert.match(copy['market.fareFee'], /من الكابتن، مش منك/);
+  assert.match(copy['market.fareFee'], /أول 3 طلبات من غير رسوم تطبيق/);
   const market = Object.entries(copy)
     .filter(([k]) => k.startsWith('market.'))
     .map(([, v]) => v).join(' ');

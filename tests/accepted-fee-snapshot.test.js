@@ -212,7 +212,8 @@ for (const kind of ['node', 'worker']) {
     assert.equal(completed.data.order.standardPlatformFee, 10);
     assert.equal(completed.data.order.platformFee, 10, 'tier change after acceptance must not reprice the order');
     assert.deepEqual(ledgerFor(first.id).map((r) => [r.type, r.amount]), [
-      ['captain_net_fare', 90], ['platform_fee', -10],
+      ['captain_debt_accrued', -10], ['captain_net_fare', 90],
+      ['customer_fee', 0], ['platform_fee', -10],
     ]);
     const completedAudit = s.sqlite.prepare(
       "SELECT metadata FROM audit_log WHERE entity='order' AND entity_id=? AND action='completed'",
@@ -226,7 +227,8 @@ for (const kind of ['node', 'worker']) {
     assert.equal(repaired.status, 200, JSON.stringify(repaired.data));
     assert.equal(repaired.data.duplicatePrevented, true);
     assert.deepEqual(ledgerFor(first.id).map((r) => [r.type, r.amount]), [
-      ['captain_net_fare', 90], ['platform_fee', -10],
+      ['captain_debt_accrued', -10], ['captain_net_fare', 90],
+      ['customer_fee', 0], ['platform_fee', -10],
     ], 'repair restores the stored fee, not the current 15 tier');
 
     // Repair with NO trusted source: a completed order whose stored fees,

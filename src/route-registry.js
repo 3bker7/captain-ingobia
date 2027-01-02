@@ -126,6 +126,7 @@ const ROUTES = [
   row('POST', '/api/admin/power/fee-exemptions', 'cap:fees.exempt', 'admin/developer only in effect; support hard-denied; idempotency', 'exemption or duplicatePrevented', 'exemption/ledger/audit/notification'),
   row('POST', '/api/admin/power/fee-exemptions/:id/revoke', 'cap:fees.exempt', 'admin/developer only in effect; support hard-denied', 'exemption/duplicatePrevented', 'revoke/audit, history retained'),
   row('GET', '/api/admin/power/captains/:id/orders', 'cap:fees.adjust', 'captain target; fee fields only', 'captain orders page/total', 'none'),
+  row('POST', '/api/admin/power/captains/:id/debt-settlements', 'cap:accounting.adjust', 'captain target; not self; amount <= current debt; idempotency', 'settlement/captainDebt or named refusal', 'ledger settlement/debt mirror/audit/notification'),
   row('POST', '/api/admin/power/orders/:id/fee-adjustment/preview', 'cap:fees.adjust', 'order target; support cap previewed', 'fee preview, no write', 'none'),
   row('POST', '/api/admin/power/orders/:id/fee-adjustment', 'cap:fees.adjust', 'completed order; support cumulative <=50% + manager note; idempotency', 'reduction/limited order', 'fee/ledger/audit/manager notification'),
   row('POST', '/api/admin/power/orders/:id/action', 'cap:orders.manage|support.escalate|fees.adjust', 'action-specific cap; support fee refund <=50% + manager note', 'limited order unless orders.view/party', 'cancel/reassign/escalate/refund/audit/notifications'),

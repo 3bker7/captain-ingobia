@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS users (
   notification_preferences JSONB,
   profile_photo_visibility TEXT NOT NULL DEFAULT 'hidden' CHECK(profile_photo_visibility IN ('public','hidden')),
   avatar3d_id TEXT,
+  captain_debt_balance NUMERIC(12,2) NOT NULL DEFAULT 0, captain_debt_updated_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -102,6 +103,8 @@ CREATE TABLE IF NOT EXISTS orders (
   standard_platform_fee NUMERIC(12,2),
   fee_exempt_applied BOOLEAN NOT NULL DEFAULT FALSE,
   fare_credit_applied NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (fare_credit_applied >= 0),
+  customer_fee NUMERIC(12,2), customer_fee_base NUMERIC(12,2),
+  customer_fee_free_applied BOOLEAN NOT NULL DEFAULT FALSE, debt_applied_at TIMESTAMPTZ,
   cancelled_by TEXT REFERENCES users(id), pre_dispute_status TEXT, idempotency_key TEXT, creation_fingerprint TEXT, assignment_token TEXT, cancellation_token TEXT, completion_token TEXT, cancellation_reason TEXT, cancellation_category TEXT, cancelled_at TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),

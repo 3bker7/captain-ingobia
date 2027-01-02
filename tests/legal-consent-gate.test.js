@@ -225,8 +225,8 @@ test('legal copy: deletion blockers, cancellation stages, captain documents', as
     'لو رفع صور المستندات مش متاح في حسابك',
   ]) assert.ok(app.includes(copy), `missing legal copy: ${copy}`);
   assert.equal(domain.LEGAL_DOCUMENTS.privacy.version, '2026-12-31.1');
-  assert.equal(domain.LEGAL_DOCUMENTS.customerTerms.version, '2026-12-31.4');
-  assert.equal(domain.LEGAL_DOCUMENTS.captainGuide.version, '2026-12-31.4');
+  assert.equal(domain.LEGAL_DOCUMENTS.customerTerms.version, '2027-01-02.1');
+  assert.equal(domain.LEGAL_DOCUMENTS.captainGuide.version, '2027-01-02.1');
   const worker = await import('../worker/src/index.js');
   assert.deepEqual(worker.LEGAL_DOCUMENTS, domain.LEGAL_DOCUMENTS);
 });

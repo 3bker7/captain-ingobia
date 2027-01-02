@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS users (
   notification_preferences TEXT,
   profile_photo_visibility TEXT NOT NULL DEFAULT 'hidden' CHECK(profile_photo_visibility IN ('public','hidden')),
   avatar3d_id TEXT,
+  captain_debt_balance REAL NOT NULL DEFAULT 0, captain_debt_updated_at TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -79,6 +80,8 @@ CREATE TABLE IF NOT EXISTS orders (
   platform_fee REAL, standard_platform_fee REAL,
   fee_exempt_applied INTEGER NOT NULL DEFAULT 0,
   fare_credit_applied REAL NOT NULL DEFAULT 0,
+  customer_fee REAL, customer_fee_base REAL,
+  customer_fee_free_applied INTEGER NOT NULL DEFAULT 0, debt_applied_at TEXT,
   cancelled_by TEXT, pre_dispute_status TEXT, idempotency_key TEXT, creation_fingerprint TEXT, assignment_token TEXT, cancellation_token TEXT, completion_token TEXT, cancellation_reason TEXT, cancellation_category TEXT, cancelled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
 );
 CREATE TABLE IF NOT EXISTS saved_passengers (

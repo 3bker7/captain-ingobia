@@ -20,8 +20,8 @@ const RIDE_VEHICLE_CAPACITY = { taxi: 4, private_car: 4, microbus: 14, motorcycl
 const WASLNY_SAFETY_REASON = 'الموتسيكل في وصلني لنفس النوع فقط: الراكب مع كابتن راجل والراكبة مع كابتن ست';
 const LEGAL_DOCUMENTS = {
   privacy: { version: '2026-12-31.1', updatedAt: '2026-12-31' },
-  customerTerms: { version: '2026-12-31.4', updatedAt: '2026-12-31' },
-  captainGuide: { version: '2026-12-31.4', updatedAt: '2026-12-31' },
+  customerTerms: { version: '2027-01-02.1', updatedAt: '2027-01-02' },
+  captainGuide: { version: '2027-01-02.1', updatedAt: '2027-01-02' },
 };
 const COMPLAINT_SLA_HOURS = 72;
 
@@ -856,6 +856,68 @@ function feeTierUnavailableMessage(fare) {
   return amount !== null && amount > 200
     ? 'أجرة أعلى من 200 جنيه تحتاج إعداد شريحة رسوم من الإدارة قبل التفعيل'
     : 'الأجرة دي مفيش لها شريحة رسوم مفعلة دلوقتي. غيّر الأجرة أو كلّم خدمة العملاء';
+}
+
+// Customer platform fee law (احمد, 2027-01-02): the customer pays a
+// platform fee on top of the captain fare + actual purchase amount.
+// Base < 200 EGP: 0. Base 200..300 inclusive: 5 EGP flat. Base > 300:
+// 2.5% of the base, rounded to piasters. No gaps at the boundaries.
+// The captain collects the whole amount in cash and owes the platform
+// his own fee + the customer fee as a debt he must settle to keep
+// receiving new orders (Talabat/inDrive/Careem/Uber style). The debt
+// limit below is a documented proposal (100 EGP) pending احمد's
+// confirmation of the limit, settlement timing and method; exceeding
+// it blocks only NEW offers/acceptance, never an ongoing order.
+const CUSTOMER_FEE_FREE_UNDER_EGP = 200;
+const CUSTOMER_FEE_FLAT_EGP = 5;
+const CUSTOMER_FEE_FLAT_UP_TO_EGP = 300;
+const CUSTOMER_FEE_RATE_ABOVE = 0.025;
+const CAPTAIN_DEBT_LIMIT_EGP = 100;
+const CAPTAIN_DEBT_BLOCKED_MESSAGE = 'عليك مبلغ لانجوبيا لازم تسدده الأول عشان تستقبل طلبات جديدة. طلبك اللي شغال هيكمل عادي.';
+function customerFeeForBase(base) {
+  const amount = money(base);
+  if (amount === null || amount < 0) return null;
+  if (amount < CUSTOMER_FEE_FREE_UNDER_EGP) return 0;
+  if (amount <= CUSTOMER_FEE_FLAT_UP_TO_EGP) return CUSTOMER_FEE_FLAT_EGP;
+  return money(amount * CUSTOMER_FEE_RATE_ABOVE);
+}
+// Fee base = final captain fare + actual purchase amount at completion;
+// before completion the shown estimate uses the expected/limit purchase
+// amount. Non-purchase orders have no purchase part.
+function customerFeeBase(fare, purchaseAmount = 0) {
+  const f = money(fare); const p = money(purchaseAmount ?? 0);
+  if (f === null || p === null || f < 0 || p < 0) return null;
+  return money(f + p);
+}
+function customerFeeEstimate(fare, purchaseAmount = 0) {
+  const base = customerFeeBase(fare, purchaseAmount);
+  return base === null ? null : { base, fee: customerFeeForBase(base) };
+}
+// First-3-free (احمد, 2027-01-02): a customer's first 3 COMPLETED
+// orders carry no customer platform fee whatever the price — the
+// customer pays only the captain fare (+ purchase amount). A free slot
+// is consumed only by an actual completion, in completion order, never
+// by creating/cancelling an order and never twice for one order. From
+// the 4th completed order the 0 / 5 / 2.5% law applies again. The
+// captain's own fee is unaffected and stays in his debt.
+const CUSTOMER_FREE_FEE_ORDERS = 3;
+function customerFeeForOrder(base, priorCompletedOrders = 0) {
+  const lawFee = customerFeeForBase(base);
+  if (lawFee === null) return null;
+  const prior = Number.isInteger(Number(priorCompletedOrders))
+    ? Math.max(0, Number(priorCompletedOrders)) : 0;
+  const freeApplied = prior < CUSTOMER_FREE_FEE_ORDERS;
+  return { base: money(base), lawFee, fee: freeApplied ? 0 : lawFee,
+    freeApplied, freeOrdersTotal: CUSTOMER_FREE_FEE_ORDERS,
+    freeOrdersRemainingAfter: Math.max(0, CUSTOMER_FREE_FEE_ORDERS - prior - 1) };
+}
+function captainDebtState(debt) {
+  const amount = money(debt ?? 0);
+  const balance = amount === null ? 0 : amount;
+  const blocked = balance > CAPTAIN_DEBT_LIMIT_EGP;
+  return { debt: balance, limit: CAPTAIN_DEBT_LIMIT_EGP, blocked,
+    remainingBeforeBlock: money(Math.max(0, CAPTAIN_DEBT_LIMIT_EGP - balance)),
+    message: blocked ? CAPTAIN_DEBT_BLOCKED_MESSAGE : null };
 }
 
 function haversineKm(aLat, aLng, bLat, bLng) {
@@ -1727,6 +1789,10 @@ module.exports = {
   validatePin,
   validateSavedAddress, collapseSpaces, normalizeContactPhone,
   feeForFare, feeTierUnavailableMessage,
+  CUSTOMER_FEE_FREE_UNDER_EGP, CUSTOMER_FEE_FLAT_EGP, CUSTOMER_FEE_FLAT_UP_TO_EGP,
+  CUSTOMER_FEE_RATE_ABOVE, CAPTAIN_DEBT_LIMIT_EGP, CAPTAIN_DEBT_BLOCKED_MESSAGE,
+  customerFeeForBase, customerFeeBase, customerFeeEstimate, captainDebtState,
+  CUSTOMER_FREE_FEE_ORDERS, customerFeeForOrder,
   haversineKm,
   approximateArea,
   captainScore, compareCaptainRanking, publicCaptainRanking, publicCustomerRanking,

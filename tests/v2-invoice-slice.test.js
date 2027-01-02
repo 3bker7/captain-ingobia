@@ -12,7 +12,7 @@ const app = fs.readFileSync(path.join(root, 'public/v2/app.js'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'public/v2/styles.css'), 'utf8');
 const parity = fs.readFileSync(path.join(root, 'docs/V2-PARITY-AUDIT-AR.md'), 'utf8');
 
-test('v2 invoice: finished own order, separate lines, fee never on customer', () => {
+test('v2 invoice: finished own order, separate lines, app fee on customer', () => {
   const invoice = app.slice(app.indexOf('function invoiceHtml'),
     app.indexOf('function ratingHtml'));
   // Rendered only inside the owner-only close actions, completed only.
@@ -23,9 +23,9 @@ test('v2 invoice: finished own order, separate lines, fee never on customer', ()
     'customerDueTotal', 'hasInvoice', 'invoiceData', 'completedAt']) {
     assert.ok(invoice.includes(field), field);
   }
-  // The captain-only platform fee amount is never shown or added here.
+  // The captain's own fee amount is never shown; the customer app fee is its own line.
   assert.ok(!invoice.includes('platformFee'));
-  assert.match(copy['invoice.feeNote'], /على الكابتن بس، مش داخلة في إجماليك/);
+  assert.match(copy['invoice.feeNote'], /رسوم التطبيق داخلة في إجماليك/);
   // Honest missing states, no invented numbers.
   assert.match(copy['invoice.purchaseMissing'], /مش مسجل/);
   assert.match(copy['invoice.photoMissing'], /ما رفعش صورة فاتورة/);

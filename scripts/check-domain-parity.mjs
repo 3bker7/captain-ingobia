@@ -49,6 +49,11 @@ const cases = {
     [250, [{ minFare: 30, maxFare: 49, fee: 0 }, { minFare: 50, maxFare: 100, fee: 10 }, { minFare: 101, maxFare: 200, fee: 15 }, { minFare: 201, maxFare: 500, fee: 25 }]],
     [200.5, [{ minFare: 30, maxFare: 49, fee: 0 }, { minFare: 50, maxFare: 100, fee: 10 }, { minFare: 101, maxFare: 200, fee: 15 }, { minFare: 201, maxFare: 500, fee: 25 }]]],
   feeTierUnavailableMessage: [[49.99], [200.01], [250], ['x']],
+  customerFeeForBase: [[0], [199.99], [200], [250], [300], [300.01], [400], [1000], [333.33], [-1], ['x'], [null]],
+  customerFeeBase: [[50, 150], [50, 0], [50], ['x', 10], [50, -1]],
+  customerFeeEstimate: [[50, 149.99], [50, 150], [100, 200], [100, 200.01], [60, 0]],
+  captainDebtState: [[0], [50], [100], [100.01], [250], [null], ['x']],
+  customerFeeForOrder: [[500, 0], [500, 2], [500, 3], [250, 3], [150, 0], [300.01, 4], ['x', 0], [500, -1]],
   orderStageLabel: [['ride', 'en_route_pickup'], ['purchase', 'purchased_or_received'], ['pickup_delivery', 'purchased_or_received'], ['ride', 'mystery'], [null, null]],
   haversineKm: [[30.0444, 31.2357, 31.2001, 29.9187], [0, 0, 0, 0], [91, 0, 0, 0], ['x', 0, 0, 0]],
   approximateArea: [

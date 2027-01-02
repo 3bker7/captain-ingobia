@@ -72,8 +72,8 @@ test('RTL legal text: page shows its real version and update date', () => {
   const legalSegment = segment('const LEGAL_DOCUMENT_FALLBACK', 'function privacyView()');
   const render = (state) => new Function('state', `${legalSegment}; return legalShell;`)(state);
   const terms = render({ view: 'customerTerms', config: null })('بنود العملاء', '<p>x</p>');
-  assert.match(terms, /نسخة <span dir="ltr">2026-12-31\.4<\/span>/);
-  assert.match(terms, /٣١/);
+  assert.match(terms, /نسخة <span dir="ltr">2027-01-02\.1<\/span>/);
+  assert.match(terms, /٢/);
   assert.doesNotMatch(terms, /30 ديسمبر 2026/);
   const privacy = render({ view: 'privacy', config: null })('سياسة الخصوصية', '<p>x</p>');
   assert.match(privacy, /2026-12-31\.1/);

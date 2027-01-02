@@ -28,7 +28,7 @@ test('v2 earnings UI: help, three server numbers per period, honest states', () 
     app.indexOf('function buyPrice()'));
   // Help «؟» two lines: fee is the captain's only, numbers come
   // from completed orders per server Cairo periods.
-  assert.match(copy['work.moneyHelpA'], /الرسم من الكابتن بس/);
+  assert.match(copy['work.moneyHelpA'], /رسومك \+ رسوم تطبيق العميل مديونية عليك/);
   assert.match(copy['work.moneyHelpB'], /طلبات خلصت/);
   assert.ok(block.includes('work.moneyHelpQ'));
   // Every period shows fare, fee deducted and net from the

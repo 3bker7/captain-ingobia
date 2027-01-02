@@ -18,8 +18,8 @@ test('Instinct install: quiet eligibility, 30-day deferral, manual profile path 
   assert.match(app, /INSTALL_DEFER_MS = 30 \* 24 \* 60 \* 60 \* 1000/);
   assert.match(app, /INSTALL_MIN_VISITS = 3/);
   assert.match(app, /order\.status === 'completed'/);
-  assert.match(app, /تحب تضيف انجوبيا على الشاشة؟/);
-  assert.match(app, /data-action="install-app">ضيفه</);
+  assert.match(app, /ثبّت التطبيق/);
+  assert.match(app, /data-action="install-app">ثبّت</);
   assert.match(app, /data-action="dismiss-install"[^>]*>مش دلوقتي</);
   assert.doesNotMatch(app, /ingobia_install_dismissed', '1'/, 'deferral is dated, never permanent');
   assert.match(app, /function installCard\(\)/, 'user-initiated install help remains in profile');

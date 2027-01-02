@@ -2,7 +2,7 @@
 
 - **التاريخ:** 2026-12-31
 - **المصدر الحاكم:** `src/route-registry.js`؛ هذه الوثيقة مولدة منه بـ`node scripts/check-route-registry.mjs --write` ولا تُحرر يدويًا.
-- **الجرد:** 147 صف method+path، 98 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
+- **الجرد:** 148 صف method+path، 99 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
 - **بوابة fail-closed:** أي route pattern جديد أو محذوف أو action بديل جديد في أي خادم دون صف سجل يفشل `scripts/check-route-registry.mjs` واختبار `tests/route-capability-ownership.test.js`.
 - **ملاحظة:** `cap:*` تعني قدرة فوق دور مميز نشط (support/admin/developer) ما لم يُذكر غير ذلك. الملكية قاعدة object-level مستقلة عن الدور.
 
@@ -120,6 +120,7 @@
 | POST | `/api/admin/power/fee-exemptions` | cap:fees.exempt | admin/developer only in effect; support hard-denied; idempotency | exemption or duplicatePrevented | exemption/ledger/audit/notification |
 | POST | `/api/admin/power/fee-exemptions/:id/revoke` | cap:fees.exempt | admin/developer only in effect; support hard-denied | exemption/duplicatePrevented | revoke/audit, history retained |
 | GET | `/api/admin/power/captains/:id/orders` | cap:fees.adjust | captain target; fee fields only | captain orders page/total | none |
+| POST | `/api/admin/power/captains/:id/debt-settlements` | cap:accounting.adjust | captain target; not self; amount <= current debt; idempotency | settlement/captainDebt or named refusal | ledger settlement/debt mirror/audit/notification |
 | POST | `/api/admin/power/orders/:id/fee-adjustment/preview` | cap:fees.adjust | order target; support cap previewed | fee preview, no write | none |
 | POST | `/api/admin/power/orders/:id/fee-adjustment` | cap:fees.adjust | completed order; support cumulative <=50% + manager note; idempotency | reduction/limited order | fee/ledger/audit/manager notification |
 | POST | `/api/admin/power/orders/:id/action` | cap:orders.manage\|support.escalate\|fees.adjust | action-specific cap; support fee refund <=50% + manager note | limited order unless orders.view/party | cancel/reassign/escalate/refund/audit/notifications |

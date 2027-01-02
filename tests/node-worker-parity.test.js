@@ -246,7 +246,7 @@ test('Node and Worker delivery-code completion contract and legacy-exemption rep
   assert.deepEqual(node.afterRepeat, node.afterFirst, 'repeat verify writes nothing new');
   assert.equal(node.legacyRepair.platformFee, 0, 'legacy exemption repairs at 0, not the standard fee');
   assert.equal(node.legacyRepair.alreadyCompleted, true);
-  assert.deepEqual(node.afterLegacyRepair.ledger, [['captain_net_fare', 50], ['platform_fee', 0]]);
+  assert.deepEqual(node.afterLegacyRepair.ledger, [['captain_debt_accrued', 0], ['captain_net_fare', 50], ['customer_fee', 0], ['platform_fee', 0]]);
   assert.equal(node.afterLegacyRepair.reviewFlags, 0);
   assert.deepEqual(node.afterLegacyRepeat, node.afterLegacyRepair, 'repaired legacy order stays stable');
 

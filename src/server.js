@@ -89,10 +89,10 @@ const READINESS_TABLES = ["users","auth_identities","sessions","orders","saved_p
 // Full column contract from worker/schema.sql (DB-05): every table/column
 // the code depends on, not a hand-picked subset.
 const READINESS_COLUMNS = {
-  users: ["id","role","name","phone","email","password_hash","status","verification_status","vehicle_type","vehicle_plate","gender","order_suspended_until","suspension_reason","trust_order_suspended_until","trust_order_suspension_reason","verification_document_reference","verification_note","verification_reviewed_at","verification_reviewed_by","referral_code","referred_by","fee_exempt_orders","fare_credit_balance","phone_verified_at","phone_verification_status","deleted_at","trust_probation_until","trust_restriction","trust_restriction_reason","multi_role_enabled","granted_roles","granted_role_expiries","active_role","ban_until","ban_reason","closed_at","force_profile_completion","notification_preferences","profile_photo_visibility","avatar3d_id","created_at"],
+  users: ["id","role","name","phone","email","password_hash","status","verification_status","vehicle_type","vehicle_plate","gender","order_suspended_until","suspension_reason","trust_order_suspended_until","trust_order_suspension_reason","verification_document_reference","verification_note","verification_reviewed_at","verification_reviewed_by","referral_code","referred_by","fee_exempt_orders","fare_credit_balance","phone_verified_at","phone_verification_status","deleted_at","trust_probation_until","trust_restriction","trust_restriction_reason","multi_role_enabled","granted_roles","granted_role_expiries","active_role","ban_until","ban_reason","closed_at","force_profile_completion","notification_preferences","profile_photo_visibility","avatar3d_id","captain_debt_balance","captain_debt_updated_at","created_at"],
   auth_identities: ["provider","subject","user_id","email","created_at","updated_at"],
   sessions: ["token_hash","user_id","expires_at","created_at","active_role","last_seen_at","refresh_hash","prev_refresh_hash","refresh_expires_at","device_label","revoked_at","session_id"],
-  orders: ["id","customer_id","captain_id","type","place_name","pickup_address","dropoff_address","pickup_lat","pickup_lng","dropoff_lat","dropoff_lng","pickup_pin_confirmed","dropoff_pin_confirmed","pickup_accuracy","dropoff_accuracy","details","quantity","notes","purchase_estimate","proposed_fare","final_fare","passenger_count","vehicle_preference","ride_vehicle_type","stops","preferred_captain_gender","passenger_gender","passenger_relationship","passenger_name","passenger_phone","recipient_name","recipient_phone","actual_purchase_amount","invoice_data","substitute_text","approved_purchase_limit","approved_substitute_text","price_approval_status","status","promised_minutes","platform_fee","standard_platform_fee","fee_exempt_applied","fare_credit_applied","cancelled_by","pre_dispute_status","idempotency_key","creation_fingerprint","assignment_token","cancellation_token","completion_token","cancellation_reason","cancellation_category","cancelled_at","created_at","updated_at","completed_at"],
+  orders: ["id","customer_id","captain_id","type","place_name","pickup_address","dropoff_address","pickup_lat","pickup_lng","dropoff_lat","dropoff_lng","pickup_pin_confirmed","dropoff_pin_confirmed","pickup_accuracy","dropoff_accuracy","details","quantity","notes","purchase_estimate","proposed_fare","final_fare","passenger_count","vehicle_preference","ride_vehicle_type","stops","preferred_captain_gender","passenger_gender","passenger_relationship","passenger_name","passenger_phone","recipient_name","recipient_phone","actual_purchase_amount","invoice_data","substitute_text","approved_purchase_limit","approved_substitute_text","price_approval_status","status","promised_minutes","platform_fee","standard_platform_fee","fee_exempt_applied","fare_credit_applied","customer_fee","customer_fee_base","customer_fee_free_applied","debt_applied_at","cancelled_by","pre_dispute_status","idempotency_key","creation_fingerprint","assignment_token","cancellation_token","completion_token","cancellation_reason","cancellation_category","cancelled_at","created_at","updated_at","completed_at"],
   saved_passengers: ["id","owner_id","name","relationship","gender","phone","created_at","updated_at"],
   saved_addresses: ["id","owner_id","label","kind","address","lat","lng","pin_confirmed","notes","is_default","created_at","updated_at"],
   offers: ["id","order_id","captain_id","kind","fare","status","idempotency_key","expires_at","created_at","updated_at"],
@@ -946,6 +946,7 @@ function initDb(dbPath, options = {}) {
       notification_preferences TEXT,
       profile_photo_visibility TEXT NOT NULL DEFAULT 'hidden' CHECK(profile_photo_visibility IN ('public','hidden')),
       avatar3d_id TEXT,
+      captain_debt_balance REAL NOT NULL DEFAULT 0, captain_debt_updated_at TEXT,
       created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS auth_identities (
@@ -971,6 +972,7 @@ function initDb(dbPath, options = {}) {
       status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,
       passenger_count INTEGER, vehicle_preference TEXT, ride_vehicle_type TEXT CHECK(ride_vehicle_type IS NULL OR ride_vehicle_type IN ('taxi','private_car','microbus','motorcycle')), preferred_captain_gender TEXT NOT NULL DEFAULT 'any' CHECK(preferred_captain_gender IN ('any','male','female')), passenger_gender TEXT CHECK(passenger_gender IS NULL OR passenger_gender IN ('male','female')), passenger_relationship TEXT CHECK(passenger_relationship IS NULL OR passenger_relationship IN ('self','son','daughter','husband','wife','relative','other')), passenger_name TEXT, passenger_phone TEXT, recipient_name TEXT, recipient_phone TEXT, stops TEXT,
       platform_fee REAL, standard_platform_fee REAL, fee_exempt_applied INTEGER NOT NULL DEFAULT 0, fare_credit_applied REAL NOT NULL DEFAULT 0,
+      customer_fee REAL, customer_fee_base REAL, customer_fee_free_applied INTEGER NOT NULL DEFAULT 0, debt_applied_at TEXT,
       cancelled_by TEXT, pre_dispute_status TEXT, idempotency_key TEXT, creation_fingerprint TEXT, assignment_token TEXT, cancellation_token TEXT, completion_token TEXT, cancellation_reason TEXT, cancellation_category TEXT, cancelled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
     );
     CREATE TABLE IF NOT EXISTS saved_passengers (
@@ -1197,12 +1199,15 @@ function initDb(dbPath, options = {}) {
   const orderColumns = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   for (const [name, definition] of [
     ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['ride_vehicle_type', "TEXT CHECK(ride_vehicle_type IS NULL OR ride_vehicle_type IN ('taxi','private_car','microbus','motorcycle'))"], ['preferred_captain_gender', "TEXT NOT NULL DEFAULT 'any' CHECK(preferred_captain_gender IN ('any','male','female'))"], ['passenger_gender',"TEXT CHECK(passenger_gender IS NULL OR passenger_gender IN ('male','female'))"], ['passenger_relationship',"TEXT CHECK(passenger_relationship IS NULL OR passenger_relationship IN ('self','son','daughter','husband','wife','relative','other'))"], ['passenger_name','TEXT'], ['passenger_phone','TEXT'], ['recipient_name','TEXT'], ['recipient_phone','TEXT'], ['stops', 'TEXT'], ['pre_dispute_status','TEXT'], ['pickup_pin_confirmed',"INTEGER NOT NULL DEFAULT 0 CHECK(pickup_pin_confirmed IN (0,1))"], ['dropoff_pin_confirmed',"INTEGER NOT NULL DEFAULT 0 CHECK(dropoff_pin_confirmed IN (0,1))"], ['pickup_accuracy','REAL CHECK(pickup_accuracy IS NULL OR (pickup_accuracy>0 AND pickup_accuracy<=100000))'], ['dropoff_accuracy','REAL CHECK(dropoff_accuracy IS NULL OR (dropoff_accuracy>0 AND dropoff_accuracy<=100000))'], ['fare_credit_applied',"REAL NOT NULL DEFAULT 0"], ['idempotency_key','TEXT'], ['creation_fingerprint','TEXT'], ['assignment_token','TEXT'], ['cancellation_token','TEXT'], ['completion_token','TEXT'], ['cancellation_reason','TEXT'], ['cancellation_category','TEXT'], ['cancelled_at','TEXT'],
+    ['customer_fee','REAL'], ['customer_fee_base','REAL'],
+    ['customer_fee_free_applied',"INTEGER NOT NULL DEFAULT 0"], ['debt_applied_at','TEXT'],
   ]) {
     if (!orderColumns.includes(name)) db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
   }
   const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   for (const [name, definition] of [
     ['gender', "TEXT CHECK(gender IS NULL OR gender IN ('male','female'))"], ['order_suspended_until', 'TEXT'], ['suspension_reason', 'TEXT'], ['trust_order_suspended_until', 'TEXT'], ['trust_order_suspension_reason', 'TEXT'], ['phone_verified_at','TEXT'], ['phone_verification_status',"TEXT NOT NULL DEFAULT 'unverified'"], ['verification_document_reference','TEXT'], ['verification_note','TEXT'], ['verification_reviewed_at','TEXT'], ['verification_reviewed_by','TEXT'], ['deleted_at','TEXT'], ['trust_probation_until','TEXT'], ['trust_restriction',"TEXT NOT NULL DEFAULT 'none'"], ['trust_restriction_reason','TEXT'], ['multi_role_enabled',"INTEGER NOT NULL DEFAULT 0"], ['granted_roles','TEXT'], ['granted_role_expiries','TEXT'], ['active_role','TEXT'], ['fare_credit_balance',"REAL NOT NULL DEFAULT 0"], ['notification_preferences','TEXT'], ['profile_photo_visibility',"TEXT NOT NULL DEFAULT 'hidden' CHECK(profile_photo_visibility IN ('public','hidden'))"], ['avatar3d_id','TEXT'],
+    ['captain_debt_balance',"REAL NOT NULL DEFAULT 0"], ['captain_debt_updated_at','TEXT'],
   ]) {
     if (!userColumns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
   }
@@ -2916,7 +2921,58 @@ function createApp(options = {}) {
       JSON.stringify(now), nowIso(), now - NOMINATIM_GATE_MS);
     return Boolean(claimed);
   }
-  function supportOrderView(o) { return o ? { id: o.id, type: o.type, status: o.status, proposedFare: o.proposed_fare, finalFare: o.final_fare, platformFee: o.platform_fee, createdAt: o.created_at, updatedAt: o.updated_at } : null; }
+// Captain debt (احمد fee law 2027-01-02): the captain collects the
+  // whole cash amount and owes his own charged fee + the customer fee.
+  // The balance is DERIVED from completed orders that entered the debt
+  // system (debt_applied_at set at completion; legacy orders never
+  // enter retroactively) minus recorded settlements, so a later fee
+  // reduction automatically lowers what he owes and nothing can be
+  // double-counted. users.captain_debt_balance is a synced mirror for
+  // admin lists; the derived value is the truth for gates and views.
+  function captainDebtTotals(captainId) {
+    const accrued = one(`SELECT COALESCE(SUM(COALESCE(platform_fee,0)+COALESCE(customer_fee,0)),0) total,
+        COALESCE(SUM(COALESCE(customer_fee,0)),0) customer_fees,
+        COALESCE(SUM(COALESCE(platform_fee,0)),0) captain_fees
+      FROM orders WHERE captain_id=? AND status='completed' AND debt_applied_at IS NOT NULL`, captainId);
+    const settled = one(`SELECT COALESCE(SUM(amount),0) total, COUNT(*) c, MAX(created_at) last_at
+      FROM ledger WHERE user_id=? AND type='captain_debt_settlement'`, captainId);
+    const accruedTotal = domain.money(accrued?.total || 0);
+    const settledTotal = domain.money(settled?.total || 0);
+    return { accrued: accruedTotal, captainFees: domain.money(accrued?.captain_fees || 0),
+      customerFees: domain.money(accrued?.customer_fees || 0),
+      settled: settledTotal, settlementsCount: Number(settled?.c || 0),
+      lastSettlementAt: settled?.last_at || null,
+      debt: domain.money(Math.max(0, accruedTotal - settledTotal)) };
+  }
+  function captainDebtView(captainId) {
+    const totals = captainDebtTotals(captainId);
+    return { ...domain.captainDebtState(totals.debt), accrued: totals.accrued,
+      captainFees: totals.captainFees, customerFees: totals.customerFees,
+      settled: totals.settled, settlementsCount: totals.settlementsCount,
+      lastSettlementAt: totals.lastSettlementAt };
+  }
+  function syncCaptainDebt(captainId) {
+    const view = captainDebtView(captainId);
+    run('UPDATE users SET captain_debt_balance=?, captain_debt_updated_at=? WHERE id=?',
+      view.debt, nowIso(), captainId);
+    return view;
+  }
+  // Exceeding the documented debt limit blocks only NEW work (offer /
+  // acceptance / reassignment); an ongoing order always continues.
+  function assertCaptainDebtAllowsNewOrder(captainId) {
+    const view = captainDebtView(captainId);
+    if (view.blocked) {
+      const error = httpError(403, view.message, 'captain_debt_limit');
+      error.captainDebt = view;
+      throw error;
+    }
+    return view;
+  }
+  function customerCompletedOrders(customerId) {
+    return Number(one("SELECT COUNT(*) c FROM orders WHERE customer_id=? AND status='completed'",
+      customerId)?.c || 0);
+  }
+  function supportOrderView(o) { return o ? { id: o.id, type: o.type, status: o.status, proposedFare: o.proposed_fare, finalFare: o.final_fare, platformFee: o.platform_fee, customerFee: o.customer_fee ?? null, customerFeeFreeApplied: Boolean(o.customer_fee_free_applied), createdAt: o.created_at, updatedAt: o.updated_at } : null; }
   // Support sees only unassigned or own-assigned threads; admin/developer
   // oversight sees all. The thread owner always keeps access to their own.
   function supportCanAccess(user, thread, staff) {
@@ -3276,7 +3332,9 @@ function createApp(options = {}) {
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
       gender: user.gender || null, needsGender: !validGender(user.gender),
       orderSuspension: orderSuspension(user),
-      referralCode: user.referral_code, feeExemptOrders: feeExemptOrdersTotal(user), fareCreditBalance: user.fare_credit_balance || 0, consent: consentState({ ...user, role: activeRole }), captainDocumentUploadsEnabled: captainDocumentUploadsEnabled(),
+      referralCode: user.referral_code, feeExemptOrders: feeExemptOrdersTotal(user), fareCreditBalance: user.fare_credit_balance || 0,
+      captainDebt: switchableRoles(user).includes('captain') ? captainDebtView(user.id) : null,
+      customerFreeFeeOrdersRemaining: Math.max(0, domain.CUSTOMER_FREE_FEE_ORDERS - customerCompletedOrders(user.id)), consent: consentState({ ...user, role: activeRole }), captainDocumentUploadsEnabled: captainDocumentUploadsEnabled(),
       createdAt: user.created_at, stats: options.trustAudience === 'counterparty' ? domain.publicTrustStats(stats) : stats, trust, activityRank: domain.activityRank(stats, statsRole),
       rankingScore: statsRole === 'captain' ? domain.captainScore(stats) : trust.score,
       rankingEligible: statsRole === 'captain' && (stats.effectiveCompletedOrders ?? stats.completedOrders) >= domain.RANKING_MIN_COMPLETED,
@@ -3517,6 +3575,13 @@ function createApp(options = {}) {
         order.price_approval_status === 'approved'
           ? Number(order.actual_purchase_amount || 0) : 0)
       : 0;
+    // Customer fee estimate on this offer's fare (first 3 completed
+    // orders free); the final fee is fixed at completion on the actual
+    // purchase amount. The captain sees what he will owe the platform.
+    const customerFeeCalc = order ? domain.customerFeeForOrder(
+      domain.customerFeeBase(offer.fare, purchaseLimit),
+      (prefetched ? (prefetched.customerCompletedCounts.get(order.customer_id) ?? 0) : undefined)
+        ?? customerCompletedOrders(order.customer_id)) : null;
     return {
       id: offer.id, orderId: offer.order_id, captainId: offer.captain_id,
       captain: captain ? (() => { const stats = prefetched ? prefetched.stats.get(`${captain.id}|captain`) : userStats(captain.id, 'captain');
@@ -3539,9 +3604,15 @@ function createApp(options = {}) {
       }; })() : null,
       kind: offer.kind, fare: offer.fare, status,
       customerPurchaseLimit: order ? purchaseLimit : null,
+      customerFee: customerFeeCalc ? customerFeeCalc.fee : null,
+      customerFeeBase: customerFeeCalc ? customerFeeCalc.base : null,
+      customerFeeFreeApplied: customerFeeCalc ? customerFeeCalc.freeApplied : false,
+      customerFeeEstimated: Boolean(customerFeeCalc),
       customerTotalBeforeFareCredit: order
-        ? domain.money(purchaseLimit + Number(offer.fare || 0)) : null,
+        ? domain.money(purchaseLimit + Number(offer.fare || 0) + (customerFeeCalc?.fee || 0)) : null,
       platformFee: captainPrivateVisible ? fee : null,
+      captainDebtDueEstimate: captainPrivateVisible && fee !== null && customerFeeCalc
+        ? domain.money(fee + customerFeeCalc.fee) : null,
       captainNet: captainPrivateVisible && fee !== null
         ? domain.money(offer.fare - fee) : null,
       feeNeedsAdminConfig: captainPrivateVisible ? fee === null : null,
@@ -3660,6 +3731,21 @@ function createApp(options = {}) {
           .includes(order.status === 'disputed' ? order.pre_dispute_status : order.status);
         const publicAuthorizedLimit = moneyViewer ? authorizedPurchaseLimit : purchaseLimit;
         const fare = order.final_fare || order.proposed_fare;
+        // Customer platform fee: stored final value once completed
+        // (legacy completed orders: 0, never retroactive), otherwise an
+        // estimate on fare + expected/limit purchase amount with the
+        // first-3-completed-orders-free rule. Cancelled: no fee.
+        const priorCompleted = (prefetched ? (prefetched.customerCompletedCounts.get(order.customer_id) ?? 0) : undefined)
+          ?? customerCompletedOrders(order.customer_id);
+        const dueBase = domain.customerFeeBase(fare,
+          isPurchase ? (finalPurchaseAmount ?? publicAuthorizedLimit) : 0);
+        const dueCalc = domain.customerFeeForOrder(dueBase, priorCompleted);
+        const estCalc = domain.customerFeeForOrder(
+          domain.customerFeeBase(fare, isPurchase ? publicAuthorizedLimit : 0), priorCompleted);
+        const feeFinal = order.status === 'completed';
+        const customerFee = feeFinal ? (order.customer_fee ?? 0)
+          : order.status === 'cancelled' ? 0 : (dueCalc?.fee ?? 0);
+        const customerFeeVisible = moneyViewer || !terminalOrder;
         return {
           purchaseEstimate: purchaseLimit, purchaseLimit, authorizedPurchaseLimit: publicAuthorizedLimit,
           approvedPurchaseLimit: isPurchase && moneyViewer ? (order.approved_purchase_limit ?? null) : null,
@@ -3680,8 +3766,22 @@ function createApp(options = {}) {
           standardPlatformFee: feeViewer ? order.standard_platform_fee : null,
           feeExemptApplied: feeViewer ? Boolean(order.fee_exempt_applied) : false,
           fareCreditApplied: moneyViewer ? (order.fare_credit_applied || 0) : 0,
-          estimatedCustomerTotal: domain.money(publicAuthorizedLimit + fare),
-          customerDueTotal: domain.money((finalPurchaseAmount ?? publicAuthorizedLimit) + fare - (moneyViewer ? (order.fare_credit_applied || 0) : 0)),
+          customerFee: customerFeeVisible ? customerFee : null,
+          customerFeeBase: customerFeeVisible
+            ? (feeFinal ? (order.customer_fee_base ?? dueBase) : dueBase) : null,
+          customerFeeFreeApplied: customerFeeVisible
+            ? (feeFinal ? Boolean(order.customer_fee_free_applied)
+              : order.status !== 'cancelled' && Boolean(dueCalc?.freeApplied)) : false,
+          customerFeeEstimated: !feeFinal && order.status !== 'cancelled',
+          customerFreeFeeOrdersRemaining: Math.max(0,
+            domain.CUSTOMER_FREE_FEE_ORDERS - priorCompleted),
+          captainDebtDue: feeViewer
+            ? domain.money((order.platform_fee ?? order.standard_platform_fee ?? 0) + customerFee)
+            : null,
+          estimatedCustomerTotal: domain.money(publicAuthorizedLimit + fare
+            + (order.status === 'cancelled' ? 0 : (estCalc?.fee ?? 0))),
+          customerDueTotal: domain.money((finalPurchaseAmount ?? publicAuthorizedLimit) + fare
+            + customerFee - (moneyViewer ? (order.fare_credit_applied || 0) : 0)),
         };
       })(),
       deliveryConfirmation: deliveryConfirmationView(order, viewer,
@@ -3744,6 +3844,10 @@ function createApp(options = {}) {
         .map((r) => [r.order_id, r])),
       myRatings: new Set(viewer ? all(`SELECT order_id FROM ratings WHERE rater_id=? AND order_id ${inIds}`,
         viewer.id, orderIdsJson).map((r) => r.order_id) : []),
+      customerCompletedCounts: new Map(all(`SELECT customer_id, COUNT(*) c FROM orders
+        WHERE status='completed' AND customer_id ${inIds} GROUP BY customer_id`,
+        JSON.stringify([...new Set(orders.map((o) => o.customer_id))]))
+        .map((r) => [r.customer_id, Number(r.c || 0)])),
     };
     return orders.map((order) => orderView(order, viewer, prefetched, { includeInvoiceData: false }));
   }
@@ -4223,6 +4327,10 @@ function createApp(options = {}) {
     return { id: order.id, captainId: order.captain_id, type: order.type, status: order.status,
       details: order.details, proposedFare: order.proposed_fare, finalFare: order.final_fare,
       platformFee: currentFee, standardPlatformFee: originalFee,
+      customerFee: order.customer_fee ?? null,
+      customerFeeFreeApplied: Boolean(order.customer_fee_free_applied),
+      debtDue: order.debt_applied_at
+        ? domain.money(currentFee + Number(order.customer_fee || 0)) : null,
       createdAt: order.created_at, completedAt: order.completed_at,
       feeAdjustmentPreview: { orderId: order.id, currentFee, originalFee, priorRelief,
         supportMaxRelief, supportFloor,
@@ -4680,7 +4788,7 @@ function createApp(options = {}) {
   // platform_fee and fee_exemption_applied rows are explanatory breakdowns of
   // that same net amount, so counting them in a user balance/statement would
   // deduct (or credit) the fee a second time.
-  const INFORMATIONAL_LEDGER_TYPES = ['platform_fee', 'fee_exemption_applied'];
+  const INFORMATIONAL_LEDGER_TYPES = ['platform_fee', 'fee_exemption_applied', 'customer_fee', 'captain_debt_accrued', 'captain_debt_settlement'];
   // Non-money coupon rewards (points / exempt orders) are zero-EGP ledger
   // rows with the quantity in metadata; legacy rows carried the quantity in
   // amount, so they (and reversals of them) never enter a money balance.
@@ -4798,6 +4906,16 @@ function createApp(options = {}) {
       },
       standardPlatformFees, feeExemptionRelief, feeAdjustments, netPlatformFees,
       platformFees: netPlatformFees,
+      customerFees: domain.money(-getEff(['customer_fee'])),
+      captainDebtAccrued: domain.money(-getEff(['captain_debt_accrued'])),
+      captainDebtSettled: domain.money(getEff(['captain_debt_settlement'])),
+      captainDebtOutstanding: domain.money(Math.max(0,
+        Number(one(`SELECT COALESCE(SUM(COALESCE(platform_fee,0)+COALESCE(customer_fee,0)),0) total
+          FROM orders WHERE status='completed' AND debt_applied_at IS NOT NULL
+          ${userId ? 'AND captain_id=?' : ''}`, ...(userId ? [userId] : []))?.total || 0)
+        - Number(one(`SELECT COALESCE(SUM(amount),0) total FROM ledger
+          WHERE type='captain_debt_settlement' ${userId ? 'AND user_id=?' : ''}`,
+          ...(userId ? [userId] : []))?.total || 0))),
       couponFareCreditGranted, couponFareCreditApplied,
       couponFareCreditLiability: domain.money(couponFareCreditGranted - couponFareCreditApplied),
       fareCredits: couponFareCreditApplied,
@@ -5561,6 +5679,15 @@ function createApp(options = {}) {
       { finalFare: order.final_fare, standardFee, exemptApplied: order.fee_exempt_applied, repaired: true, feeSource: 'trusted_stored_record' });
     insertLedger(order.captain_id, 'captain_net_fare', domain.money(order.final_fare - chargedFee),
       `order:${order.id}:captain_net`, { finalFare: order.final_fare, chargedFee, repaired: true });
+    if (order.debt_applied_at) {
+      insertLedger(order.customer_id, 'customer_fee', -domain.money(order.customer_fee || 0),
+        `order:${order.id}:customer_fee`,
+        { base: order.customer_fee_base, freeApplied: Boolean(order.customer_fee_free_applied), repaired: true });
+      insertLedger(order.captain_id, 'captain_debt_accrued',
+        -domain.money(chargedFee + (order.customer_fee || 0)),
+        `order:${order.id}:captain_debt`,
+        { captainFee: chargedFee, customerFee: order.customer_fee || 0, repaired: true });
+    }
     if ((order.fare_credit_applied || 0) > 0) {
       insertLedger(order.customer_id, 'coupon_fare_credit_applied', -order.fare_credit_applied,
         `order:${order.id}:fare_credit`,
@@ -5670,12 +5797,24 @@ function createApp(options = {}) {
       exemptApplied = feeUse.source === 'counter' || ['orders', 'time'].includes(feeUse.kind) ? 1 : 0;
     }
     const customer = one('SELECT * FROM users WHERE id=?', order.customer_id);
+    // Customer fee fixed HERE, once, on final fare + actual purchase
+    // amount (estimate/limit only as a legacy fallback when no actual
+    // amount was recorded). First 3 completed orders of this customer
+    // are free; the slot is consumed by this completion alone.
+    const actualPurchase = order.type === 'purchase'
+      ? (order.actual_purchase_amount ?? order.purchase_estimate ?? 0) : 0;
+    const customerFeeCalc = domain.customerFeeForOrder(
+      domain.customerFeeBase(order.final_fare, actualPurchase),
+      customerCompletedOrders(order.customer_id));
+    const customerFee = customerFeeCalc?.fee ?? 0;
     const fareCreditApplied = domain.money(Math.min(customer.fare_credit_balance || 0, order.final_fare));
     // DB-04: per-attempt completion token written by the claim; the fare
     // credit debit below is gated on THIS token, never on completed_at.
     const completionToken = id('completion');
-    const claimed = run(`UPDATE orders SET status='completed', platform_fee=?, standard_platform_fee=?, fee_exempt_applied=?, fare_credit_applied=?, completion_token=?, completed_at=?, updated_at=? WHERE id=? AND status='delivered'`,
-      chargedFee, standardFee, exemptApplied, fareCreditApplied, completionToken, stamp, stamp, order.id);
+    const claimed = run(`UPDATE orders SET status='completed', platform_fee=?, standard_platform_fee=?, fee_exempt_applied=?, fare_credit_applied=?, customer_fee=?, customer_fee_base=?, customer_fee_free_applied=?, debt_applied_at=?, completion_token=?, completed_at=?, updated_at=? WHERE id=? AND status='delivered'`,
+      chargedFee, standardFee, exemptApplied, fareCreditApplied, customerFee,
+      customerFeeCalc?.base ?? null, customerFeeCalc?.freeApplied ? 1 : 0, stamp,
+      completionToken, stamp, stamp, order.id);
     if (!claimed.changes) throw httpError(409, 'حدّث الطلب وشوف مرحلته الحالية قبل الإكمال');
     if (fareCreditApplied > 0) {
       const debited = run(`UPDATE users SET fare_credit_balance=fare_credit_balance-?
@@ -5697,9 +5836,24 @@ function createApp(options = {}) {
     run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), captain.id, order.id,
       'captain_net_fare', domain.money(order.final_fare - chargedFee), `order:${order.id}:captain_net`,
       ledgerMetadata({ finalFare: order.final_fare, chargedFee }), nowIso());
-    audit(actorId, 'order', order.id, 'completed', { finalFare: order.final_fare, standardFee, standardFeeSource: hasFeeSnapshot ? 'acceptance_snapshot' : 'legacy_current_tiers_transition', chargedFee, exemptApplied, fareCreditApplied, deliveryCodeVerified: true });
-    notify(captain.id, 'اكتمل الطلب', `صافي أجرتك ${domain.money(order.final_fare - chargedFee)} جنيهًا بعد رسوم المنصة.`, order.id);
-    notify(customer.id, 'اكتمل الطلب', 'تم تأكيد التسليم بالكود واكتمل الطلب.', order.id);
+    // Customer fee + captain debt accrual, once: unique ledger
+    // references and the delivered->completed claim above make a
+    // replayed completion unable to charge or accrue a second time.
+    run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), customer.id, order.id,
+      'customer_fee', -customerFee, `order:${order.id}:customer_fee`,
+      ledgerMetadata({ base: customerFeeCalc?.base ?? null, lawFee: customerFeeCalc?.lawFee ?? null,
+        freeApplied: Boolean(customerFeeCalc?.freeApplied) }), nowIso());
+    run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), captain.id, order.id,
+      'captain_debt_accrued', -domain.money(chargedFee + customerFee),
+      `order:${order.id}:captain_debt`,
+      ledgerMetadata({ captainFee: chargedFee, customerFee,
+        total: domain.money(chargedFee + customerFee) }), nowIso());
+    const debtAfter = syncCaptainDebt(captain.id);
+    audit(actorId, 'order', order.id, 'completed', { finalFare: order.final_fare, standardFee, standardFeeSource: hasFeeSnapshot ? 'acceptance_snapshot' : 'legacy_current_tiers_transition', chargedFee, exemptApplied, fareCreditApplied, customerFee, customerFeeBase: customerFeeCalc?.base ?? null, customerFeeFreeApplied: Boolean(customerFeeCalc?.freeApplied), captainDebtAfter: debtAfter.debt, deliveryCodeVerified: true });
+    notify(captain.id, 'اكتمل الطلب', `صافي أجرتك ${domain.money(order.final_fare - chargedFee)} جنيهًا بعد رسومك. عليك لانجوبيا ${debtAfter.debt} جنيهًا (رسومك ورسوم العميل) تسددها عشان تكمل استلام طلبات.`, order.id);
+    notify(customer.id, 'اكتمل الطلب', customerFeeCalc?.freeApplied
+      ? 'تم تأكيد التسليم بالكود واكتمل الطلب. الطلب ده من أول 3 طلبات من غير رسوم تطبيق.'
+      : `تم تأكيد التسليم بالكود واكتمل الطلب. رسوم التطبيق ${customerFee} جنيهًا.`, order.id);
     maybeGrantReferral(captain.id);
     recordCaptainRankHistory(captain.id, order.id);
     return getOrder(order.id);
@@ -7421,25 +7575,32 @@ function createApp(options = {}) {
             COALESCE(SUM(platform_fee),0) total_fees,
             COALESCE(SUM(COALESCE(standard_platform_fee,platform_fee)),0) total_standard_fees,
             COALESCE(SUM(fare_credit_applied),0) total_fare_credit,
+            COALESCE(SUM(COALESCE(customer_fee,0)),0) total_customer_fees,
+            COALESCE(SUM(CASE WHEN debt_applied_at IS NOT NULL THEN COALESCE(platform_fee,0)+COALESCE(customer_fee,0) END),0) total_debt_accrued,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN 1 ELSE 0 END),0) today_c,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN final_fare END),0) today_gross,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN platform_fee END),0) today_fees,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(standard_platform_fee,platform_fee) END),0) today_standard_fees,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN fare_credit_applied END),0) today_fare_credit,
+            COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(customer_fee,0) END),0) today_customer_fees,
+            COALESCE(SUM(CASE WHEN ${moment}>=? AND debt_applied_at IS NOT NULL THEN COALESCE(platform_fee,0)+COALESCE(customer_fee,0) END),0) today_debt_accrued,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN 1 ELSE 0 END),0) week_c,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN final_fare END),0) week_gross,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN platform_fee END),0) week_fees,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(standard_platform_fee,platform_fee) END),0) week_standard_fees,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN fare_credit_applied END),0) week_fare_credit,
+            COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(customer_fee,0) END),0) week_customer_fees,
+            COALESCE(SUM(CASE WHEN ${moment}>=? AND debt_applied_at IS NOT NULL THEN COALESCE(platform_fee,0)+COALESCE(customer_fee,0) END),0) week_debt_accrued,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN 1 ELSE 0 END),0) month_c,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN final_fare END),0) month_gross,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN platform_fee END),0) month_fees,
             COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(standard_platform_fee,platform_fee) END),0) month_standard_fees,
-            COALESCE(SUM(CASE WHEN ${moment}>=? THEN fare_credit_applied END),0) month_fare_credit
+            COALESCE(SUM(CASE WHEN ${moment}>=? THEN fare_credit_applied END),0) month_fare_credit,
+            COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(customer_fee,0) END),0) month_customer_fees,
+            COALESCE(SUM(CASE WHEN ${moment}>=? AND debt_applied_at IS NOT NULL THEN COALESCE(platform_fee,0)+COALESCE(customer_fee,0) END),0) month_debt_accrued
           FROM orders WHERE captain_id=? AND status='completed'`,
-          periods.todayFrom, periods.todayFrom, periods.todayFrom, periods.todayFrom, periods.todayFrom,
-          periods.last7DaysFrom, periods.last7DaysFrom, periods.last7DaysFrom, periods.last7DaysFrom, periods.last7DaysFrom,
-          periods.monthFrom, periods.monthFrom, periods.monthFrom, periods.monthFrom, periods.monthFrom, user.id);
+          ...Array(7).fill(periods.todayFrom), ...Array(7).fill(periods.last7DaysFrom),
+          ...Array(7).fill(periods.monthFrom), user.id);
         // Ledger equation per period: a fee adjustment/reversal dated in
         // this period on an order completed BEFORE it is real money in
         // this period; without this line it silently rewrote the
@@ -7482,13 +7643,16 @@ function createApp(options = {}) {
             standardPlatformFees: agg[`${prefix}_standard_fees`],
             feeRelief: domain.money(agg[`${prefix}_standard_fees`] - agg[`${prefix}_fees`]),
             fareCreditApplied: agg[`${prefix}_fare_credit`],
+            customerFees: agg[`${prefix}_customer_fees`],
+            debtAccrued: agg[`${prefix}_debt_accrued`],
             priorOrderFeeAdjustments,
             negotiationPointsUsed: { free: pointsAgg[`${prefix}_free`] || 0,
               paid: pointsAgg[`${prefix}_paid`] || 0 },
             netEarnings: domain.money(agg[`${prefix}_gross`] - agg[`${prefix}_fees`] + priorOrderFeeAdjustments), from };
         };
         const total = period('total', null);
-        return { ...total, timezone: periods.timezone,
+        return { ...total, captainDebt: captainDebtView(user.id),
+          timezone: periods.timezone,
           periods: { today: period('today', periods.todayFrom),
             last7Days: period('week', periods.last7DaysFrom),
             month: period('month', periods.monthFrom), total } };
@@ -7506,7 +7670,8 @@ function createApp(options = {}) {
       if (user.verification_status !== 'verified') throw httpError(403, 'حساب الكابتن بانتظار التحقق من الهوية');
       const suspension = orderSuspension(user);
       const trustRestriction = activeTrustRestriction(user);
-      if (suspension || trustRestriction?.restriction === 'orders_paused') return sendJson(res, 200, { orders: [], points: pointState(user.id), orderSuspension: suspension, trustRestriction, pagination: { limit: 0, hasMore: false, nextCursor: null } });
+      const captainDebt = captainDebtView(user.id);
+      if (suspension || trustRestriction?.restriction === 'orders_paused' || captainDebt.blocked) return sendJson(res, 200, { orders: [], points: pointState(user.id), orderSuspension: suspension, trustRestriction, captainDebt, pagination: { limit: 0, hasMore: false, nextCursor: null } });
       const { limit, cursor } = pageParams(url);
       // Gender/vehicle/trust eligibility is filtered in SQL with the
       // customer JOINed once, so a page is full of eligible orders and no
@@ -7536,7 +7701,7 @@ function createApp(options = {}) {
       // No captain-location ordering: lat/lng query params are ignored,
       // orders stay newest-first on the (created_at,id) cursor.
       const orders = orderListViews(page, user);
-      return sendJson(res, 200, { orders, points: pointState(user.id), trustRestriction, pagination,
+      return sendJson(res, 200, { orders, points: pointState(user.id), trustRestriction, captainDebt, pagination,
         nextCursor: pagination.nextCursor, hasMore: pagination.hasMore });
     }
 
@@ -7609,6 +7774,7 @@ function createApp(options = {}) {
         if (kind === 'negotiate') assertIncidentOpen('money');
         const suspension = orderSuspension(user);
         if (suspension) throw httpError(403, `حسابك موقوف عن استقبال الطلبات حتى ${suspension.until}. ${suspension.reason || ''}`);
+        assertCaptainDebtAllowsNewOrder(user.id);
         assertTrustAllowsOrderValue(user, preOrder.type === 'purchase' ? preOrder.purchase_estimate : 0, 'حسابك');
         if (!captainMatchesPreference(preOrder, preCustomer, user)) {
           const error = httpError(403, 'العميل اختار نوع كابتن مختلف لهذا الطلب');
@@ -7713,6 +7879,7 @@ function createApp(options = {}) {
           }
           const captain = one('SELECT * FROM users WHERE id=?', offer.captain_id);
           if (orderSuspension(captain)) throw httpError(403, 'هذا الكابتن موقوف مؤقتًا عن استقبال الطلبات');
+          assertCaptainDebtAllowsNewOrder(captain.id);
           assertTrustAllowsOrderValue(captain, order.type === 'purchase' ? order.purchase_estimate : 0, 'هذا الكابتن');
           assertCaptainEligibleForOrder(order, user, captain);
           const fee = domain.feeForFare(offer.fare, feeTiers());
@@ -9477,7 +9644,7 @@ function createApp(options = {}) {
         const total = Number(one(`SELECT COUNT(*) c FROM orders o WHERE o.captain_id=?${searchSql}`,
           captain.id, ...searchParams)?.c || 0);
         const rows = all(`SELECT o.id,o.captain_id,o.type,o.status,o.details,o.proposed_fare,o.final_fare,
-            o.platform_fee,o.standard_platform_fee,o.created_at,o.completed_at,
+            o.platform_fee,o.standard_platform_fee,o.customer_fee,o.customer_fee_free_applied,o.debt_applied_at,o.created_at,o.completed_at,
             COALESCE((SELECT SUM(l.amount) FROM ledger l WHERE l.order_id=o.id
               AND (l.type IN (${FEE_RELIEF_LEDGER_TYPES.map(() => '?').join(',')})
                 OR (l.type='reversal' AND EXISTS (SELECT 1 FROM ledger original
@@ -9490,8 +9657,54 @@ function createApp(options = {}) {
           ...(page.cursor ? [page.cursor[0], page.cursor[0], page.cursor[1]] : []), page.limit + 1);
         const sliced = pageSlice(rows, page.limit, (row) => [row.created_at, row.id]);
         return sendJson(res, 200, { ok: true, captain: { id: captain.id, name: captain.name },
+          captainDebt: captainDebtView(captain.id),
           orders: sliced.page.map((row) => captainFeeOrderView(row, Number(row.prior_relief || 0))),
           total, pagination: { ...sliced.pagination, total } });
+      }
+const captainDebtSettlement = pathname.match(/^\/api\/admin\/power\/captains\/([^/]+)\/debt-settlements$/);
+      if (method === 'POST' && captainDebtSettlement) {
+        requireCap(user, 'accounting.adjust');
+        assertIncidentOpen('money');
+        const captain = one('SELECT * FROM users WHERE id=?', decodeURIComponent(captainDebtSettlement[1]));
+        if (!captain || !hasGrantedRole(captain, 'captain')) throw httpError(404, 'الكابتن غير موجود');
+        assertNotSelfDealing(user, captain.id);
+        const amount = domain.money(body.amount);
+        if (amount === null || amount <= 0) throw httpError(422, 'اكتب مبلغ سداد صحيح أكبر من صفر', 'debt_settlement_amount_invalid');
+        const methodName = ['cash','instapay','wallet','bank','other'].includes(body.method) ? body.method : 'other';
+        const referenceText = String(body.reference || '').trim().slice(0, 120) || null;
+        const note = cleanReason(body, false);
+        const key = String(req.headers['idempotency-key'] || body.idempotencyKey || '').trim();
+        if (key.length < 8) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
+        const reference = ledgerIdempotencyReference('captain_debt_settlement', key);
+        const existing = one('SELECT * FROM ledger WHERE reference=?', reference);
+        if (existing) {
+          if (existing.user_id !== captain.id || Number(existing.amount) !== amount
+            || existing.type !== 'captain_debt_settlement')
+            throw httpError(409, 'مفتاح منع التكرار مستخدم في عملية أخرى', 'debt_settlement_idempotency_conflict');
+          return sendJson(res, 200, { ok: true, duplicatePrevented: true,
+            captainDebt: captainDebtView(captain.id) });
+        }
+        let result = null;
+        tx(() => {
+          const before = captainDebtView(captain.id);
+          if (amount > before.debt + 0.001)
+            throw httpError(422, `مبلغ السداد أكبر من مديونية الكابتن الحالية (${before.debt} جنيهًا)`, 'debt_settlement_exceeds_debt');
+          const stamp = nowIso();
+          run('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), captain.id, null,
+            'captain_debt_settlement', amount, reference,
+            ledgerMetadata({ method: methodName, reference: referenceText, note,
+              idempotencyKey: key, debtBefore: before.debt,
+              debtAfter: domain.money(before.debt - amount), by: user.id, byRole: user.role }), stamp);
+          const after = syncCaptainDebt(captain.id);
+          audit(user.id, 'user', captain.id, 'captain_debt_settlement',
+            { amount, method: methodName, reference: referenceText, note,
+              debtBefore: before.debt, debtAfter: after.debt });
+          notify(captain.id, 'اتسجل سداد من مديونيتك',
+            `اتسجل سداد ${amount} جنيهًا. اللي عليك لانجوبيا دلوقتي ${after.debt} جنيهًا.`);
+          result = after;
+        });
+        return sendJson(res, 201, { ok: true, duplicatePrevented: false,
+          amount, captainDebt: result });
       }
       const feeAdjustPreview = pathname.match(/^\/api\/admin\/power\/orders\/([^/]+)\/fee-adjustment\/preview$/);
       if (method === 'POST' && feeAdjustPreview) {
@@ -9640,6 +9853,7 @@ function createApp(options = {}) {
                 : 'لا يمكن إعادة إسناد الطلب في حالته الحالية', 'order_status_changed');
             }
             if (captain.id === fresh.captain_id) throw httpError(409, 'الكابتن ده مسند للطلب بالفعل', 'captain_already_assigned');
+            assertCaptainDebtAllowsNewOrder(captain.id);
             if (!(Number(fresh.final_fare) > 0)) throw httpError(409, 'لا توجد أجرة متفق عليها لإعادة الإسناد', 'reassign_fare_missing');
             actionEffect.fromStatus = fresh.status;
             actionEffect.fromCaptainId = fresh.captain_id || null;

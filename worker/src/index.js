@@ -20,7 +20,7 @@ export const RANKING_MIN_COMPLETED = 50;
 export const OFFER_TTL_MINUTES = 10;
 export const RIDE_VEHICLE_CAPACITY = { taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 };
 export const WASLNY_SAFETY_REASON = 'الموتسيكل في وصلني لنفس النوع فقط: الراكب مع كابتن راجل والراكبة مع كابتن ست';
-export const LEGAL_DOCUMENTS={privacy:{version:'2026-12-31.1',updatedAt:'2026-12-31'},customerTerms:{version:'2026-12-31.4',updatedAt:'2026-12-31'},captainGuide:{version:'2026-12-31.4',updatedAt:'2026-12-31'}};
+export const LEGAL_DOCUMENTS={privacy:{version:'2026-12-31.1',updatedAt:'2026-12-31'},customerTerms:{version:'2027-01-02.1',updatedAt:'2027-01-02'},captainGuide:{version:'2027-01-02.1',updatedAt:'2027-01-02'}};
 export const COMPLAINT_SLA_HOURS=72;
 // Required captain verification set (Node parity): national ID front AND
 // back, three selfies (front/left/right), driving + vehicle licences,
@@ -928,10 +928,10 @@ const READINESS_TABLES = ["users","auth_identities","sessions","orders","saved_p
 // Full column contract from worker/schema.sql (DB-05): every table/column
 // the code depends on, not a hand-picked subset.
 const READINESS_COLUMNS = {
-  users: ["id","role","name","phone","email","password_hash","status","verification_status","vehicle_type","vehicle_plate","gender","order_suspended_until","suspension_reason","trust_order_suspended_until","trust_order_suspension_reason","verification_document_reference","verification_note","verification_reviewed_at","verification_reviewed_by","referral_code","referred_by","fee_exempt_orders","fare_credit_balance","phone_verified_at","phone_verification_status","deleted_at","trust_probation_until","trust_restriction","trust_restriction_reason","multi_role_enabled","granted_roles","granted_role_expiries","active_role","ban_until","ban_reason","closed_at","force_profile_completion","notification_preferences","profile_photo_visibility","avatar3d_id","created_at"],
+  users: ["id","role","name","phone","email","password_hash","status","verification_status","vehicle_type","vehicle_plate","gender","order_suspended_until","suspension_reason","trust_order_suspended_until","trust_order_suspension_reason","verification_document_reference","verification_note","verification_reviewed_at","verification_reviewed_by","referral_code","referred_by","fee_exempt_orders","fare_credit_balance","phone_verified_at","phone_verification_status","deleted_at","trust_probation_until","trust_restriction","trust_restriction_reason","multi_role_enabled","granted_roles","granted_role_expiries","active_role","ban_until","ban_reason","closed_at","force_profile_completion","notification_preferences","profile_photo_visibility","avatar3d_id","captain_debt_balance","captain_debt_updated_at","created_at"],
   auth_identities: ["provider","subject","user_id","email","created_at","updated_at"],
   sessions: ["token_hash","user_id","expires_at","created_at","active_role","last_seen_at","refresh_hash","prev_refresh_hash","refresh_expires_at","device_label","revoked_at","session_id"],
-  orders: ["id","customer_id","captain_id","type","place_name","pickup_address","dropoff_address","pickup_lat","pickup_lng","dropoff_lat","dropoff_lng","pickup_pin_confirmed","dropoff_pin_confirmed","pickup_accuracy","dropoff_accuracy","details","quantity","notes","purchase_estimate","proposed_fare","final_fare","passenger_count","vehicle_preference","ride_vehicle_type","stops","preferred_captain_gender","passenger_gender","passenger_relationship","passenger_name","passenger_phone","recipient_name","recipient_phone","actual_purchase_amount","invoice_data","substitute_text","approved_purchase_limit","approved_substitute_text","price_approval_status","status","promised_minutes","platform_fee","standard_platform_fee","fee_exempt_applied","fare_credit_applied","cancelled_by","pre_dispute_status","idempotency_key","creation_fingerprint","assignment_token","cancellation_token","completion_token","cancellation_reason","cancellation_category","cancelled_at","created_at","updated_at","completed_at"],
+  orders: ["id","customer_id","captain_id","type","place_name","pickup_address","dropoff_address","pickup_lat","pickup_lng","dropoff_lat","dropoff_lng","pickup_pin_confirmed","dropoff_pin_confirmed","pickup_accuracy","dropoff_accuracy","details","quantity","notes","purchase_estimate","proposed_fare","final_fare","passenger_count","vehicle_preference","ride_vehicle_type","stops","preferred_captain_gender","passenger_gender","passenger_relationship","passenger_name","passenger_phone","recipient_name","recipient_phone","actual_purchase_amount","invoice_data","substitute_text","approved_purchase_limit","approved_substitute_text","price_approval_status","status","promised_minutes","platform_fee","standard_platform_fee","fee_exempt_applied","fare_credit_applied","customer_fee","customer_fee_base","customer_fee_free_applied","debt_applied_at","cancelled_by","pre_dispute_status","idempotency_key","creation_fingerprint","assignment_token","cancellation_token","completion_token","cancellation_reason","cancellation_category","cancelled_at","created_at","updated_at","completed_at"],
   saved_passengers: ["id","owner_id","name","relationship","gender","phone","created_at","updated_at"],
   saved_addresses: ["id","owner_id","label","kind","address","lat","lng","pin_confirmed","notes","is_default","created_at","updated_at"],
   offers: ["id","order_id","captain_id","kind","fare","status","idempotency_key","expires_at","created_at","updated_at"],
@@ -2055,6 +2055,68 @@ export function feeTierUnavailableMessage(fare) {
   return amount !== null && amount > 200
     ? 'أجرة أعلى من 200 جنيه تحتاج إعداد شريحة رسوم من الإدارة قبل التفعيل'
     : 'الأجرة دي مفيش لها شريحة رسوم مفعلة دلوقتي. غيّر الأجرة أو كلّم خدمة العملاء';
+}
+
+// Customer platform fee law (احمد, 2027-01-02): the customer pays a
+// platform fee on top of the captain fare + actual purchase amount.
+// Base < 200 EGP: 0. Base 200..300 inclusive: 5 EGP flat. Base > 300:
+// 2.5% of the base, rounded to piasters. No gaps at the boundaries.
+// The captain collects the whole amount in cash and owes the platform
+// his own fee + the customer fee as a debt he must settle to keep
+// receiving new orders (Talabat/inDrive/Careem/Uber style). The debt
+// limit below is a documented proposal (100 EGP) pending احمد's
+// confirmation of the limit, settlement timing and method; exceeding
+// it blocks only NEW offers/acceptance, never an ongoing order.
+export const CUSTOMER_FEE_FREE_UNDER_EGP = 200;
+export const CUSTOMER_FEE_FLAT_EGP = 5;
+export const CUSTOMER_FEE_FLAT_UP_TO_EGP = 300;
+export const CUSTOMER_FEE_RATE_ABOVE = 0.025;
+export const CAPTAIN_DEBT_LIMIT_EGP = 100;
+export const CAPTAIN_DEBT_BLOCKED_MESSAGE = 'عليك مبلغ لانجوبيا لازم تسدده الأول عشان تستقبل طلبات جديدة. طلبك اللي شغال هيكمل عادي.';
+export function customerFeeForBase(base) {
+  const amount = money(base);
+  if (amount === null || amount < 0) return null;
+  if (amount < CUSTOMER_FEE_FREE_UNDER_EGP) return 0;
+  if (amount <= CUSTOMER_FEE_FLAT_UP_TO_EGP) return CUSTOMER_FEE_FLAT_EGP;
+  return money(amount * CUSTOMER_FEE_RATE_ABOVE);
+}
+// Fee base = final captain fare + actual purchase amount at completion;
+// before completion the shown estimate uses the expected/limit purchase
+// amount. Non-purchase orders have no purchase part.
+export function customerFeeBase(fare, purchaseAmount = 0) {
+  const f = money(fare); const p = money(purchaseAmount ?? 0);
+  if (f === null || p === null || f < 0 || p < 0) return null;
+  return money(f + p);
+}
+export function customerFeeEstimate(fare, purchaseAmount = 0) {
+  const base = customerFeeBase(fare, purchaseAmount);
+  return base === null ? null : { base, fee: customerFeeForBase(base) };
+}
+// First-3-free (احمد, 2027-01-02): a customer's first 3 COMPLETED
+// orders carry no customer platform fee whatever the price — the
+// customer pays only the captain fare (+ purchase amount). A free slot
+// is consumed only by an actual completion, in completion order, never
+// by creating/cancelling an order and never twice for one order. From
+// the 4th completed order the 0 / 5 / 2.5% law applies again. The
+// captain's own fee is unaffected and stays in his debt.
+export const CUSTOMER_FREE_FEE_ORDERS = 3;
+export function customerFeeForOrder(base, priorCompletedOrders = 0) {
+  const lawFee = customerFeeForBase(base);
+  if (lawFee === null) return null;
+  const prior = Number.isInteger(Number(priorCompletedOrders))
+    ? Math.max(0, Number(priorCompletedOrders)) : 0;
+  const freeApplied = prior < CUSTOMER_FREE_FEE_ORDERS;
+  return { base: money(base), lawFee, fee: freeApplied ? 0 : lawFee,
+    freeApplied, freeOrdersTotal: CUSTOMER_FREE_FEE_ORDERS,
+    freeOrdersRemainingAfter: Math.max(0, CUSTOMER_FREE_FEE_ORDERS - prior - 1) };
+}
+export function captainDebtState(debt) {
+  const amount = money(debt ?? 0);
+  const balance = amount === null ? 0 : amount;
+  const blocked = balance > CAPTAIN_DEBT_LIMIT_EGP;
+  return { debt: balance, limit: CAPTAIN_DEBT_LIMIT_EGP, blocked,
+    remainingBeforeBlock: money(Math.max(0, CAPTAIN_DEBT_LIMIT_EGP - balance)),
+    message: blocked ? CAPTAIN_DEBT_BLOCKED_MESSAGE : null };
 }
 export function haversineKm(aLat, aLng, bLat, bLng) {
   const nums = [aLat, aLng, bLat, bLng].map(Number);
@@ -3513,6 +3575,11 @@ async function ensureSeedDataOnce(db, env) {
     ['offers','expires_at','TEXT'],
     ['orders','approved_purchase_limit','REAL CHECK(approved_purchase_limit IS NULL OR approved_purchase_limit >= 0)'],
     ['orders','approved_substitute_text','TEXT'],
+    ['orders','customer_fee','REAL'], ['orders','customer_fee_base','REAL'],
+    ['orders','customer_fee_free_applied',"INTEGER NOT NULL DEFAULT 0"],
+    ['orders','debt_applied_at','TEXT'],
+    ['users','captain_debt_balance',"REAL NOT NULL DEFAULT 0"],
+    ['users','captain_debt_updated_at','TEXT'],
     ['orders','passenger_count','INTEGER'],
     ['orders','vehicle_preference','TEXT'],
     ['orders','stops','TEXT'],
@@ -5061,7 +5128,55 @@ class ApiContext {
     if (canRank) view.activityRank = (await this.publicUser(row)).activityRank;
     return view;
   }
-  supportOrderView(o){return o?{id:o.id,type:o.type,status:o.status,proposedFare:o.proposed_fare,finalFare:o.final_fare,platformFee:o.platform_fee,createdAt:o.created_at,updatedAt:o.updated_at}:null;}
+// Captain debt (احمد fee law 2027-01-02, Node parity): derived from
+  // completed orders that entered the debt system (debt_applied_at set
+  // at completion; legacy orders never retroactive) minus settlements,
+  // so fee reductions lower the debt and nothing double-counts.
+  async captainDebtTotals(captainId) {
+    const [accrued, settled] = await Promise.all([
+      this.db.one(`SELECT COALESCE(SUM(COALESCE(platform_fee,0)+COALESCE(customer_fee,0)),0) total,
+          COALESCE(SUM(COALESCE(customer_fee,0)),0) customer_fees,
+          COALESCE(SUM(COALESCE(platform_fee,0)),0) captain_fees
+        FROM orders WHERE captain_id=? AND status='completed' AND debt_applied_at IS NOT NULL`, captainId),
+      this.db.one(`SELECT COALESCE(SUM(amount),0) total, COUNT(*) c, MAX(created_at) last_at
+        FROM ledger WHERE user_id=? AND type='captain_debt_settlement'`, captainId),
+    ]);
+    const accruedTotal = money(accrued?.total || 0);
+    const settledTotal = money(settled?.total || 0);
+    return { accrued: accruedTotal, captainFees: money(accrued?.captain_fees || 0),
+      customerFees: money(accrued?.customer_fees || 0),
+      settled: settledTotal, settlementsCount: Number(settled?.c || 0),
+      lastSettlementAt: settled?.last_at || null,
+      debt: money(Math.max(0, accruedTotal - settledTotal)) };
+  }
+  async captainDebtView(captainId) {
+    const totals = await this.captainDebtTotals(captainId);
+    return { ...captainDebtState(totals.debt), accrued: totals.accrued,
+      captainFees: totals.captainFees, customerFees: totals.customerFees,
+      settled: totals.settled, settlementsCount: totals.settlementsCount,
+      lastSettlementAt: totals.lastSettlementAt };
+  }
+  async syncCaptainDebt(captainId) {
+    const view = await this.captainDebtView(captainId);
+    await this.db.run('UPDATE users SET captain_debt_balance=?, captain_debt_updated_at=? WHERE id=?',
+      view.debt, nowIso(), captainId);
+    return view;
+  }
+  async assertCaptainDebtAllowsNewOrder(captainId) {
+    const view = await this.captainDebtView(captainId);
+    if (view.blocked) {
+      const error = httpError(403, view.message, 'captain_debt_limit');
+      error.captainDebt = view;
+      throw error;
+    }
+    return view;
+  }
+  async customerCompletedOrders(customerId) {
+    return Number((await this.db.one(
+      "SELECT COUNT(*) c FROM orders WHERE customer_id=? AND status='completed'",
+      customerId))?.c || 0);
+  }
+  supportOrderView(o){return o?{id:o.id,type:o.type,status:o.status,proposedFare:o.proposed_fare,finalFare:o.final_fare,platformFee:o.platform_fee,customerFee:o.customer_fee ?? null,customerFeeFreeApplied:Boolean(o.customer_fee_free_applied),createdAt:o.created_at,updatedAt:o.updated_at}:null;}
   // Safe-batch periodic purge (Node parity): each DELETE is bounded, but a
   // run keeps draining full batches (high safety cap; the minute cron
   // continues) so expired rows cannot accumulate behind a one-batch limit.
@@ -5589,12 +5704,14 @@ class ApiContext {
     const activeRole = effectiveRole(user);
     const granted = switchableRoles(user);
     const statsRole = options.roleOverride || (['customer','captain'].includes(activeRole) ? activeRole : (['customer','captain'].includes(accountBaseRole) ? accountBaseRole : 'customer'));
-    const [stats, authIdentity, consent, capabilities, feeExemptOrders] = await Promise.all([
+    const [stats, authIdentity, consent, capabilities, feeExemptOrders, captainDebt, customerCompleted] = await Promise.all([
       this.userStats(user.id, statsRole, user),
       this.db.one('SELECT provider FROM auth_identities WHERE user_id=?', user.id),
       this.consentState({ ...user, role: activeRole }),
       this.capabilitiesFor({ ...user, role: activeRole }),
       this.feeExemptOrdersTotal(user),
+      granted.includes('captain') ? this.captainDebtView(user.id) : null,
+      this.customerCompletedOrders(user.id),
     ]);
     const trust = this.trustForUser({ ...user, role: statsRole }, stats, options.trustAudience || 'private');
     return {
@@ -5613,7 +5730,8 @@ class ApiContext {
       vehicleType: user.vehicle_type, vehiclePlate: user.vehicle_plate,
       gender: user.gender || null, needsGender: !this.validGender(user.gender),
       orderSuspension: this.orderSuspension(user),
-      referralCode: user.referral_code, feeExemptOrders, fareCreditBalance: user.fare_credit_balance || 0, consent, captainDocumentUploadsEnabled: this.captainDocumentUploadsEnabled(),
+      referralCode: user.referral_code, feeExemptOrders, fareCreditBalance: user.fare_credit_balance || 0, captainDebt,
+      customerFreeFeeOrdersRemaining: Math.max(0, CUSTOMER_FREE_FEE_ORDERS - customerCompleted), consent, captainDocumentUploadsEnabled: this.captainDocumentUploadsEnabled(),
       createdAt: user.created_at, stats: options.trustAudience === 'counterparty' ? publicTrustStats(stats) : stats, trust, activityRank: activityRank(stats, statsRole),
       rankingScore: statsRole === 'captain' ? captainScore(stats) : trust.score,
       rankingEligible: statsRole === 'captain' && (stats.effectiveCompletedOrders ?? stats.completedOrders) >= RANKING_MIN_COMPLETED,
@@ -5955,7 +6073,7 @@ class ApiContext {
     // trust only: first name, no plate, phone or address. The captain
     // who made the offer and staff with order access keep the full row;
     // after acceptance the selected captain is exposed via order.captain.
-    const ordersViewCap = Boolean(viewer && await this.hasCap('orders.view', viewer));
+    const ordersViewCap = prefetched ? prefetched.ordersViewCap : Boolean(viewer && await this.hasCap('orders.view', viewer));
     const fullIdentity = Boolean(viewer && (
       viewer.id === offer.captain_id || ordersViewCap
       || (status === 'accepted' && order && viewer.id === order.customer_id)
@@ -5975,6 +6093,10 @@ class ApiContext {
         order.price_approval_status === 'approved'
           ? Number(order.actual_purchase_amount || 0) : 0)
       : 0;
+    const customerFeeCalc = order ? customerFeeForOrder(
+      customerFeeBase(offer.fare, purchaseLimit),
+      prefetched ? (prefetched.customerCompletedCounts.get(order.customer_id) ?? 0)
+        : await this.customerCompletedOrders(order.customer_id)) : null;
     return {
       id: offer.id, orderId: offer.order_id, captainId: offer.captain_id,
       captain: captain ? {
@@ -5995,9 +6117,15 @@ class ApiContext {
       } : null,
       kind: offer.kind, fare: offer.fare, status,
       customerPurchaseLimit: order ? purchaseLimit : null,
+      customerFee: customerFeeCalc ? customerFeeCalc.fee : null,
+      customerFeeBase: customerFeeCalc ? customerFeeCalc.base : null,
+      customerFeeFreeApplied: customerFeeCalc ? customerFeeCalc.freeApplied : false,
+      customerFeeEstimated: Boolean(customerFeeCalc),
       customerTotalBeforeFareCredit: order
-        ? money(purchaseLimit + Number(offer.fare || 0)) : null,
+        ? money(purchaseLimit + Number(offer.fare || 0) + (customerFeeCalc?.fee || 0)) : null,
       platformFee: captainPrivateVisible ? fee : null,
+      captainDebtDueEstimate: captainPrivateVisible && fee !== null && customerFeeCalc
+        ? money(fee + customerFeeCalc.fee) : null,
       captainNet: captainPrivateVisible && fee !== null
         ? money(offer.fare - fee) : null,
       feeNeedsAdminConfig: captainPrivateVisible ? fee === null : null,
@@ -6063,6 +6191,9 @@ class ApiContext {
     const pickupArea = approximateArea(order.pickup_address, 'منطقة الاستلام تقريبًا');
     const dropoffArea = approximateArea(order.dropoff_address, 'منطقة التوصيل تقريبًا');
     const viewerIsParty = Boolean(viewer && (viewer.id === order.customer_id || viewer.id === order.captain_id));
+    const priorCompleted = prefetched
+      ? (prefetched.customerCompletedCounts.get(order.customer_id) ?? 0)
+      : await this.customerCompletedOrders(order.customer_id);
     const [customerStats, captainStats, offers, myRating] = prefetched
       ? [customer ? prefetched.stats.get(`${customer.id}|customer`) : null,
         captain ? prefetched.stats.get(`${captain.id}|captain`) : null,
@@ -6134,6 +6265,15 @@ class ApiContext {
           .includes(order.status === 'disputed' ? order.pre_dispute_status : order.status);
         const publicAuthorizedLimit = moneyViewer ? authorizedPurchaseLimit : purchaseLimit;
         const fare = order.final_fare || order.proposed_fare;
+        const dueBase = customerFeeBase(fare,
+          isPurchase ? (finalPurchaseAmount ?? publicAuthorizedLimit) : 0);
+        const dueCalc = customerFeeForOrder(dueBase, priorCompleted);
+        const estCalc = customerFeeForOrder(
+          customerFeeBase(fare, isPurchase ? publicAuthorizedLimit : 0), priorCompleted);
+        const feeFinal = order.status === 'completed';
+        const customerFee = feeFinal ? (order.customer_fee ?? 0)
+          : order.status === 'cancelled' ? 0 : (dueCalc?.fee ?? 0);
+        const customerFeeVisible = moneyViewer || !terminalOrder;
         return {
           purchaseEstimate: purchaseLimit, purchaseLimit, authorizedPurchaseLimit: publicAuthorizedLimit,
           approvedPurchaseLimit: isPurchase && moneyViewer ? (order.approved_purchase_limit ?? null) : null,
@@ -6154,8 +6294,22 @@ class ApiContext {
           standardPlatformFee: feeViewer ? order.standard_platform_fee : null,
           feeExemptApplied: feeViewer ? Boolean(order.fee_exempt_applied) : false,
           fareCreditApplied: moneyViewer ? (order.fare_credit_applied || 0) : 0,
-          estimatedCustomerTotal: money(publicAuthorizedLimit + fare),
-          customerDueTotal: money((finalPurchaseAmount ?? publicAuthorizedLimit) + fare - (moneyViewer ? (order.fare_credit_applied || 0) : 0)),
+          customerFee: customerFeeVisible ? customerFee : null,
+          customerFeeBase: customerFeeVisible
+            ? (feeFinal ? (order.customer_fee_base ?? dueBase) : dueBase) : null,
+          customerFeeFreeApplied: customerFeeVisible
+            ? (feeFinal ? Boolean(order.customer_fee_free_applied)
+              : order.status !== 'cancelled' && Boolean(dueCalc?.freeApplied)) : false,
+          customerFeeEstimated: !feeFinal && order.status !== 'cancelled',
+          customerFreeFeeOrdersRemaining: Math.max(0,
+            CUSTOMER_FREE_FEE_ORDERS - priorCompleted),
+          captainDebtDue: feeViewer
+            ? money((order.platform_fee ?? order.standard_platform_fee ?? 0) + customerFee)
+            : null,
+          estimatedCustomerTotal: money(publicAuthorizedLimit + fare
+            + (order.status === 'cancelled' ? 0 : (estCalc?.fee ?? 0))),
+          customerDueTotal: money((finalPurchaseAmount ?? publicAuthorizedLimit) + fare
+            + customerFee - (moneyViewer ? (order.fare_credit_applied || 0) : 0)),
         };
       })(),
       deliveryConfirmation: await this.deliveryConfirmationView(order, viewer,
@@ -6219,11 +6373,18 @@ class ApiContext {
       const captain = users.get(offer.captain_id);
       if (captain) statEntries.push({ user: captain, role: 'captain' });
     }
-    const stats = await this.userStatsBatch(statEntries);
+    const [stats, completedCountRows] = await Promise.all([
+      this.userStatsBatch(statEntries),
+      this.db.all(`SELECT customer_id, COUNT(*) c FROM orders
+        WHERE status='completed' AND customer_id ${inIds} GROUP BY customer_id`,
+        JSON.stringify([...new Set(orders.map((o) => o.customer_id))])),
+    ]);
     const prefetched = {
       users, offersByOrder, stats, feeTiers, ordersViewCap,
       deliveryCodes: new Map(deliveryCodeRows.map((r) => [r.order_id, r])),
       myRatings: new Set(myRatingRows.map((r) => r.order_id)),
+      customerCompletedCounts: new Map(completedCountRows
+        .map((r) => [r.customer_id, Number(r.c || 0)])),
     };
     return Promise.all(orders.map((order) => this.orderView(order, viewer, prefetched, { includeInvoiceData: false })));
   }
@@ -6619,6 +6780,10 @@ class ApiContext {
     return { id: order.id, captainId: order.captain_id, type: order.type, status: order.status,
       details: order.details, proposedFare: order.proposed_fare, finalFare: order.final_fare,
       platformFee: currentFee, standardPlatformFee: originalFee,
+      customerFee: order.customer_fee ?? null,
+      customerFeeFreeApplied: Boolean(order.customer_fee_free_applied),
+      debtDue: order.debt_applied_at
+        ? money(currentFee + Number(order.customer_fee || 0)) : null,
       createdAt: order.created_at, completedAt: order.completed_at,
       feeAdjustmentPreview: { orderId: order.id, currentFee, originalFee, priorRelief,
         supportMaxRelief, supportFloor,
@@ -7067,7 +7232,7 @@ class ApiContext {
   // deduct (or credit) the fee a second time.
   // Non-money coupon rewards are zero-EGP rows (quantity in metadata);
   // legacy quantity-in-amount rows and their reversals never enter money.
-  ledgerBalanceSql() { return `type NOT IN ('platform_fee','fee_exemption_applied','coupon_negotiation_points','coupon_fee_exempt_orders','negotiation_points_clawback','negotiation_points_release','negotiation_points_held_offset')
+  ledgerBalanceSql() { return `type NOT IN ('platform_fee','fee_exemption_applied','customer_fee','captain_debt_accrued','captain_debt_settlement','coupon_negotiation_points','coupon_fee_exempt_orders','negotiation_points_clawback','negotiation_points_release','negotiation_points_held_offset')
     AND NOT (type='reversal' AND EXISTS (SELECT 1 FROM ledger original
       WHERE original.reference=json_extract(ledger.metadata,'$.reversesReference')
         AND original.type IN ('platform_fee','fee_exemption_applied','coupon_negotiation_points','coupon_fee_exempt_orders','negotiation_points_clawback','negotiation_points_release','negotiation_points_held_offset')))`; }
@@ -7152,6 +7317,14 @@ class ApiContext {
     const netPlatformFees = money(standardPlatformFees - feeExemptionRelief - feeAdjustments);
     const couponFareCreditGranted = money(getEff(['coupon_fare_credit']));
     const couponFareCreditApplied = money(-getEff(['coupon_fare_credit_applied']));
+    const [debtAccruedRow, debtSettledRow] = await Promise.all([
+      this.db.one(`SELECT COALESCE(SUM(COALESCE(platform_fee,0)+COALESCE(customer_fee,0)),0) total
+        FROM orders WHERE status='completed' AND debt_applied_at IS NOT NULL
+        ${userId ? 'AND captain_id=?' : ''}`, ...(userId ? [userId] : [])),
+      this.db.one(`SELECT COALESCE(SUM(amount),0) total FROM ledger
+        WHERE type='captain_debt_settlement' ${userId ? 'AND user_id=?' : ''}`,
+        ...(userId ? [userId] : [])),
+    ]);
     const shownTotal = (rows) => money(rows.reduce((a, r) => a + Number(r.total || 0), 0));
     const shownEntries = (rows) => rows.reduce((a, r) => a + Number(r.c || 0), 0);
     const dailyShown = shownTotal(daily); const monthlyShown = shownTotal(monthly);
@@ -7177,6 +7350,11 @@ class ApiContext {
       },
       standardPlatformFees, feeExemptionRelief, feeAdjustments, netPlatformFees,
       platformFees: netPlatformFees,
+      customerFees: money(-getEff(['customer_fee'])),
+      captainDebtAccrued: money(-getEff(['captain_debt_accrued'])),
+      captainDebtSettled: money(getEff(['captain_debt_settlement'])),
+      captainDebtOutstanding: money(Math.max(0,
+        Number(debtAccruedRow?.total || 0) - Number(debtSettledRow?.total || 0))),
       couponFareCreditGranted, couponFareCreditApplied,
       couponFareCreditLiability: money(couponFareCreditGranted - couponFareCreditApplied),
       fareCredits: couponFareCreditApplied,
@@ -8044,7 +8222,7 @@ class ApiContext {
       }
       return this.getOrder(order.id);
     }
-    const feeLedgerId = newId('led'); const netLedgerId = newId('led'); const creditLedgerId = newId('led'); const exemptionLedgerId = newId('led');
+    const feeLedgerId = newId('led'); const netLedgerId = newId('led'); const creditLedgerId = newId('led'); const exemptionLedgerId = newId('led'); const customerFeeLedgerId = newId('led'); const debtLedgerId = newId('led');
     // Backfill only what a trusted source proved; never invent the standard
     // fee from the charged fee (exemptions/discounts make them differ), and
     // never from current tiers.
@@ -8064,6 +8242,17 @@ class ApiContext {
         FROM orders WHERE id=? AND status='completed'`,
         [netLedgerId, `order:${order.id}:captain_net`, stamp, order.id]],
       [`INSERT OR IGNORE INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+        SELECT ?,customer_id,id,'customer_fee',-COALESCE(customer_fee,0),?,
+          json_object('base',customer_fee_base,'freeApplied',customer_fee_free_applied,'repaired',json('true')),?
+        FROM orders WHERE id=? AND status='completed' AND debt_applied_at IS NOT NULL`,
+        [customerFeeLedgerId, `order:${order.id}:customer_fee`, stamp, order.id]],
+      [`INSERT OR IGNORE INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+        SELECT ?,captain_id,id,'captain_debt_accrued',-(COALESCE(platform_fee,0)+COALESCE(customer_fee,0)),?,
+          json_object('captainFee',platform_fee,'customerFee',customer_fee,
+            'total',COALESCE(platform_fee,0)+COALESCE(customer_fee,0),'repaired',json('true')),?
+        FROM orders WHERE id=? AND status='completed' AND debt_applied_at IS NOT NULL`,
+        [debtLedgerId, `order:${order.id}:captain_debt`, stamp, order.id]],
+      [`INSERT OR IGNORE INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
         SELECT ?,customer_id,id,'coupon_fare_credit_applied',-fare_credit_applied,?,
           json_object('finalFare',final_fare,'platformFunded',json('true'),'captainFareUnchanged',json('true'),'repaired',json('true')),?
         FROM orders WHERE id=? AND status='completed' AND fare_credit_applied>0`,
@@ -8080,10 +8269,10 @@ class ApiContext {
         SELECT ?,?,'order',?,'completed_financials_repaired',
           json_object('deliveryCodeVerified',json('true'),'standardFee',?,'chargedFee',?,
             'feeSource','trusted_stored_record'),?
-        WHERE EXISTS (SELECT 1 FROM ledger WHERE id IN (?,?,?,?))`,
-        [newId('aud'), actorId, order.id, standardFee, chargedFee, stamp, feeLedgerId, netLedgerId, creditLedgerId, exemptionLedgerId]],
+        WHERE EXISTS (SELECT 1 FROM ledger WHERE id IN (?,?,?,?,?,?))`,
+        [newId('aud'), actorId, order.id, standardFee, chargedFee, stamp, feeLedgerId, netLedgerId, creditLedgerId, exemptionLedgerId, customerFeeLedgerId, debtLedgerId]],
     ]);
-    const repaired = changesOf(results[1]) + changesOf(results[2]) + changesOf(results[3]) + changesOf(results[4]);
+    const repaired = changesOf(results[1]) + changesOf(results[2]) + changesOf(results[3]) + changesOf(results[4]) + changesOf(results[5]) + changesOf(results[6]);
     if (repaired > 0) {
       const fresh = await this.getOrder(order.id);
       await this.notify(fresh.captain_id, 'اكتمل الطلب', `صافي أجرتك ${money(fresh.final_fare - fresh.platform_fee)} جنيهًا بعد رسوم المنصة.`, order.id);
@@ -8212,9 +8401,25 @@ class ApiContext {
             AND o.status='delivered' AND ${codeGate})`,
         [stamp, fresh.id, deliveryCodeId, deliveryCodeId, stamp]],
     );
+    // Customer fee inside the batch (Node parity): base = final fare +
+    // actual purchase amount; first 3 completed orders of the customer
+    // free, counted at claim time so concurrent completions cannot
+    // both spend the last free slot; then 0 / 5 / 2.5% law.
+    const feeBaseSql = `(final_fare + CASE WHEN type='purchase'
+      THEN COALESCE(actual_purchase_amount, purchase_estimate, 0) ELSE 0 END)`;
+    const lawFeeSql = `(CASE WHEN ${feeBaseSql} < ${CUSTOMER_FEE_FREE_UNDER_EGP} THEN 0
+      WHEN ${feeBaseSql} <= ${CUSTOMER_FEE_FLAT_UP_TO_EGP} THEN ${CUSTOMER_FEE_FLAT_EGP}
+      ELSE ROUND(${feeBaseSql} * ${CUSTOMER_FEE_RATE_ABOVE} * 100) / 100 END)`;
+    const freeSql = `((SELECT COUNT(*) FROM orders prior
+      WHERE prior.customer_id=orders.customer_id AND prior.status='completed')
+      < ${CUSTOMER_FREE_FEE_ORDERS})`;
     const claimIndex = statements.length;
     statements.push([
       `UPDATE orders SET status='completed', completion_token=?, standard_platform_fee=?,
+         customer_fee=CASE WHEN ${freeSql} THEN 0 ELSE ${lawFeeSql} END,
+         customer_fee_base=${feeBaseSql},
+         customer_fee_free_applied=CASE WHEN ${freeSql} THEN 1 ELSE 0 END,
+         debt_applied_at=?,
          fee_exempt_applied=CASE WHEN EXISTS (SELECT 1 FROM fee_exemption_uses
            WHERE order_id=orders.id
              AND (debited_at IS NOT NULL OR (source='grant' AND kind<>'orders'))
@@ -8228,7 +8433,7 @@ class ApiContext {
        WHERE id=? AND status='delivered'
          AND (? IS NULL OR EXISTS (SELECT 1 FROM delivery_confirmation_codes
            WHERE id=? AND order_id=orders.id AND status='consumed' AND consumed_at=?))`,
-      [completionToken, standardFee, standardFee, stamp, stamp, fresh.id,
+      [completionToken, standardFee, stamp, standardFee, stamp, stamp, fresh.id,
         deliveryCodeId, deliveryCodeId, stamp],
     ]);
     const completedByThisBatch = `EXISTS (SELECT 1 FROM orders
@@ -8259,6 +8464,17 @@ class ApiContext {
         FROM orders WHERE id=? AND status='completed' AND completion_token=?`,
         [newId('led'), `order:${fresh.id}:captain_net`, stamp, fresh.id, completionToken]],
       [`INSERT OR IGNORE INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+        SELECT ?,customer_id,id,'customer_fee',-COALESCE(customer_fee,0),?,
+          json_object('base',customer_fee_base,'freeApplied',customer_fee_free_applied),?
+        FROM orders WHERE id=? AND status='completed' AND completion_token=?`,
+        [newId('led'), `order:${fresh.id}:customer_fee`, stamp, fresh.id, completionToken]],
+      [`INSERT OR IGNORE INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+        SELECT ?,captain_id,id,'captain_debt_accrued',-(COALESCE(platform_fee,0)+COALESCE(customer_fee,0)),?,
+          json_object('captainFee',platform_fee,'customerFee',customer_fee,
+            'total',COALESCE(platform_fee,0)+COALESCE(customer_fee,0)),?
+        FROM orders WHERE id=? AND status='completed' AND completion_token=?`,
+        [newId('led'), `order:${fresh.id}:captain_debt`, stamp, fresh.id, completionToken]],
+      [`INSERT OR IGNORE INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
         SELECT ?,customer_id,id,'coupon_fare_credit_applied',-fare_credit_applied,?,
           json_object('finalFare',final_fare,'platformFunded',json('true'),'captainFareUnchanged',json('true')),?
         FROM orders WHERE id=? AND status='completed' AND completion_token=? AND fare_credit_applied>0`,
@@ -8279,7 +8495,9 @@ class ApiContext {
       [`INSERT INTO audit_log(id,actor_id,entity,entity_id,action,metadata,created_at)
         SELECT ?,?,'order',id,'completed',
           json_object('finalFare',final_fare,'standardFee',standard_platform_fee,'standardFeeSource',?,
-            'chargedFee',platform_fee,
+            'chargedFee',platform_fee,'customerFee',customer_fee,
+            'customerFeeBase',customer_fee_base,
+            'customerFeeFreeApplied',customer_fee_free_applied,
             'exemptApplied',fee_exempt_applied,'fareCreditApplied',fare_credit_applied,
             'deliveryCodeVerified',json('true')),?
         FROM orders WHERE id=? AND status='completed' AND completion_token=?`,
@@ -8288,11 +8506,21 @@ class ApiContext {
           stamp, fresh.id, completionToken]],
       [`INSERT INTO notifications(id,user_id,title,body,order_id,category,is_read,created_at)
         SELECT ?,captain_id,'اكتمل الطلب',
-          'صافي أجرتك ' || printf('%g', final_fare-platform_fee) || ' جنيهًا بعد رسوم المنصة.',id,'orders',0,?
+          'صافي أجرتك ' || printf('%g', final_fare-platform_fee) || ' جنيهًا بعد رسومك. عليك لانجوبيا '
+          || printf('%g', MAX(0,
+            (SELECT COALESCE(SUM(COALESCE(platform_fee,0)+COALESCE(customer_fee,0)),0) FROM orders
+              WHERE captain_id=orders.captain_id AND status='completed' AND debt_applied_at IS NOT NULL)
+            - (SELECT COALESCE(SUM(amount),0) FROM ledger
+              WHERE user_id=orders.captain_id AND type='captain_debt_settlement')))
+          || ' جنيهًا (رسومك ورسوم العميل) تسددها عشان تكمل استلام طلبات.',id,'orders',0,?
         FROM orders WHERE id=? AND status='completed' AND completion_token=?`,
         [captainNotificationId, stamp, fresh.id, completionToken]],
       [`INSERT INTO notifications(id,user_id,title,body,order_id,category,is_read,created_at)
-        SELECT ?,customer_id,'اكتمل الطلب','تم تأكيد التسليم بالكود واكتمل الطلب.',id,'orders',0,?
+        SELECT ?,customer_id,'اكتمل الطلب',
+          CASE WHEN customer_fee_free_applied=1
+            THEN 'تم تأكيد التسليم بالكود واكتمل الطلب. الطلب ده من أول 3 طلبات من غير رسوم تطبيق.'
+            ELSE 'تم تأكيد التسليم بالكود واكتمل الطلب. رسوم التطبيق '
+              || printf('%g', customer_fee) || ' جنيهًا.' END,id,'orders',0,?
         FROM orders WHERE id=? AND status='completed' AND completion_token=?`,
         [customerNotificationId, stamp, fresh.id, completionToken]],
       // Completion is critical: queue the generic device push in the same
@@ -8319,6 +8547,7 @@ class ApiContext {
       }
       throw httpError(409, 'الكود لم يعد متاحًا');
     }
+    await this.syncCaptainDebt(fresh.captain_id);
     await this.maybeGrantReferral(fresh.captain_id);
     await this.recordCaptainRankHistory(fresh.captain_id, fresh.id);
     return { order: await this.getOrder(fresh.id), alreadyCompleted: false };
@@ -10234,25 +10463,32 @@ export async function handleRequest(request, env = {}) {
           COALESCE(SUM(platform_fee),0) total_fees,
           COALESCE(SUM(COALESCE(standard_platform_fee,platform_fee)),0) total_standard_fees,
           COALESCE(SUM(fare_credit_applied),0) total_fare_credit,
+          COALESCE(SUM(COALESCE(customer_fee,0)),0) total_customer_fees,
+          COALESCE(SUM(CASE WHEN debt_applied_at IS NOT NULL THEN COALESCE(platform_fee,0)+COALESCE(customer_fee,0) END),0) total_debt_accrued,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN 1 ELSE 0 END),0) today_c,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN final_fare END),0) today_gross,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN platform_fee END),0) today_fees,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(standard_platform_fee,platform_fee) END),0) today_standard_fees,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN fare_credit_applied END),0) today_fare_credit,
+          COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(customer_fee,0) END),0) today_customer_fees,
+          COALESCE(SUM(CASE WHEN ${moment}>=? AND debt_applied_at IS NOT NULL THEN COALESCE(platform_fee,0)+COALESCE(customer_fee,0) END),0) today_debt_accrued,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN 1 ELSE 0 END),0) week_c,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN final_fare END),0) week_gross,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN platform_fee END),0) week_fees,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(standard_platform_fee,platform_fee) END),0) week_standard_fees,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN fare_credit_applied END),0) week_fare_credit,
+          COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(customer_fee,0) END),0) week_customer_fees,
+          COALESCE(SUM(CASE WHEN ${moment}>=? AND debt_applied_at IS NOT NULL THEN COALESCE(platform_fee,0)+COALESCE(customer_fee,0) END),0) week_debt_accrued,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN 1 ELSE 0 END),0) month_c,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN final_fare END),0) month_gross,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN platform_fee END),0) month_fees,
           COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(standard_platform_fee,platform_fee) END),0) month_standard_fees,
-          COALESCE(SUM(CASE WHEN ${moment}>=? THEN fare_credit_applied END),0) month_fare_credit
+          COALESCE(SUM(CASE WHEN ${moment}>=? THEN fare_credit_applied END),0) month_fare_credit,
+          COALESCE(SUM(CASE WHEN ${moment}>=? THEN COALESCE(customer_fee,0) END),0) month_customer_fees,
+          COALESCE(SUM(CASE WHEN ${moment}>=? AND debt_applied_at IS NOT NULL THEN COALESCE(platform_fee,0)+COALESCE(customer_fee,0) END),0) month_debt_accrued
         FROM orders WHERE captain_id=? AND status='completed'`,
-        periods.todayFrom, periods.todayFrom, periods.todayFrom, periods.todayFrom, periods.todayFrom,
-        periods.last7DaysFrom, periods.last7DaysFrom, periods.last7DaysFrom, periods.last7DaysFrom, periods.last7DaysFrom,
-        periods.monthFrom, periods.monthFrom, periods.monthFrom, periods.monthFrom, periods.monthFrom, user.id);
+        ...Array(7).fill(periods.todayFrom), ...Array(7).fill(periods.last7DaysFrom),
+        ...Array(7).fill(periods.monthFrom), user.id);
       // Ledger equation per period: a fee adjustment/reversal dated in
       // this period on an order completed BEFORE it is real money in
       // this period; without this line it silently rewrote the
@@ -10295,13 +10531,16 @@ export async function handleRequest(request, env = {}) {
           standardPlatformFees: agg[`${prefix}_standard_fees`],
           feeRelief: money(agg[`${prefix}_standard_fees`] - agg[`${prefix}_fees`]),
           fareCreditApplied: agg[`${prefix}_fare_credit`],
+          customerFees: agg[`${prefix}_customer_fees`],
+          debtAccrued: agg[`${prefix}_debt_accrued`],
           priorOrderFeeAdjustments,
           negotiationPointsUsed: { free: pointsAgg[`${prefix}_free`] || 0,
             paid: pointsAgg[`${prefix}_paid`] || 0 },
           netEarnings: money(agg[`${prefix}_gross`] - agg[`${prefix}_fees`] + priorOrderFeeAdjustments), from };
       };
       const total = period('total', null);
-      return { ...total, timezone: periods.timezone,
+      return { ...total, captainDebt: await ctx.captainDebtView(user.id),
+        timezone: periods.timezone,
         periods: { today: period('today', periods.todayFrom),
           last7Days: period('week', periods.last7DaysFrom),
           month: period('month', periods.monthFrom), total } };
@@ -10324,8 +10563,9 @@ export async function handleRequest(request, env = {}) {
     }
     const suspension = ctx.orderSuspension(user);
     const trustRestriction = ctx.activeTrustRestriction(user);
-    if (suspension || trustRestriction?.restriction === 'orders_paused') {
-      return json(request, 200, { orders: [], points: await ctx.pointState(user.id), orderSuspension: suspension, trustRestriction, pagination: { limit: 0, hasMore: false, nextCursor: null } });
+    const captainDebt = await ctx.captainDebtView(user.id);
+    if (suspension || trustRestriction?.restriction === 'orders_paused' || captainDebt.blocked) {
+      return json(request, 200, { orders: [], points: await ctx.pointState(user.id), orderSuspension: suspension, trustRestriction, captainDebt, pagination: { limit: 0, hasMore: false, nextCursor: null } });
     }
     const { limit, cursor } = pageParams(url);
     // Gender/vehicle/trust eligibility filtered in SQL with the customer
@@ -10352,7 +10592,7 @@ export async function handleRequest(request, env = {}) {
     // No captain-location ordering (Node parity): lat/lng ignored,
     // newest-first on the (created_at,id) cursor.
     const orders = await ctx.orderListViews(page, user);
-    return json(request, 200, { orders, points: await ctx.pointState(user.id), trustRestriction, pagination,
+    return json(request, 200, { orders, points: await ctx.pointState(user.id), trustRestriction, captainDebt, pagination,
       nextCursor: pagination.nextCursor, hasMore: pagination.hasMore });
   }
 
@@ -10445,6 +10685,7 @@ export async function handleRequest(request, env = {}) {
       if (order.customer_id === user.id) throw httpError(422, 'لا يمكنك تقديم عرض على طلبك');
       const suspension = ctx.orderSuspension(captain);
       if (suspension) throw httpError(403, `حسابك موقوف عن استقبال الطلبات حتى ${suspension.until}. ${suspension.reason || ''}`);
+      await ctx.assertCaptainDebtAllowsNewOrder(captain.id);
       ctx.assertTrustAllowsOrderValue(captain, order.type === 'purchase' ? order.purchase_estimate : 0, 'حسابك');
       await ctx.assertCaptainEligibleForOrder(order, orderCustomer, captain);
       const pending = await ctx.db.one(
@@ -10644,6 +10885,7 @@ export async function handleRequest(request, env = {}) {
         throw httpError(403, WASLNY_SAFETY_REASON);
       }
       if (ctx.orderSuspension(offerCaptain)) throw httpError(403, 'هذا الكابتن موقوف مؤقتًا عن استقبال الطلبات');
+      await ctx.assertCaptainDebtAllowsNewOrder(offerCaptain.id);
       ctx.assertTrustAllowsOrderValue(offerCaptain, order.type === 'purchase' ? order.purchase_estimate : 0, 'هذا الكابتن');
       try {
         await ctx.assertCaptainEligibleForOrder(order, user, offerCaptain);
@@ -12590,7 +12832,7 @@ export async function handleRequest(request, env = {}) {
       const total = Number((await ctx.db.one(`SELECT COUNT(*) c FROM orders o WHERE o.captain_id=?${searchSql}`,
         captain.id, ...searchParams))?.c || 0);
       const rows = await ctx.db.all(`SELECT o.id,o.captain_id,o.type,o.status,o.details,o.proposed_fare,o.final_fare,
-          o.platform_fee,o.standard_platform_fee,o.created_at,o.completed_at,
+          o.platform_fee,o.standard_platform_fee,o.customer_fee,o.customer_fee_free_applied,o.debt_applied_at,o.created_at,o.completed_at,
           COALESCE((SELECT SUM(l.amount) FROM ledger l WHERE l.order_id=o.id
               AND (l.type IN (${FEE_RELIEF_LEDGER_TYPES.map(() => '?').join(',')})
                 OR (l.type='reversal' AND EXISTS (SELECT 1 FROM ledger original
@@ -12605,7 +12847,67 @@ export async function handleRequest(request, env = {}) {
       const orders = [];
       for (const row of sliced.page) orders.push(await ctx.captainFeeOrderView(row, Number(row.prior_relief || 0)));
       return json(request, 200, { ok: true, captain: { id: captain.id, name: captain.name },
+        captainDebt: await ctx.captainDebtView(captain.id),
         orders, total, pagination: { ...sliced.pagination, total } });
+    }
+const captainDebtSettlement = pathname.match(/^\/api\/admin\/power\/captains\/([^/]+)\/debt-settlements$/);
+    if (method === 'POST' && captainDebtSettlement) {
+      await ctx.requireCap('accounting.adjust');
+      await ctx.assertIncidentOpen('money');
+      const captain = await ctx.db.one('SELECT * FROM users WHERE id=?', decodeURIComponent(captainDebtSettlement[1]));
+      if (!captain || !hasGrantedRole(captain, 'captain')) throw httpError(404, 'الكابتن غير موجود');
+      ctx.assertNotSelfDealing(user, captain.id);
+      const amount = money(body.amount);
+      if (amount === null || amount <= 0) throw httpError(422, 'اكتب مبلغ سداد صحيح أكبر من صفر', 'debt_settlement_amount_invalid');
+      const methodName = ['cash','instapay','wallet','bank','other'].includes(body.method) ? body.method : 'other';
+      const referenceText = String(body.reference || '').trim().slice(0, 120) || null;
+      const note = ctx.cleanReason(body, false);
+      const key = String(request.headers.get('idempotency-key') || body.idempotencyKey || '').trim();
+      if (key.length < 8) throw httpError(422, 'مفتاح منع التكرار مطلوب', 'idempotency_key_required');
+      const reference = await ledgerIdempotencyReference('captain_debt_settlement', key);
+      const existing = await ctx.db.one('SELECT * FROM ledger WHERE reference=?', reference);
+      if (existing) {
+        if (existing.user_id !== captain.id || Number(existing.amount) !== amount
+          || existing.type !== 'captain_debt_settlement')
+          throw httpError(409, 'مفتاح منع التكرار مستخدم في عملية أخرى', 'debt_settlement_idempotency_conflict');
+        return json(request, 200, { ok: true, duplicatePrevented: true,
+          captainDebt: await ctx.captainDebtView(captain.id) });
+      }
+      const before = await ctx.captainDebtView(captain.id);
+      const stamp = nowIso();
+      // Guarded single-statement claim: the settlement lands only if
+      // the derived debt still covers it at insert time, so concurrent
+      // settlements can never overpay the debt.
+      const inserted = await ctx.db.run(
+        `INSERT INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
+         SELECT ?,?,NULL,'captain_debt_settlement',?,?,?,?
+         WHERE (SELECT COALESCE(SUM(COALESCE(platform_fee,0)+COALESCE(customer_fee,0)),0)
+                  FROM orders WHERE captain_id=? AND status='completed'
+                    AND debt_applied_at IS NOT NULL)
+             - (SELECT COALESCE(SUM(amount),0) FROM ledger
+                  WHERE user_id=? AND type='captain_debt_settlement') >= ? - 0.001
+           AND NOT EXISTS (SELECT 1 FROM ledger WHERE reference=?)`,
+        newId('led'), captain.id, amount, reference,
+        await ledgerMetadataJson({ method: methodName, reference: referenceText, note,
+          idempotencyKey: key, debtBefore: before.debt,
+          debtAfter: money(before.debt - amount), by: user.id, byRole: user.role }),
+        stamp, captain.id, captain.id, amount, reference);
+      if (!changesOf(inserted)) {
+        const raced = await ctx.db.one('SELECT * FROM ledger WHERE reference=?', reference);
+        if (raced && raced.user_id === captain.id && Number(raced.amount) === amount)
+          return json(request, 200, { ok: true, duplicatePrevented: true,
+            captainDebt: await ctx.captainDebtView(captain.id) });
+        const current = await ctx.captainDebtView(captain.id);
+        throw httpError(422, `مبلغ السداد أكبر من مديونية الكابتن الحالية (${current.debt} جنيهًا)`, 'debt_settlement_exceeds_debt');
+      }
+      const after = await ctx.syncCaptainDebt(captain.id);
+      await ctx.audit(user.id, 'user', captain.id, 'captain_debt_settlement',
+        { amount, method: methodName, reference: referenceText, note,
+          debtBefore: before.debt, debtAfter: after.debt });
+      await ctx.notify(captain.id, 'اتسجل سداد من مديونيتك',
+        `اتسجل سداد ${amount} جنيهًا. اللي عليك لانجوبيا دلوقتي ${after.debt} جنيهًا.`);
+      return json(request, 201, { ok: true, duplicatePrevented: false,
+        amount, captainDebt: after });
     }
     const feeAdjustPreview = pathname.match(/^\/api\/admin\/power\/orders\/([^/]+)\/fee-adjustment\/preview$/);
     if (method === 'POST' && feeAdjustPreview) {
@@ -12799,6 +13101,7 @@ export async function handleRequest(request, env = {}) {
             : 'لا يمكن إعادة إسناد الطلب في حالته الحالية', 'order_status_changed');
         }
         if (captain.id === order.captain_id) throw httpError(409, 'الكابتن ده مسند للطلب بالفعل', 'captain_already_assigned');
+        await ctx.assertCaptainDebtAllowsNewOrder(captain.id);
         if (!(Number(order.final_fare) > 0)) throw httpError(409, 'لا توجد أجرة متفق عليها لإعادة الإسناد', 'reassign_fare_missing');
         const stamp = nowIso();
         const claimToken = newId('asg');
