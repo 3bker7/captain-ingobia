@@ -1,4 +1,4 @@
-const CACHE = 'ingobia-v18-c3c4e2ba';
+const CACHE = 'ingobia-v18-23a3b2fd';
 // The app cannot start offline without every CORE_SHELL entry, so a failed
 // core precache must fail installation instead of activating a broken shell.
 // '/' is not listed separately: navigation fallback already serves the

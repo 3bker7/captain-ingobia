@@ -1540,7 +1540,7 @@
     supportDone: false, supportError: '',
     panel: '', panelCategory: 'other', panelReason: '', panelBusy: false,
     panelError: '', code: '', codeBusy: false, codeError: '',
-    ratingStars: 0, ratingComment: '', ratingBusy: false, ratingError: '',
+    ratingStars: 0, ratingComment: '', ratingBusy: false, ratingError: '', ratingConfirm: false,
     ratingDone: '', complaintCategory: 'other', complaintText: '',
     complaintBusy: false, complaintError: '', complaintDone: false, invoiceBusy: false, invoiceError: '',
   };
@@ -2891,10 +2891,27 @@
       return html + '<p class="sub">' + esc(t('close.ratingAlready')) + '</p></section>';
     }
     var ends = order.ratingWindowEndsAt ? Date.parse(order.ratingWindowEndsAt) : NaN;
-    if (isFinite(ends) && ends <= Date.now()) {
+    if (!isFinite(ends)) {
+      return html + '<p class="sub">' + esc(t('close.ratingWindowUnknown')) + '</p></section>';
+    }
+    if (ends <= Date.now()) {
       return html + '<p class="sub">' + esc(t('close.ratingWindowClosed')) + '</p></section>';
     }
-    html += '<p class="sub">' + esc(t('close.ratingHint')) + '</p>' +
+    if (s.ratingConfirm && s.ratingStars) {
+      return html + '<p class="sub">' + esc(t('close.star' + s.ratingStars)) + '</p>' +
+        '<p class="hint-line">' + esc(t('close.ratingConfirm')) + '</p>' +
+        (s.ratingError ? '<p class="preview-note" role="alert">' + esc(t(s.ratingError)) + '</p>' : '') +
+        '<div class="close-actions"><button class="ghost-btn" type="button" id="closeRatingBack"' +
+        (s.ratingBusy ? ' disabled' : '') + '>' + esc(t('close.ratingBack')) + '</button>' +
+        '<button class="big-btn" type="button" id="closeRatingConfirm"' +
+        (s.ratingBusy ? ' disabled' : '') + '>' +
+        esc(t(s.ratingBusy ? 'close.ratingBusy' : 'close.ratingConfirmSend')) +
+        '</button></div></section>';
+    }
+    html += '<details class="faq"><summary>' + esc(t('close.ratingHelpQ')) +
+      '</summary><p>' + esc(t('close.ratingHelpA')) + '</p><p>' +
+      esc(t('close.ratingHelpB')) + '</p></details>' +
+      '<p class="sub">' + esc(t('close.ratingHint')) + '</p>' +
       '<p class="hint-line">' + esc(t('close.ratingBlind')) + '</p>' +
       '<p class="choice-label">' + esc(t('close.ratingStars')) + '</p>' +
       '<div class="fare-chips" role="group">' + [5, 4, 3, 2, 1].map(function (n) {
@@ -3084,15 +3101,28 @@
         var input = host.querySelector('#closeRatingComment');
         if (input) s.ratingComment = input.value;
         s.ratingStars = Number(el.getAttribute('data-rating-stars'));
+        s.ratingConfirm = false;
         s.ratingError = '';
         renderStatus();
       });
+    });
+    on('closeRatingBack', function () {
+      if (s.ratingBusy) return;
+      s.ratingConfirm = false;
+      s.ratingError = '';
+      renderStatus();
     });
     on('closeRatingSend', function () {
       if (s.ratingBusy) return;
       if (!s.ratingStars) { s.ratingError = 'close.ratingNeedStars'; renderStatus(); return; }
       var input = host.querySelector('#closeRatingComment');
       s.ratingComment = input ? input.value : s.ratingComment;
+      s.ratingConfirm = true;
+      s.ratingError = '';
+      renderStatus();
+    });
+    on('closeRatingConfirm', function () {
+      if (s.ratingBusy || !s.ratingConfirm || !s.ratingStars) return;
       s.ratingBusy = true;
       s.ratingError = '';
       renderStatus();
@@ -3101,6 +3131,7 @@
         body: { stars: s.ratingStars, tags: [], comment: s.ratingComment.trim() },
       }).then(function (data) {
         s.ratingBusy = false;
+        s.ratingConfirm = false;
         s.ratingDone = data && data.commentFiltered
           ? 'close.ratingFiltered' : 'close.ratingDone';
         showToast(t(s.ratingDone));
@@ -3108,6 +3139,7 @@
         loadStatus(false);
       }).catch(function () {
         s.ratingBusy = false;
+        s.ratingConfirm = false;
         s.ratingError = 'close.ratingFailed';
         renderStatus();
       });
@@ -3222,6 +3254,7 @@
     statusState.ratingComment = '';
     statusState.ratingError = '';
     statusState.ratingDone = '';
+    statusState.ratingConfirm = false;
     statusState.complaintText = '';
     statusState.complaintError = '';
     statusState.complaintDone = false;
