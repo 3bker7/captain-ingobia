@@ -4589,6 +4589,8 @@
     purchNotes: {}, purchRefs: {},
     settings: null, settingsHidden: 0, settingsCanManage: false,
     settingValues: {}, settingReasons: {},
+    notifDeliveries: null, notifQuery: '', notifFilter: 'failed',
+    notifReasons: {},
     switches: null, switchReason: '',
     auditRows: null, auditQuery: '',
     exportBusy: '', exportNotice: '',
@@ -4640,6 +4642,8 @@
       sub: 'admin.actPurchasesSub', words: 'admin.actPurchasesWords' },
     { id: 'settings', name: 'admin.actSettings',
       sub: 'admin.actSettingsSub', words: 'admin.actSettingsWords' },
+    { id: 'notif', name: 'admin.actNotif',
+      sub: 'admin.actNotifSub', words: 'admin.actNotifWords' },
     { id: 'switches', name: 'admin.actSwitches',
       sub: 'admin.actSwitchesSub', words: 'admin.actSwitchesWords' },
     { id: 'audit', name: 'admin.actAudit', sub: 'admin.actAuditSub',
@@ -4655,6 +4659,7 @@
       return currentUser.role !== 'support' && hasCap('points.manage');
     }
     if (a.id === 'settings') return hasCap('settings.view');
+    if (a.id === 'notif') return hasCap('notifications.manage');
     if (a.id === 'switches') {
       return currentUser.role === 'developer' && hasCap('system.manage');
     }
@@ -4748,7 +4753,7 @@
     var s = adminState;
     return Boolean(s.orders || s.captainOrders || s.catalog || s.usersList ||
       s.coupons || s.ledger || s.complaints || s.fraudFlags || s.purchases ||
-      s.settings || s.switches || s.auditRows);
+      s.settings || s.notifDeliveries || s.switches || s.auditRows);
   }
   function loadAdminSection(id) {
     var s = adminState;
@@ -4778,6 +4783,8 @@
       : id === 'fraud' ? '/api/admin/dashboard?section=fraud&limit=30'
       : id === 'purchases' ? '/api/admin/dashboard?section=purchases&limit=30'
       : id === 'settings' ? '/api/admin/power/settings'
+      : id === 'notif'
+        ? '/api/admin/dashboard?section=notification-deliveries&limit=30'
       : id === 'switches' ? '/api/admin/power/incident-switches'
       : '/api/admin/dashboard?section=audit&limit=50';
     api(path).then(function (data) {
@@ -4795,6 +4802,8 @@
         s.settings = (data && data.settings) || [];
         s.settingsHidden = Number((data && data.hiddenCount) || 0);
         s.settingsCanManage = Boolean(data && data.canManage);
+      } else if (id === 'notif') {
+        s.notifDeliveries = (data && data.notificationDeliveries) || [];
       } else if (id === 'switches') {
         s.switches = (data && (data.switches || data.incidentSwitches)) || [];
       } else s.auditRows = (data && data.audit) || [];
@@ -4846,6 +4855,7 @@
       else if (s.section === 'fraud') html += adminFraudHtml();
       else if (s.section === 'purchases') html += adminPurchasesHtml();
       else if (s.section === 'settings') html += adminSettingsHtml();
+      else if (s.section === 'notif') html += adminNotifHtml();
       else if (s.section === 'switches') html += adminSwitchesHtml();
       else if (s.section === 'audit') html += adminAuditHtml();
     }
@@ -5786,6 +5796,109 @@
     }
     return html;
   }
+  /* Failed-notification resend reuses the existing server queue and
+     retry route as-is (notifications.manage, failed FCM only, reason
+     required, max 3 manual retries counted in audit, already-sent
+     never resent, incident switch honoured server-side). Known
+     failure codes get plain Arabic; any other code is never raw. */
+  var NOTIF_ERROR_KEYS = {
+    attempts_exhausted: 'admin.notifErrExhausted',
+    fcm_send_failed: 'admin.notifErrSend',
+    QUOTA_EXCEEDED: 'admin.notifErrQuota',
+    UNAVAILABLE: 'admin.notifErrUnavailable',
+    UNREGISTERED: 'admin.notifErrInvalid',
+    invalid_token: 'admin.notifErrInvalid',
+  };
+  function notifErrorLabel(code) {
+    var key = NOTIF_ERROR_KEYS[code];
+    return t(key || 'admin.notifErrOther');
+  }
+  function adminNotifHtml() {
+    var s = adminState;
+    if (!hasCap('notifications.manage')) {
+      return '<div class="state-card"><p><strong>' +
+        esc(t('admin.sectionForbidden')) + '</strong></p></div>';
+    }
+    var html = '<h2>' + esc(t('admin.notifTitle')) + '</h2>' +
+      '<details class="faq"><summary>' + esc(t('admin.notifHelpQ')) +
+      '</summary><p>' + esc(t('admin.notifHelpA')) + '</p><p>' +
+      esc(t('admin.notifHelpB')) + '</p></details>' +
+      '<label class="field"><span>' + esc(t('admin.notifSearch')) +
+      '</span><input id="notifSearch" type="search" value="' +
+      esc(s.notifQuery) + '"></label><div class="choice-grid">' +
+      [['failed', 'admin.notifFailed'], ['all', 'admin.notifAll'],
+       ['sent', 'admin.notifSent'],
+       ['waiting', 'admin.notifWaiting']].map(function (m) {
+        return '<button type="button" class="choice' +
+          (s.notifFilter === m[0] ? ' active' : '') +
+          '" data-notif-filter="' + m[0] + '"><strong>' + esc(t(m[1])) +
+          '</strong></button>';
+      }).join('') + '</div>';
+    if (!s.notifDeliveries) return html;
+    if (!s.notifDeliveries.length) {
+      return html + '<div class="state-card"><p>' +
+        esc(t('admin.notifEmpty')) + '</p></div>';
+    }
+    var q = s.notifQuery.trim().toLowerCase();
+    var rows = s.notifDeliveries.filter(function (d) {
+      if (s.notifFilter === 'failed' && d.status !== 'failed') return false;
+      if (s.notifFilter === 'sent' && d.status !== 'sent') return false;
+      if (s.notifFilter === 'waiting' &&
+          ['pending', 'pending_provider'].indexOf(d.status) === -1) {
+        return false;
+      }
+      return !q || [d.user_name, d.notification_title]
+        .join(' ').toLowerCase().indexOf(q) !== -1;
+    });
+    if (!rows.length) {
+      return html + '<div class="state-card"><p>' +
+        esc(t('admin.notifNoMatch')) + '</p></div>';
+    }
+    var statusKey = function (status) {
+      return status === 'failed' ? 'admin.notifStatusFailed'
+        : status === 'sent' ? 'admin.notifStatusSent'
+        : status === 'pending' || status === 'pending_provider'
+          ? 'admin.notifStatusPending'
+        : status === 'invalid_token' ? 'admin.notifStatusInvalid'
+        : status === 'suppressed' ? 'admin.notifStatusSuppressed'
+        : status === 'batched' ? 'admin.notifStatusBatched'
+        : status === 'cancelled' ? 'admin.notifStatusCancelled'
+        : 'admin.notifStatusOther';
+    };
+    return html + rows.map(function (d) {
+      var manualRetries = Number(d.manual_retries || 0);
+      var card = '<div class="state-card"><div class="order-card-top">' +
+        '<strong>' +
+        esc(d.notification_title || t('admin.notifUnknownTitle')) +
+        '</strong><span class="status-chip">' +
+        esc(t(statusKey(d.status))) + '</span></div>' +
+        '<p class="sub">' + esc(t('admin.notifRecipient')) + ': ' +
+        esc(d.user_name || t('admin.notifUnknownRecipient')) + '</p>' +
+        '<p class="sub">' + esc(t('admin.notifAttempts')) + ': ' +
+        esc(Number(d.attempts || 0)) + ' — ' +
+        esc(t('admin.notifManualRetries')) + ': ' + esc(manualRetries) +
+        ' — ' + esc(formatWhen(d.updated_at || d.created_at)) + '</p>';
+      if (d.status === 'failed') {
+        card += '<p class="sub">' + esc(notifErrorLabel(d.last_error)) +
+          '</p>';
+        if (manualRetries >= 3) {
+          card += '<p class="sub">' + esc(t('admin.notifRetryLimit')) +
+            '</p>';
+        } else {
+          card += '<label class="field"><span>' +
+            esc(t('admin.notifReason')) + '</span>' +
+            '<input data-notif-reason="' + esc(d.id) +
+            '" maxlength="500" value="' +
+            esc(s.notifReasons[d.id] || '') + '"></label>' +
+            '<div class="offer-actions">' +
+            '<button class="ghost-btn" type="button" data-notif-retry="' +
+            esc(d.id) + '"' + (s.busy ? ' disabled' : '') + '>' +
+            esc(t('admin.notifRetryBtn')) + '</button></div>';
+        }
+      }
+      return card + '</div>';
+    }).join('');
+  }
   function adminSwitchesHtml() {
     var s = adminState;
     if (currentUser.role !== 'developer' || !hasCap('system.manage')) {
@@ -5898,6 +6011,10 @@
     });
     adminRegion.querySelectorAll('[data-purch-ref]').forEach(function (el) {
       adminState.purchRefs[el.getAttribute('data-purch-ref')] = el.value;
+    });
+    v = elVal('#notifSearch'); if (v !== null) adminState.notifQuery = v;
+    adminRegion.querySelectorAll('[data-notif-reason]').forEach(function (el) {
+      adminState.notifReasons[el.getAttribute('data-notif-reason')] = el.value;
     });
   }
   function bindAdmin() {
@@ -6520,6 +6637,57 @@
             }
             adminState.notice = err && err.status === 403
               ? 'admin.purchForbidden' : 'admin.purchFailed';
+            renderAdmin();
+          });
+      });
+    });
+    var notifSearch = adminRegion.querySelector('#notifSearch');
+    if (notifSearch) notifSearch.addEventListener('input', function () {
+      syncAdminInputs();
+      adminState.notifQuery = notifSearch.value;
+      var pos = notifSearch.selectionStart; renderAdmin();
+      var again = adminRegion.querySelector('#notifSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    });
+    adminRegion.querySelectorAll('[data-notif-filter]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.notifFilter = el.getAttribute('data-notif-filter');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-notif-retry]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        if (!hasCap('notifications.manage') || adminState.busy) return;
+        var deliveryId = el.getAttribute('data-notif-retry');
+        var reason = (adminState.notifReasons[deliveryId] || '').trim();
+        if (reason.length < 3) {
+          adminState.notice = 'admin.notifNeedReason';
+          renderAdmin();
+          return;
+        }
+        if (!window.confirm(t('admin.notifConfirm'))) return;
+        adminState.busy = 'notif'; renderAdmin();
+        api('/api/admin/power/notification-deliveries/' +
+          encodeURIComponent(deliveryId) + '/retry',
+          { method: 'POST', body: { reason: reason } })
+          .then(function () {
+            adminState.busy = ''; adminState.notice = 'admin.notifDone';
+            delete adminState.notifReasons[deliveryId];
+            renderAdmin(); loadAdminSection('notif');
+          }).catch(function (err) {
+            adminState.busy = '';
+            if (err && err.status === 409) {
+              adminState.notice = 'admin.notifAlready';
+              renderAdmin(); loadAdminSection('notif');
+              return;
+            }
+            adminState.notice = err && err.status === 403
+              ? 'admin.notifForbidden'
+              : err && err.status === 429 ? 'admin.notifTooMany'
+              : err && err.status === 503 ? 'admin.notifPaused'
+              : 'admin.notifFailedMsg';
             renderAdmin();
           });
       });

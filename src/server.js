@@ -4067,9 +4067,28 @@ function createApp(options = {}) {
         'created_at');
     }
     if (section === 'notification-deliveries') {
-      return descPage('notificationDeliveries', 'notification_deliveries',
-        'id,notification_id,user_id,device_id,channel,status,attempts,next_attempt_at,last_error,created_at,updated_at',
-        'created_at');
+      // Recipient name, notification title and the manual-retry count
+      // travel with each delivery so a resend decision is never made
+      // blind on raw ids and the 3-retry cap is visible before acting.
+      // notifications.manage gates the whole section above.
+      const page = pageParams(url, { arity: 2 });
+      const rows = all(`SELECT d.id,d.notification_id,d.user_id,d.device_id,
+          d.channel,d.status,d.attempts,d.next_attempt_at,d.last_error,
+          d.created_at,d.updated_at,u.name AS user_name,
+          n.title AS notification_title,
+          (SELECT COUNT(*) FROM audit_log a
+            WHERE a.entity='notification_delivery' AND a.entity_id=d.id
+              AND a.action='notification_delivery_retry') AS manual_retries
+        FROM notification_deliveries d
+        LEFT JOIN users u ON u.id=d.user_id
+        LEFT JOIN notifications n ON n.id=d.notification_id
+        ${page.cursor ? 'WHERE (d.created_at<? OR (d.created_at=? AND d.id<?))' : ''}
+        ORDER BY d.created_at DESC, d.id DESC LIMIT ?`,
+        ...(page.cursor ? [page.cursor[0], page.cursor[0], page.cursor[1]] : []),
+        page.limit + 1);
+      const sliced = pageSlice(rows, page.limit, (row) => [row.created_at, row.id]);
+      return { section, stats: {}, notificationDeliveries: sliced.page,
+        pagination: { notificationDeliveries: sliced.pagination } };
     }
     if (section === 'audit') {
       return descPage('audit', 'audit_log', '*', 'created_at');
