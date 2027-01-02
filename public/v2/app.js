@@ -2524,6 +2524,44 @@
     if (btn) btn.addEventListener('click', function () { openChat(orderId || ''); });
   }
 
+  /* رقم التواصل بعد قبول العرض فقط: الخادم Node+Worker بيحجب الرقم
+     قبل القبول وبعد الإنهاء/الإلغاء من الرد نفسه؛ هنا بنعرض بس اللي
+     وصل فعلًا في طلب جارٍ لصاحبه أو كابتنه المعيّن، بلا رقم مخزّن
+     محليًا وبلا نسخ جماعي. الرقم في رابط tel: للاتصال بس. */
+  var CONTACT_ACTIVE = ['captain_selected', 'en_route_pickup', 'arrived_pickup',
+    'awaiting_price_approval', 'purchased_or_received', 'en_route_customer',
+    'delivered'];
+  function validContactPhone(phone) {
+    var clean = String(phone || '').replace(/[\s()-]/g, '');
+    return /^\+?\d{10,15}$/.test(clean) ? clean : '';
+  }
+  function contactCallHtml(phone, labelKey) {
+    var clean = validContactPhone(phone);
+    if (!clean) return '';
+    return '<a class="big-btn contact-call" href="tel:' + esc(clean) + '">' +
+      esc(t(labelKey)) + ' · <span dir="ltr">' + esc(clean) + '</span></a>';
+  }
+  function contactHelpHtml() {
+    return '<details class="faq"><summary>' + esc(t('contact.helpQ')) +
+      '</summary><p>' + esc(t('contact.helpA')) + '</p><p>' +
+      esc(t('contact.helpB')) + '</p></details>';
+  }
+  function customerContactHtml(order) {
+    if (!isOwnCustomerOrder(order)) return '';
+    if (!order.captain) {
+      return '<p class="hint-line">' + esc(t('contact.beforeAccept')) + '</p>';
+    }
+    if (['completed', 'cancelled'].indexOf(order.status) !== -1) {
+      return '<p class="hint-line">' + esc(t('contact.hiddenAfterEnd')) + '</p>';
+    }
+    if (CONTACT_ACTIVE.indexOf(order.status) === -1) return '';
+    var call = contactCallHtml(order.captain.phone, 'contact.callCaptain');
+    if (!call) {
+      return '<p class="hint-line">' + esc(t('contact.unavailable')) + '</p>';
+    }
+    return '<div class="contact-card">' + call + contactHelpHtml() + '</div>';
+  }
+
   function offersHtml(order) {
     var offers = (order.offers || []).filter(function (offer) {
       return offer.status === 'pending' || offer.status === 'expired';
@@ -2613,7 +2651,8 @@
         esc(order.purchaseLimit) + ' ' + esc(t('order.currency')) + '</p>';
     }
     html += '<p class="sub">' + esc(order.pickupAddress || '') + '</p>' +
-      '<p class="sub">' + esc(order.dropoffAddress || '') + '</p></div>';
+      '<p class="sub">' + esc(order.dropoffAddress || '') + '</p>' +
+      customerContactHtml(order) + '</div>';
     html += offersHtml(order);
     html += closeActionsHtml(order);
     html += supportBoxHtml(order.id);
@@ -10573,9 +10612,15 @@
       var html = workOrderHead(order, 'status.finalFare',
         order.finalFare != null ? order.finalFare : order.proposedFare);
       if (order.customer && order.customer.name) {
-        html += '<p>' + esc(order.customer.name) +
-          (order.customer.phone ? ' · ' + esc(order.customer.phone) : '') + '</p>';
+        html += '<p>' + esc(order.customer.name) + '</p>';
       }
+      var contactCalls = contactCallHtml(order.customer && order.customer.phone,
+        'contact.callCustomer') +
+        contactCallHtml(order.passengerPhone, 'contact.callPassenger') +
+        contactCallHtml(order.recipientPhone, 'contact.callRecipient');
+      html += contactCalls
+        ? '<div class="contact-card">' + contactCalls + contactHelpHtml() + '</div>'
+        : '<p class="hint-line">' + esc(t('contact.unavailable')) + '</p>';
       html += '<div class="work-actions">';
       if (next && !(order.type === 'purchase' && order.status === 'arrived_pickup')) {
         html += '<button class="big-btn" type="button" data-work-stage="' + esc(order.id) +

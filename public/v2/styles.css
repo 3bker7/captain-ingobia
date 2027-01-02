@@ -501,6 +501,8 @@ html[data-theme="dark"] .danger-fill{color:#14100c}
 /* APK update notice: native only, server-decided, touch >=48px. */
 .apk-update{margin:0 0 14px}
 .apk-update .faq{margin-top:8px}
+.contact-card .contact-call{min-height:52px;margin-top:10px}
+.contact-card .faq{margin-top:8px}
 .apk-update .retry-btn{min-height:48px}
 .apk-update .offer-actions .big-btn,.apk-update .offer-actions .ghost-btn{min-height:52px}
 @media (max-width:360px){
