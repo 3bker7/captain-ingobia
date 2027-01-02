@@ -3526,6 +3526,7 @@
   }
   var acctState = {
     loading: false, error: '', offline: false, slow: false, sessions: null,
+    sessionConfirm: '',
     busy: '', formError: '', deleteError: '', deleteText: '', deletePassword: '',
     exportError: '', exportPassword: '',
     form: { name: '', phone: '', gender: '' },
@@ -3541,6 +3542,7 @@
     acctState.deleteError = '';
     acctState.exportError = '';
     acctState.exportPassword = '';
+    acctState.sessionConfirm = '';
     showView('acct');
     renderAcct();
     loadSessions();
@@ -3605,7 +3607,10 @@
       loading: s.loading && !s.sessions,
       empty: Boolean(s.sessions && !s.sessions.length),
     });
-    body += '<section class="close-card"><h2>' + esc(t('acct.sessionsTitle')) + '</h2>';
+    body += '<section class="close-card"><h2>' + esc(t('acct.sessionsTitle')) + '</h2>' +
+      '<details class="faq"><summary>' + esc(t('acct.sessionsHelpQ')) +
+      '</summary><p>' + esc(t('acct.sessionsHelpA')) + '</p><p>' +
+      esc(t('acct.sessionsHelpB')) + '</p></details>';
     if (sessState === 'loading') body += loadingCard('acct.sessionsLoading', s.slow);
     else if (sessState === 'error') body += errorCard(s.error, 'acctSessionsRetry');
     else if (sessState === 'empty') {
@@ -3618,15 +3623,39 @@
             '</span>' : '') + '</div>' +
           '<p class="sub">' + esc(t('acct.sessionLastSeen')) + ' ' +
           esc(formatWhen(sess.lastSeenAt)) + '</p>' +
-          (sess.current ? '' : '<button class="ghost-btn danger-btn" type="button" ' +
-            'data-session-close="' + esc(sess.id) + '"' +
-            (s.busy ? ' disabled' : '') + '>' + esc(t('acct.sessionClose')) + '</button>') +
+          (sess.current ? '' : s.sessionConfirm === sess.id
+            ? '<p class="hint-line">' + esc(t('acct.sessionCloseConfirm')) + '</p>' +
+              '<button class="ghost-btn" type="button" data-session-confirm-back' +
+              (s.busy ? ' disabled' : '') + '>' + esc(t('acct.sessionConfirmBack')) +
+              '</button><button class="ghost-btn danger-btn" type="button" ' +
+              'data-session-close-confirm="' + esc(sess.id) + '"' +
+              (s.busy ? ' disabled' : '') + '>' + esc(t('acct.sessionConfirmSend')) +
+              '</button>'
+            : '<button class="ghost-btn danger-btn" type="button" ' +
+              'data-session-close="' + esc(sess.id) + '"' +
+              (s.busy ? ' disabled' : '') + '>' + esc(t('acct.sessionClose')) + '</button>') +
           '</div>';
       }).join('') + '</div>';
       if (s.sessions.length > 1) {
-        body += '<button class="ghost-btn danger-btn" type="button" id="acctRevokeOthers"' +
-          (s.busy ? ' disabled' : '') + '>' + esc(t('acct.revokeOthers')) + '</button>';
+        body += s.sessionConfirm === 'others'
+          ? '<p class="hint-line">' + esc(t('acct.revokeOthersConfirm')) + '</p>' +
+            '<button class="ghost-btn" type="button" data-session-confirm-back' +
+            (s.busy ? ' disabled' : '') + '>' + esc(t('acct.sessionConfirmBack')) +
+            '</button><button class="ghost-btn danger-btn" type="button" ' +
+            'id="acctRevokeOthersConfirm"' + (s.busy ? ' disabled' : '') + '>' +
+            esc(t('acct.sessionConfirmSend')) + '</button>'
+          : '<button class="ghost-btn danger-btn" type="button" id="acctRevokeOthers"' +
+            (s.busy ? ' disabled' : '') + '>' + esc(t('acct.revokeOthers')) + '</button>';
       }
+      body += s.sessionConfirm === 'all'
+        ? '<p class="hint-line">' + esc(t('acct.revokeAllConfirm')) + '</p>' +
+          '<button class="ghost-btn" type="button" data-session-confirm-back' +
+          (s.busy ? ' disabled' : '') + '>' + esc(t('acct.sessionConfirmBack')) +
+          '</button><button class="ghost-btn danger-btn" type="button" ' +
+          'id="acctRevokeAllConfirm"' + (s.busy ? ' disabled' : '') + '>' +
+          esc(t('acct.sessionConfirmSend')) + '</button>'
+        : '<button class="ghost-btn danger-btn" type="button" id="acctRevokeAll"' +
+          (s.busy ? ' disabled' : '') + '>' + esc(t('acct.revokeAll')) + '</button>';
     }
     body += '</section>';
     body += '<section class="state-card close-card"><h2>' +
@@ -3704,15 +3733,30 @@
     });
     var retry = acctRegion.querySelector('#acctSessionsRetry');
     if (retry) retry.addEventListener('click', loadSessions);
+    acctRegion.querySelectorAll('[data-session-confirm-back]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        if (s.busy) return;
+        s.sessionConfirm = '';
+        renderAcct();
+      });
+    });
     acctRegion.querySelectorAll('[data-session-close]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        if (s.busy) return;
+        s.sessionConfirm = el.getAttribute('data-session-close');
+        renderAcct();
+      });
+    });
+    acctRegion.querySelectorAll('[data-session-close-confirm]').forEach(function (el) {
       el.addEventListener('click', function () {
         if (s.busy) return;
         s.busy = 'session';
         renderAcct();
-        api('/api/me/sessions/' + encodeURIComponent(el.getAttribute('data-session-close')),
+        api('/api/me/sessions/' + encodeURIComponent(el.getAttribute('data-session-close-confirm')),
           { method: 'DELETE' })
           .then(function () {
             s.busy = '';
+            s.sessionConfirm = '';
             showToast(t('acct.sessionClosed'));
             return loadSessions();
           })
@@ -3726,13 +3770,48 @@
     var revoke = acctRegion.querySelector('#acctRevokeOthers');
     if (revoke) revoke.addEventListener('click', function () {
       if (s.busy) return;
+      s.sessionConfirm = 'others';
+      renderAcct();
+    });
+    var revokeConfirm = acctRegion.querySelector('#acctRevokeOthersConfirm');
+    if (revokeConfirm) revokeConfirm.addEventListener('click', function () {
+      if (s.busy) return;
       s.busy = 'session';
       renderAcct();
       api('/api/me/sessions/revoke-others', { method: 'POST', body: {} })
         .then(function () {
           s.busy = '';
+          s.sessionConfirm = '';
           showToast(t('acct.revokeOthersDone'));
           return loadSessions();
+        })
+        .catch(function () {
+          s.busy = '';
+          showToast(t('acct.sessionFailed'));
+          renderAcct();
+        });
+    });
+    var revokeAll = acctRegion.querySelector('#acctRevokeAll');
+    if (revokeAll) revokeAll.addEventListener('click', function () {
+      if (s.busy) return;
+      s.sessionConfirm = 'all';
+      renderAcct();
+    });
+    var revokeAllConfirm = acctRegion.querySelector('#acctRevokeAllConfirm');
+    if (revokeAllConfirm) revokeAllConfirm.addEventListener('click', function () {
+      if (s.busy) return;
+      s.busy = 'session';
+      renderAcct();
+      api('/api/me/sessions/revoke-all', { method: 'POST', body: {} })
+        .then(function () {
+          s.busy = '';
+          s.sessionConfirm = '';
+          s.sessions = null;
+          clearLocalSession();
+          clearGooglePending();
+          if (window.ingobiaGoogleSignOut) window.ingobiaGoogleSignOut().catch(function () {});
+          showToast(t('acct.revokeAllDone'));
+          showView('home');
         })
         .catch(function () {
           s.busy = '';

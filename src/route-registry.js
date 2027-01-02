@@ -75,6 +75,7 @@ const ROUTES = [
   row('POST', '/api/me/verification', 'role:captain', 'self only', 'own user', 'verification submission/audit; offer invalidation'),
   row('GET', '/api/me/sessions', ALL, 'user=self; stable ids only', 'own sessions[]', 'none'),
   row('POST', '/api/me/sessions/revoke-others', ALL, 'user=self except current session', 'ok/revoked count', 'sessions delete/audit'),
+  row('POST', '/api/me/sessions/revoke-all', ALL, 'user=self including current session', 'ok/revoked count', 'sessions delete/audit/cookie clear'),
   row('DELETE', '/api/me/sessions/:sessionId', ALL, 'session belongs to self', 'ok or 404', 'session delete/audit'),
   row('GET', '/api/places/search', ALL, 'self; per-account cache', 'places[]/manual fallback', 'cache/gate; rate limit'),
   row('GET', '/api/places/reverse', ALL, 'self; per-account cache', 'address/manual fallback', 'cache/gate; rate limit'),

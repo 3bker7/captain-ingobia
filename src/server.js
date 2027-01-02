@@ -2743,7 +2743,7 @@ function createApp(options = {}) {
     if (['GET', 'HEAD', 'OPTIONS', 'DELETE'].includes(method)) return true;
     if (pathname.startsWith('/api/auth/') || pathname.startsWith('/api/support/')) return true;
     if (['/api/me/consent', '/api/me/consent/withdraw', '/api/me/active-role', '/api/me/delete-account', '/api/me/export',
-      '/api/me/sessions/revoke-others', '/api/me/push-devices/unregister',
+      '/api/me/sessions/revoke-others', '/api/me/sessions/revoke-all', '/api/me/push-devices/unregister',
       '/api/me/notifications/read-all', '/api/me/notification-preferences'].includes(pathname)) return true;
     if (/^\/api\/me\/notifications\/[^/]+\/read$/.test(pathname)) return true;
     if (/^\/api\/orders\/[^/]+\/(cancel|dispute|complaint)$/.test(pathname)) return true;
@@ -8590,6 +8590,15 @@ function createApp(options = {}) {
       const currentHash = sha256(sessionToken(req) || '');
       const changed = run('DELETE FROM sessions WHERE user_id=? AND token_hash<>?', user.id, currentHash);
       audit(user.id, 'user', user.id, 'sessions_revoked_others', { count: changed.changes });
+      return sendJson(res, 200, { ok: true, revoked: changed.changes });
+    }
+    if (pathname === '/api/me/sessions/revoke-all' && method === 'POST') {
+      requireRole(user, SWITCHABLE_ROLES);
+      // Every session including the current one dies server-side in
+      // one delete; the cookies are cleared so this device is out too.
+      const changed = run('DELETE FROM sessions WHERE user_id=?', user.id);
+      audit(user.id, 'user', user.id, 'sessions_revoked_all', { count: changed.changes });
+      res.setHeader('Set-Cookie', clearSessionCookies(req));
       return sendJson(res, 200, { ok: true, revoked: changed.changes });
     }
     const ownSession = pathname.match(/^\/api\/me\/sessions\/([a-f0-9]{16}(?:[a-f0-9]{16})?)$/);

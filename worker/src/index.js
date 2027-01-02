@@ -5037,7 +5037,7 @@ class ApiContext {
     if(!user||!['customer','captain'].includes(user.role))return;
     if(['GET','HEAD','OPTIONS','DELETE'].includes(method))return;
     if(pathname.startsWith('/api/auth/')||pathname.startsWith('/api/support/'))return;
-    if(['/api/me/consent','/api/me/consent/withdraw','/api/me/active-role','/api/me/delete-account','/api/me/export','/api/me/sessions/revoke-others','/api/me/push-devices/unregister','/api/me/notifications/read-all','/api/me/notification-preferences'].includes(pathname))return;
+    if(['/api/me/consent','/api/me/consent/withdraw','/api/me/active-role','/api/me/delete-account','/api/me/export','/api/me/sessions/revoke-others','/api/me/sessions/revoke-all','/api/me/push-devices/unregister','/api/me/notifications/read-all','/api/me/notification-preferences'].includes(pathname))return;
     if(/^\/api\/me\/notifications\/[^/]+\/read$/.test(pathname))return;
     if(/^\/api\/orders\/[^/]+\/(cancel|dispute|complaint)$/.test(pathname))return;
     const consent=await this.consentState(user);
@@ -11736,6 +11736,13 @@ export async function handleRequest(request, env = {}) {
     const changed = await ctx.db.run('DELETE FROM sessions WHERE user_id=? AND token_hash<>?', user.id, currentHash);
     await ctx.audit(user.id, 'user', user.id, 'sessions_revoked_others', { count: changesOf(changed) });
     return json(request, 200, { ok: true, revoked: changesOf(changed) });
+  }
+  if (pathname === '/api/me/sessions/revoke-all' && method === 'POST') {
+    ctx.requireRole(SWITCHABLE_ROLES);
+    const changed = await ctx.db.run('DELETE FROM sessions WHERE user_id=?', user.id);
+    await ctx.audit(user.id, 'user', user.id, 'sessions_revoked_all', { count: changesOf(changed) });
+    return json(request, 200, { ok: true, revoked: changesOf(changed) },
+      { 'Set-Cookie': clearSessionCookies(request) });
   }
   const ownSession = pathname.match(/^\/api\/me\/sessions\/([a-f0-9]{16}(?:[a-f0-9]{16})?)$/);
   if (ownSession && method === 'DELETE') {

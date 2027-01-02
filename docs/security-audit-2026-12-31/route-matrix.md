@@ -2,7 +2,7 @@
 
 - **التاريخ:** 2026-12-31
 - **المصدر الحاكم:** `src/route-registry.js`؛ هذه الوثيقة مولدة منه بـ`node scripts/check-route-registry.mjs --write` ولا تُحرر يدويًا.
-- **الجرد:** 146 صف method+path، 97 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
+- **الجرد:** 147 صف method+path، 98 نمط route مستخرج برمجيًا من Node وWorker ومطابق بينهما.
 - **بوابة fail-closed:** أي route pattern جديد أو محذوف أو action بديل جديد في أي خادم دون صف سجل يفشل `scripts/check-route-registry.mjs` واختبار `tests/route-capability-ownership.test.js`.
 - **ملاحظة:** `cap:*` تعني قدرة فوق دور مميز نشط (support/admin/developer) ما لم يُذكر غير ذلك. الملكية قاعدة object-level مستقلة عن الدور.
 
@@ -75,6 +75,7 @@
 | POST | `/api/me/verification` | role:captain | self only | own user | verification submission/audit; offer invalidation |
 | GET | `/api/me/sessions` | role:customer,captain,support,admin,developer | user=self; stable ids only | own sessions[] | none |
 | POST | `/api/me/sessions/revoke-others` | role:customer,captain,support,admin,developer | user=self except current session | ok/revoked count | sessions delete/audit |
+| POST | `/api/me/sessions/revoke-all` | role:customer,captain,support,admin,developer | user=self including current session | ok/revoked count | sessions delete/audit/cookie clear |
 | DELETE | `/api/me/sessions/:sessionId` | role:customer,captain,support,admin,developer | session belongs to self | ok or 404 | session delete/audit |
 | GET | `/api/places/search` | role:customer,captain,support,admin,developer | self; per-account cache | places[]/manual fallback | cache/gate; rate limit |
 | GET | `/api/places/reverse` | role:customer,captain,support,admin,developer | self; per-account cache | address/manual fallback | cache/gate; rate limit |
