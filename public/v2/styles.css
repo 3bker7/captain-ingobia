@@ -492,3 +492,12 @@ html[data-theme="dark"] .danger-fill{color:#14100c}
 @media (max-width:320px){
   .support-user-card .choice-grid{grid-template-columns:minmax(0,1fr)}
 }
+.active-home{margin:0 0 14px}
+.active-home h2{font-size:20px;line-height:1.4;margin:0}
+.active-home-card{margin-top:10px}
+.active-home .faq{margin-top:8px}
+.active-home .retry-btn{min-height:48px}
+#activeOrderRegion .ghost-btn.small{min-height:48px}
+@media (max-width:360px){
+  .active-home .order-card-top{align-items:flex-start}
+}

@@ -1343,6 +1343,9 @@
   var lastOrderId = '';
   try { lastOrderId = localStorage.getItem('ingobia-v2-last-order') || ''; } catch (e) { /* ignore */ }
   var ordersState = { loading: false, error: '', offline: false, rows: null, slow: false };
+  var activeHomeState = {
+    ownerKey: '', loading: false, error: '', offline: false, rows: null, seq: 0,
+  };
   var statusState = {
     id: '', loading: false, error: '', offline: false, order: null,
     slow: false, busyOffer: '', supportText: '', supportBusy: false,
@@ -1396,6 +1399,7 @@
     if (name !== 'orders') stopStatusPoll();
     if (name !== 'chat') stopChatPoll();
     window.scrollTo(0, 0);
+    if (name === 'home') { renderActiveHome(); loadActiveHome(); }
   }
   document.querySelectorAll('[data-nav]').forEach(function (el) {
     el.addEventListener('click', function () {
@@ -1500,11 +1504,13 @@
       notifState.rows = null; notifState.unread = 0;
       resetSupportUserState();
       resetSupportOrderState();
+      resetActiveHome();
       try { localStorage.removeItem('ingobia-v2-last-order'); } catch (e) { /* ignore */ }
       lastOrderId = '';
     }
     currentUser = user || null;
     sessionChecked = true;
+    if (!homeRegion.hidden) { renderActiveHome(); loadActiveHome(); }
     try {
       localStorage.setItem('s', '1');
       if (user) localStorage.setItem('ingobia-v2-user-id', String(user.id));
@@ -1522,6 +1528,7 @@
     notifState.rows = null; notifState.unread = 0;
     resetSupportUserState();
     resetSupportOrderState();
+    resetActiveHome();
     try {
       localStorage.removeItem('s');
       localStorage.removeItem('ingobia-v2-user-id');
@@ -2117,6 +2124,205 @@
     }
     if (!currentUser) { openAuth('orders'); return; }
     loadOrders(false);
+  }
+
+
+  /* الطلب النشط أولًا في الرئيسية: بطاقة من رد الخادم الطازج فقط،
+     بلا بيانات محلية أو قديمة. التحميل والفشل لا يعنيان «لا طلب»؛
+     الرد الناجح الفارغ وحده يخفي القسم. البطاقة تُنقّى قبل الحالة:
+     العميل بلا رسم كابتن ولا هاتف/بريد، والكابتن بلا بيانات عميل
+     زائدة (اسم بس، بلا هاتف/بريد/راكب/مستلم). */
+  var ACTIVE_HOME_STATUSES = ['published', 'offers_available', 'negotiating',
+    'awaiting_customer_approval', 'captain_selected', 'en_route_pickup',
+    'arrived_pickup', 'awaiting_price_approval', 'purchased_or_received',
+    'en_route_customer', 'delivered', 'disputed'];
+  function resetActiveHome() {
+    activeHomeState.ownerKey = '';
+    activeHomeState.loading = false;
+    activeHomeState.error = '';
+    activeHomeState.offline = false;
+    activeHomeState.rows = null;
+    activeHomeState.seq += 1;
+    renderActiveHome();
+  }
+  function activeHomeCard(order, meId) {
+    if (!order || ACTIVE_HOME_STATUSES.indexOf(order.status) === -1) return null;
+    var asCustomer = Boolean(order.customer && String(order.customer.id) === String(meId));
+    var asCaptain = Boolean(order.captain && String(order.captain.id) === String(meId));
+    if (!asCustomer && !asCaptain) return null;
+    var offers = asCustomer ? (order.offers || []).filter(function (offer) {
+      return offer.status === 'pending' &&
+        !(offer.expiresAt && new Date(offer.expiresAt).getTime() <= Date.now());
+    }).length : 0;
+    return {
+      id: String(order.id),
+      type: order.type,
+      status: order.status,
+      relation: asCustomer ? 'customer' : 'captain',
+      pickupAddress: order.pickupAddress || '',
+      dropoffAddress: order.dropoffAddress || '',
+      placeName: order.placeName || '',
+      fare: order.finalFare != null ? order.finalFare : order.proposedFare,
+      finalFare: order.finalFare != null,
+      purchaseLimit: order.type === 'purchase' ? order.purchaseLimit : null,
+      counterpartName: asCustomer
+        ? (order.captain && order.captain.name) || ''
+        : (order.customer && order.customer.name) || '',
+      offersWaiting: offers,
+      updatedAt: order.updatedAt || '',
+    };
+  }
+  function activeHomeStatusKey(card) {
+    if (card.relation === 'customer') return statusKey(card.status);
+    return {
+      captain_selected: 'activeHome.capSelected',
+      en_route_pickup: 'activeHome.capEnRoute',
+      arrived_pickup: 'activeHome.capArrived',
+      awaiting_price_approval: 'activeHome.capPrice',
+      purchased_or_received: 'activeHome.capPurchased',
+      en_route_customer: 'activeHome.capToCustomer',
+      delivered: 'activeHome.capDelivered',
+      disputed: 'activeHome.capDisputed',
+    }[card.status] || 'status.unknown';
+  }
+  function renderActiveHome() {
+    var host = document.getElementById('activeOrderRegion');
+    if (!host) return;
+    var s = activeHomeState;
+    var hint = false;
+    try { hint = localStorage.getItem('s') === '1'; } catch (e) { /* ignore */ }
+    if (!currentUser && !(hint && !sessionChecked)) { host.innerHTML = ''; return; }
+    if (s.rows && !s.rows.length && !s.loading && !s.error) {
+      host.innerHTML = '';
+      return;
+    }
+    var titleKey = s.rows && s.rows.length && s.rows[0].relation === 'captain'
+      ? 'activeHome.titleCaptain' : 'activeHome.titleCustomer';
+    var html = '<div class="active-home"><div class="order-card-top">' +
+      '<h2>' + esc(t(titleKey)) + '</h2>' +
+      (s.rows && s.rows.length
+        ? '<button class="ghost-btn small" type="button" id="activeHomeRefresh">' +
+          esc(t('orders.refresh')) + '</button>' : '') + '</div>';
+    if (s.loading && !s.rows) {
+      html += loadingCard('activeHome.loading', false);
+    } else if (s.error && !s.rows) {
+      html += '<div class="state-card error-card" role="alert"><p><strong>' +
+        esc(t(s.offline ? 'activeHome.offline' : 'activeHome.errorTitle')) +
+        '</strong></p><p class="sub">' + esc(t('activeHome.errorSub')) + '</p>' +
+        '<button class="retry-btn" type="button" id="activeHomeRetry">' +
+        esc(t('action.retry')) + '</button></div>';
+    } else if (s.rows) {
+      if (s.error) {
+        html += '<p class="preview-note" role="alert">' +
+          esc(t('activeHome.stale')) + '</p>';
+      }
+      html += s.rows.map(function (card) {
+        var from = card.type === 'ride' ? card.pickupAddress
+          : (card.placeName || card.pickupAddress);
+        var cardHtml = '<article class="state-card active-home-card">' +
+          '<p><strong>' + esc(serviceName(card.type)) + '</strong> ' +
+          '<span class="status-chip">' + esc(t(activeHomeStatusKey(card))) +
+          '</span></p>' +
+          '<p class="sub">' + esc(from) + '</p>' +
+          '<p class="sub">' + esc(card.dropoffAddress) + '</p>';
+        if (card.counterpartName) {
+          cardHtml += '<p class="sub">' +
+            esc(t(card.relation === 'customer' ? 'status.captainIs' : 'account.roleCustomer')) +
+            ': ' + esc(card.counterpartName) + '</p>';
+        }
+        if (card.purchaseLimit != null) {
+          cardHtml += '<p class="sub">' + esc(t('status.purchaseLimitLine')) +
+            ': ' + esc(card.purchaseLimit) + ' ' + esc(t('order.currency')) + '</p>';
+        }
+        cardHtml += '<p class="sub">' +
+          esc(t(card.finalFare ? 'status.finalFare' : 'status.yourFare')) +
+          ': ' + esc(card.fare) + ' ' + esc(t('order.currency')) +
+          (card.updatedAt ? ' — ' + esc(t('orders.lastUpdate')) + ' ' +
+            esc(formatWhen(card.updatedAt)) : '') + '</p>';
+        if (card.offersWaiting) {
+          cardHtml += '<p class="hint-line">' + esc(card.offersWaiting) + ' ' +
+            esc(t('activeHome.offersWaiting')) + '</p>';
+        }
+        cardHtml += '<div class="offer-actions">' +
+          '<button class="big-btn" type="button" data-active-open="' +
+          esc(card.id) + '" data-active-relation="' + esc(card.relation) +
+          '" data-active-status="' + esc(card.status) + '">' +
+          esc(t('activeHome.open')) + '</button>' +
+          '<button class="ghost-btn" type="button" data-active-chat="' +
+          esc(card.id) + '">' + esc(t('activeHome.chat')) + '</button></div>' +
+          '</article>';
+        return cardHtml;
+      }).join('');
+    }
+    html += '<details class="faq"><summary>' + esc(t('activeHome.helpQ')) +
+      '</summary><p>' + esc(t('activeHome.helpA')) + '</p><p>' +
+      esc(t('activeHome.helpB')) + '</p></details></div>';
+    host.innerHTML = html;
+    var retry = host.querySelector('#activeHomeRetry');
+    if (retry) retry.addEventListener('click', function () { loadActiveHome(true); });
+    var refresh = host.querySelector('#activeHomeRefresh');
+    if (refresh) refresh.addEventListener('click', function () { loadActiveHome(true); });
+    host.querySelectorAll('[data-active-open]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var workStages = ['captain_selected', 'en_route_pickup', 'arrived_pickup',
+          'awaiting_price_approval', 'purchased_or_received',
+          'en_route_customer', 'delivered'];
+        if (el.getAttribute('data-active-relation') === 'captain' &&
+            workStages.indexOf(el.getAttribute('data-active-status')) !== -1) {
+          openWork();
+        } else {
+          openStatus(el.getAttribute('data-active-open'));
+        }
+      });
+    });
+    host.querySelectorAll('[data-active-chat]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        openChat(el.getAttribute('data-active-chat'));
+      });
+    });
+  }
+  function loadActiveHome(manual) {
+    if (!currentUser) { renderActiveHome(); return Promise.resolve(); }
+    var s = activeHomeState;
+    var ownerKey = String(currentUser.id) + ':' + currentUser.role;
+    if (s.ownerKey !== ownerKey) {
+      s.ownerKey = ownerKey;
+      s.rows = null;
+      s.error = '';
+    }
+    if (s.loading && !manual) return Promise.resolve();
+    s.loading = true;
+    s.seq += 1;
+    var seq = s.seq;
+    renderActiveHome();
+    return api('/api/orders/mine?limit=30').then(function (data) {
+      if (seq !== s.seq || !currentUser ||
+          String(currentUser.id) + ':' + currentUser.role !== ownerKey) return;
+      s.loading = false;
+      s.error = '';
+      s.offline = false;
+      var seen = {};
+      s.rows = ((data && data.orders) || []).map(function (order) {
+        return activeHomeCard(order, currentUser.id);
+      }).filter(function (card) {
+        if (!card || seen[card.id]) return false;
+        seen[card.id] = true;
+        return true;
+      });
+      renderActiveHome();
+    }).catch(function (err) {
+      if (seq !== s.seq) return;
+      s.loading = false;
+      if (err && (err.status === 401 || err.status === 403)) {
+        s.rows = null;
+        s.error = '';
+        renderActiveHome();
+        return;
+      }
+      s.offline = !navigator.onLine || (err && err.code === 'offline');
+      s.error = 'activeHome.errorTitle';
+      renderActiveHome();
+    });
   }
 
   function supportBoxHtml(orderId) {
@@ -10729,6 +10935,7 @@
   window.INGOBIA_V2.chatSearchMatch = chatSearchMatch;
   window.INGOBIA_V2.adminActionMatch = adminActionMatch;
   window.INGOBIA_V2.secretLike = secretLike;
+  window.INGOBIA_V2.activeHomeCard = activeHomeCard;
 
   load();
   var params = new URLSearchParams(location.search);
@@ -10776,8 +10983,10 @@
     else if (!chatRegion.hidden) loadChatList();
     else if (!ordersRegion.hidden && statusState.id) loadStatus(false);
     else if (!ordersRegion.hidden) loadOrders(false);
+    else if (!homeRegion.hidden) loadActiveHome();
   });
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && !ordersRegion.hidden && statusState.id) loadStatus(false);
+    else if (!document.hidden && !homeRegion.hidden && currentUser) loadActiveHome();
   });
 })();
