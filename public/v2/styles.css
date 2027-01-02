@@ -383,6 +383,7 @@ html[data-theme="dark"] .danger-fill{color:#14100c}
 
 /* Saved places: same cards, touch >=48px, chips fill the order. */
 .place-card{margin:0}
+.passenger-card{margin:0}
 .place-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .place-actions .ghost-btn{flex:1 1 120px;width:auto;margin-top:0;min-height:48px}
 .place-default-check{display:flex;align-items:center;gap:10px;min-height:48px;margin:10px 0;cursor:pointer;font-weight:800}

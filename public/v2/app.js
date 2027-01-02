@@ -1367,11 +1367,13 @@
     if (acctEl) acctEl.hidden = name !== 'acct';
     var placesEl = document.getElementById('placesRegion');
     if (placesEl) placesEl.hidden = name !== 'places';
+    var passengersEl = document.getElementById('passengersRegion');
+    if (passengersEl) passengersEl.hidden = name !== 'passengers';
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       var active = el.getAttribute('data-nav') === name ||
         (name === 'order' && el.getAttribute('data-nav') === 'home') ||
         (name === 'auth' && el.getAttribute('data-nav') === 'account') ||
-        ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work' || name === 'notif' || name === 'acct' || name === 'places') && el.getAttribute('data-nav') === 'account');
+        ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work' || name === 'notif' || name === 'acct' || name === 'places' || name === 'passengers') && el.getAttribute('data-nav') === 'account');
       el.classList.toggle('active', active);
       if (active) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
@@ -1475,6 +1477,8 @@
       draft = blankOrder(draft.type);
       recentPlacesState.rows = null; recentPlacesState.ownerId = '';
       savedPassengersState.rows = null; savedPassengersState.ownerId = '';
+    passengersManageState.rows = null; passengersManageState.ownerId = '';
+    passengersManageState.form = null; passengersManageState.confirmDeleteId = '';
       notifState.prefsDraft = null; notifState.prefsOwnerId = '';
       notifState.rows = null; notifState.unread = 0;
       try { localStorage.removeItem('ingobia-v2-last-order'); } catch (e) { /* ignore */ }
@@ -1491,6 +1495,8 @@
     currentUser = null;
     recentPlacesState.rows = null; recentPlacesState.ownerId = '';
     savedPassengersState.rows = null; savedPassengersState.ownerId = '';
+    passengersManageState.rows = null; passengersManageState.ownerId = '';
+    passengersManageState.form = null; passengersManageState.confirmDeleteId = '';
     notifState.prefsDraft = null; notifState.prefsOwnerId = '';
     notifState.rows = null; notifState.unread = 0;
     try {
@@ -1853,7 +1859,8 @@
       '<button class="ghost-btn" type="button" id="accountNotif"></button>' +
       '<button class="ghost-btn" type="button" id="accountData"></button>' +
       (user.role === 'customer'
-        ? '<button class="ghost-btn" type="button" id="accountPlaces"></button>' : '') +
+        ? '<button class="ghost-btn" type="button" id="accountPlaces"></button>' +
+          '<button class="ghost-btn" type="button" id="accountPassengers"></button>' : '') +
       '<button class="ghost-btn" type="button" id="accountChat"></button>' +
       (isStaff()
         ? '<button class="ghost-btn" type="button" id="accountAdmin"></button>' : '') +
@@ -1891,6 +1898,11 @@
     if (placesBtn) {
       placesBtn.textContent = t('places.openFromAccount');
       placesBtn.addEventListener('click', openPlaces);
+    }
+    var passengersBtn = accountRegion.querySelector('#accountPassengers');
+    if (passengersBtn) {
+      passengersBtn.textContent = t('passengers.openFromAccount');
+      passengersBtn.addEventListener('click', openPassengers);
     }
     var chatBtn = accountRegion.querySelector('#accountChat');
     chatBtn.textContent = t(isStaff() ? 'chat.openSupportFromAccount' : 'chat.openFromAccount');
@@ -3632,6 +3644,313 @@
           s.busy = '';
           showToast(t('places.failed'));
           renderPlaces();
+        });
+      });
+    });
+  }
+
+  /* Saved-passenger management on the same server: the customer's own
+     list only (GET/POST/DELETE /api/me/passengers, customer role,
+     owner=self with no admin bypass). The server owns validation, the
+     cap and duplicate merging; this screen shows its answer honestly
+     and never invents a limit. Rows and the add form stay tied to the
+     account that loaded them, and a successful change refreshes the
+     order-step chips cache for the same account. */
+  var passengersRegion = document.getElementById('passengersRegion');
+  var passengersManageState = {
+    loading: false, error: '', offline: false, slow: false,
+    rows: null, ownerId: '', busy: '', formError: '',
+    form: null, confirmDeleteId: '',
+  };
+  var PASSENGER_RELS = ['self', 'son', 'daughter', 'husband', 'wife', 'relative', 'other'];
+  function sanitizePassengers(data) {
+    var rows = data && Array.isArray(data.passengers) ? data.passengers : [];
+    return rows.filter(function (passenger) {
+      return passenger && passenger.id != null
+        && typeof passenger.name === 'string' && passenger.name.trim()
+        && (passenger.gender === 'male' || passenger.gender === 'female');
+    }).map(function (passenger) {
+      return { id: String(passenger.id), name: passenger.name.trim().slice(0, 80),
+        relationship: PASSENGER_RELS.indexOf(passenger.relationship) !== -1
+          ? passenger.relationship : 'other',
+        gender: passenger.gender,
+        phone: typeof passenger.phone === 'string' ? passenger.phone.slice(0, 20) : '' };
+    });
+  }
+  function openPassengers() {
+    if (!currentUser) { openAuth('account'); return; }
+    if (currentUser.role !== 'customer') { openAccount(); return; }
+    passengersManageState.form = null;
+    passengersManageState.confirmDeleteId = '';
+    passengersManageState.formError = '';
+    showView('passengers');
+    loadPassengers(false);
+  }
+  function loadPassengers(manual) {
+    if (!currentUser || currentUser.role !== 'customer') return Promise.resolve();
+    var s = passengersManageState;
+    if (s.ownerId !== String(currentUser.id)) {
+      s.rows = null;
+      s.ownerId = String(currentUser.id);
+      s.form = null;
+      s.confirmDeleteId = '';
+    }
+    if (s.loading) return Promise.resolve();
+    s.loading = true;
+    s.error = '';
+    s.slow = false;
+    renderPassengers();
+    var ownerId = s.ownerId;
+    var slowTimer = setTimeout(function () {
+      if (s.loading && !s.rows && s.ownerId === ownerId) {
+        s.slow = true;
+        renderPassengers();
+      }
+    }, 8000);
+    return api('/api/me/passengers').then(function (data) {
+      clearTimeout(slowTimer);
+      if (s.ownerId !== ownerId) return;
+      s.loading = false;
+      s.offline = false;
+      s.rows = sanitizePassengers(data);
+      savedPassengersState.rows = s.rows;
+      savedPassengersState.ownerId = ownerId;
+      savedPassengersState.failed = false;
+      renderPassengers();
+    }).catch(function (err) {
+      clearTimeout(slowTimer);
+      if (s.ownerId !== ownerId) return;
+      s.loading = false;
+      if (err && (err.status === 401 || err.status === 403)) {
+        openAuth('account');
+        return;
+      }
+      s.offline = !navigator.onLine || (err && err.code === 'offline');
+      s.error = s.offline && s.rows ? ''
+        : s.offline ? 'passengers.offline' : 'passengers.errorTitle';
+      renderPassengers();
+      if (manual) showToast(t('passengers.failed'));
+    });
+  }
+  function passengerFormHtml() {
+    var s = passengersManageState;
+    var f = s.form;
+    return '<section class="state-card close-card"><h2>' +
+      esc(t('passengers.addTitle')) + '</h2>' +
+      '<label class="field"><span>' + esc(t('passengers.name')) + '</span>' +
+      '<input id="passengerName" maxlength="80" value="' + esc(f.name) +
+      '" placeholder="' + esc(t('passengers.nameHint')) + '"></label>' +
+      '<p class="choice-label">' + esc(t('passengers.relationship')) + '</p>' +
+      '<div class="fare-chips" role="group">' +
+      PASSENGER_RELS.map(function (rel) {
+        return '<button type="button" class="chip' +
+          (f.relationship === rel ? ' active' : '') +
+          '" data-passenger-rel="' + rel + '" aria-pressed="' +
+          (f.relationship === rel) + '">' +
+          esc(t(passengerRelKey(rel))) + '</button>';
+      }).join('') + '</div>' +
+      '<p class="choice-label">' + esc(t('passengers.gender')) + '</p>' +
+      '<div class="fare-chips" role="group">' +
+      [['male', 'order.riderMale'], ['female', 'order.riderFemale']].map(function (g) {
+        return '<button type="button" class="chip' + (f.gender === g[0] ? ' active' : '') +
+          '" data-passenger-gender="' + g[0] + '" aria-pressed="' +
+          (f.gender === g[0]) + '">' + esc(t(g[1])) + '</button>';
+      }).join('') + '</div>' +
+      '<p class="hint-line">' + esc(t('passengers.genderHint')) + '</p>' +
+      '<label class="field"><span>' + esc(t('passengers.phone')) + '</span>' +
+      '<input id="passengerPhone" inputmode="tel" dir="ltr" value="' + esc(f.phone) +
+      '" placeholder="' + esc(t('passengers.phoneHint')) + '"></label>' +
+      (s.formError ? '<p class="preview-note" role="alert">' +
+        esc(t(s.formError)) + '</p>' : '') +
+      '<button class="big-btn" type="button" id="passengerSave"' +
+      (s.busy === 'save' ? ' disabled' : '') + '>' +
+      esc(t(s.busy === 'save' ? 'passengers.saving' : 'passengers.save')) + '</button>' +
+      '<button class="ghost-btn" type="button" id="passengerCancel">' +
+      esc(t('passengers.cancel')) + '</button></section>';
+  }
+  function renderPassengers() {
+    if (!passengersRegion || !currentUser) return;
+    var s = passengersManageState;
+    var state = pickState({
+      error: Boolean(s.error) && !s.rows,
+      loading: s.loading && !s.rows,
+      empty: Boolean(s.rows && !s.rows.length),
+    });
+    var body = '<div class="order-head"><button class="ghost-btn small" type="button" ' +
+      'id="passengersBack">' + esc(t('captain.backAccount')) + '</button><div><h1>' +
+      esc(t('passengers.title')) + '</h1><small>' + esc(t('passengers.sub')) +
+      '</small></div><button class="ghost-btn small" type="button" id="passengersRefresh">' +
+      esc(t('orders.refresh')) + '</button></div>' +
+      '<details class="faq"><summary>' + esc(t('passengers.helpQ')) +
+      '</summary><p>' + esc(t('passengers.helpA')) + '</p><p>' +
+      esc(t('passengers.helpB')) + '</p></details>';
+    if (s.offline && s.rows) {
+      body += '<p class="preview-note">' + esc(t('passengers.offline')) + '</p>';
+    }
+    if (s.form) body += passengerFormHtml();
+    if (state === 'loading') body += loadingCard('passengers.loading', s.slow);
+    else if (state === 'error') body += errorCard(s.error, 'passengersRetry');
+    else if (state === 'empty') {
+      body += '<div class="state-card"><p><strong>' + esc(t('passengers.emptyTitle')) +
+        '</strong></p><p class="sub">' + esc(t('passengers.emptySub')) + '</p></div>';
+    } else if (s.rows) {
+      body += '<div class="orders-list">' + s.rows.map(function (row) {
+        var confirming = s.confirmDeleteId === row.id;
+        return '<div class="state-card session-card passenger-card">' +
+          '<div class="order-card-top"><strong>' + esc(row.name) + '</strong>' +
+          '<span class="status-chip">' + esc(t(passengerRelKey(row.relationship))) +
+          '</span></div>' +
+          '<p class="sub">' +
+          esc(t(row.gender === 'female' ? 'order.riderFemale' : 'order.riderMale')) +
+          (row.phone ? ' · <span dir="ltr">' + esc(row.phone) + '</span>' : '') + '</p>' +
+          (confirming
+            ? '<p><strong>' + esc(t('passengers.deleteTitle')) + '</strong></p>' +
+              '<p class="sub">' + esc(t('passengers.deleteWarn')) + '</p>' +
+              '<div class="place-actions">' +
+              '<button class="ghost-btn danger-btn" type="button" data-passenger-delete-confirm="' +
+              esc(row.id) + '"' + (s.busy ? ' disabled' : '') + '>' +
+              esc(t('passengers.deleteConfirm')) + '</button>' +
+              '<button class="ghost-btn" type="button" data-passenger-delete-cancel="1">' +
+              esc(t('passengers.deleteCancel')) + '</button></div>'
+            : '<div class="place-actions">' +
+              '<button class="ghost-btn danger-btn" type="button" data-passenger-delete="' +
+              esc(row.id) + '"' + (s.busy ? ' disabled' : '') + '>' +
+              esc(t('passengers.delete')) + '</button></div>') +
+          '</div>';
+      }).join('') + '</div>';
+    }
+    if (!s.form && state !== 'loading' && state !== 'error') {
+      body += '<button class="big-btn" type="button" id="passengerAdd">' +
+        esc(t('passengers.add')) + '</button>';
+    }
+    passengersRegion.innerHTML = body;
+    bindPassengers();
+  }
+  function syncPassengerForm() {
+    var s = passengersManageState;
+    if (!s.form) return;
+    var name = passengersRegion.querySelector('#passengerName');
+    var phone = passengersRegion.querySelector('#passengerPhone');
+    if (name) s.form.name = name.value;
+    if (phone) s.form.phone = phone.value;
+  }
+  function bindPassengers() {
+    var s = passengersManageState;
+    var back = passengersRegion.querySelector('#passengersBack');
+    if (back) back.addEventListener('click', openAccount);
+    var refresh = passengersRegion.querySelector('#passengersRefresh');
+    if (refresh) refresh.addEventListener('click', function () { loadPassengers(true); });
+    var retry = passengersRegion.querySelector('#passengersRetry');
+    if (retry) retry.addEventListener('click', function () { loadPassengers(true); });
+    var add = passengersRegion.querySelector('#passengerAdd');
+    if (add) add.addEventListener('click', function () {
+      s.form = { name: '', relationship: 'other', gender: '', phone: '' };
+      s.formError = '';
+      s.confirmDeleteId = '';
+      renderPassengers();
+      var input = passengersRegion.querySelector('#passengerName');
+      if (input) input.focus();
+    });
+    var cancel = passengersRegion.querySelector('#passengerCancel');
+    if (cancel) cancel.addEventListener('click', function () {
+      s.form = null;
+      s.formError = '';
+      renderPassengers();
+    });
+    passengersRegion.querySelectorAll('[data-passenger-rel]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        if (!s.form) return;
+        syncPassengerForm();
+        s.form.relationship = el.getAttribute('data-passenger-rel');
+        if (s.form.relationship === 'son' || s.form.relationship === 'husband') {
+          s.form.gender = 'male';
+        } else if (s.form.relationship === 'daughter' || s.form.relationship === 'wife') {
+          s.form.gender = 'female';
+        }
+        renderPassengers();
+      });
+    });
+    passengersRegion.querySelectorAll('[data-passenger-gender]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        if (!s.form) return;
+        syncPassengerForm();
+        s.form.gender = el.getAttribute('data-passenger-gender');
+        renderPassengers();
+      });
+    });
+    var save = passengersRegion.querySelector('#passengerSave');
+    if (save) save.addEventListener('click', function () {
+      if (s.busy === 'save' || !s.form) return;
+      syncPassengerForm();
+      if (s.form.name.trim().length < 2) {
+        s.formError = 'passengers.needName'; renderPassengers(); return;
+      }
+      if (s.form.gender !== 'male' && s.form.gender !== 'female') {
+        s.formError = 'passengers.needGender'; renderPassengers(); return;
+      }
+      var phone = s.form.phone.replace(/[\s()-]/g, '');
+      if (phone && !/^\+?\d{10,15}$/.test(phone)) {
+        s.formError = 'passengers.needPhone'; renderPassengers(); return;
+      }
+      s.busy = 'save';
+      s.formError = '';
+      renderPassengers();
+      api('/api/me/passengers', {
+        method: 'POST',
+        body: {
+          name: s.form.name.trim(),
+          relationship: s.form.relationship,
+          gender: s.form.gender,
+          phone: phone || undefined,
+        },
+      }).then(function (data) {
+        s.busy = '';
+        s.form = null;
+        showToast(t(data && data.duplicatePrevented
+          ? 'passengers.merged' : 'passengers.saved'));
+        return loadPassengers(false);
+      }).catch(function (err) {
+        s.busy = '';
+        if (err && (err.status === 401 || err.status === 403)) { openAuth('account'); return; }
+        if (err && err.code === 'saved_passenger_limit') s.formError = 'passengers.limit';
+        else if (err && err.status === 422) s.formError = 'passengers.check';
+        else s.formError = 'passengers.failed';
+        renderPassengers();
+      });
+    });
+    passengersRegion.querySelectorAll('[data-passenger-delete]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        s.confirmDeleteId = el.getAttribute('data-passenger-delete');
+        renderPassengers();
+      });
+    });
+    passengersRegion.querySelectorAll('[data-passenger-delete-cancel]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        s.confirmDeleteId = '';
+        renderPassengers();
+      });
+    });
+    passengersRegion.querySelectorAll('[data-passenger-delete-confirm]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        if (s.busy) return;
+        s.busy = 'delete';
+        renderPassengers();
+        api('/api/me/passengers/' +
+          encodeURIComponent(el.getAttribute('data-passenger-delete-confirm')), {
+          method: 'DELETE',
+        }).then(function () {
+          s.busy = '';
+          s.confirmDeleteId = '';
+          showToast(t('passengers.deleted'));
+          return loadPassengers(false);
+        }).catch(function (err) {
+          s.busy = '';
+          s.confirmDeleteId = '';
+          if (err && (err.status === 401 || err.status === 403)) { openAuth('account'); return; }
+          showToast(t(err && err.status === 404
+            ? 'passengers.gone' : 'passengers.failed'));
+          if (err && err.status === 404) { loadPassengers(false); return; }
+          renderPassengers();
         });
       });
     });
