@@ -6968,6 +6968,8 @@
     complaintNotes: {}, complaintOutcomes: {},
     fraudFlags: null, fraudQuery: '', fraudFilter: 'open',
     fraudNotes: {},
+    trustIncidents: null, trustQuery: '', trustFilter: 'open',
+    trustNotes: {}, trustOutcomes: {},
     purchases: null, purchQuery: '', purchFilter: 'disputed',
     purchNotes: {}, purchRefs: {},
     settings: null, settingsHidden: 0, settingsCanManage: false,
@@ -7025,6 +7027,8 @@
       sub: 'admin.actComplaintsSub', words: 'admin.actComplaintsWords' },
     { id: 'fraud', name: 'admin.actFraud', sub: 'admin.actFraudSub',
       words: 'admin.actFraudWords' },
+    { id: 'trust', name: 'admin.actTrust', sub: 'admin.actTrustSub',
+      words: 'admin.actTrustWords' },
     { id: 'purchases', name: 'admin.actPurchases',
       sub: 'admin.actPurchasesSub', words: 'admin.actPurchasesWords' },
     { id: 'settings', name: 'admin.actSettings',
@@ -7044,6 +7048,10 @@
       return ['admin', 'developer'].indexOf(currentUser.role) !== -1;
     }
     if (a.id === 'fraud') return hasCap('trust.manage');
+    if (a.id === 'trust') {
+      return ['admin', 'developer'].indexOf(currentUser.role) !== -1 &&
+        hasCap('trust.manage');
+    }
     if (a.id === 'purchases') {
       return currentUser.role !== 'support' && hasCap('points.manage');
     }
@@ -7144,7 +7152,8 @@
   function adminHasContent() {
     var s = adminState;
     return Boolean(s.orders || s.captainOrders || s.catalog || s.usersList ||
-      s.coupons || s.ledger || s.complaints || s.fraudFlags || s.purchases ||
+      s.coupons || s.ledger || s.complaints || s.fraudFlags ||
+      s.trustIncidents || s.purchases ||
       s.settings || s.notifDeliveries || s.teamMetrics || s.teamTasks ||
       s.switches || s.auditRows);
   }
@@ -7209,6 +7218,7 @@
       : id === 'accounting' ? '/api/admin/power/accounting?limit=30'
       : id === 'complaints' ? '/api/admin/dashboard?section=complaints&limit=30'
       : id === 'fraud' ? '/api/admin/dashboard?section=fraud&limit=30'
+      : id === 'trust' ? '/api/admin/dashboard?section=trust&limit=30'
       : id === 'purchases' ? '/api/admin/dashboard?section=purchases&limit=30'
       : id === 'settings' ? '/api/admin/power/settings'
       : id === 'notif'
@@ -7224,6 +7234,8 @@
         s.complaints = (data && data.complaints) || [];
       } else if (id === 'fraud') {
         s.fraudFlags = (data && data.fraudFlags) || [];
+      } else if (id === 'trust') {
+        s.trustIncidents = (data && data.trustIncidents) || [];
       } else if (id === 'purchases') {
         s.purchases = (data && data.pointPurchases) || [];
       } else if (id === 'settings') {
@@ -7281,6 +7293,7 @@
       else if (s.section === 'exports') html += adminExportsHtml();
       else if (s.section === 'complaints') html += adminComplaintsHtml();
       else if (s.section === 'fraud') html += adminFraudHtml();
+      else if (s.section === 'trust') html += adminTrustHtml();
       else if (s.section === 'purchases') html += adminPurchasesHtml();
       else if (s.section === 'settings') html += adminSettingsHtml();
       else if (s.section === 'notif') html += adminNotifHtml();
@@ -8036,6 +8049,155 @@
       return card + '</div>';
     }).join('');
   }
+  /* Trust incidents reuse the existing server queue and review route
+     as-is (trust.manage, admin/developer only, support hard-blocked
+     server-side, reason required, probation/restriction decided by
+     the server policy, disputed order needs an explicit outcome).
+     Names and linked order status come from the server payload. */
+  var TRUST_TYPE_KEYS = {
+    theft: 'close.catTheft', fraud: 'close.catFraud',
+    safety: 'admin.trustTypeSafety', damage: 'close.catDamage',
+    delay: 'close.catDelay', no_show: 'close.catNoShow',
+    abuse: 'admin.trustTypeAbuse', payment: 'admin.trustTypePayment',
+    quality: 'close.catQuality', other: 'admin.trustTypeOther',
+  };
+  function adminTrustHtml() {
+    var s = adminState;
+    if (['admin', 'developer'].indexOf(currentUser.role) === -1 ||
+        !hasCap('trust.manage')) {
+      return '<div class="state-card"><p><strong>' +
+        esc(t('admin.trustForbidden')) + '</strong></p></div>';
+    }
+    var html = '<h2>' + esc(t('admin.trustTitle')) + '</h2>' +
+      '<details class="faq"><summary>' + esc(t('admin.trustHelpQ')) +
+      '</summary><p>' + esc(t('admin.trustHelpA')) + '</p><p>' +
+      esc(t('admin.trustHelpB')) + '</p></details>' +
+      '<label class="field"><span>' + esc(t('admin.trustSearch')) +
+      '</span><input id="trustSearch" type="search" value="' +
+      esc(s.trustQuery) + '"></label><div class="choice-grid">' +
+      [['open', 'admin.teamOpen'], ['all', 'admin.trustAll'],
+       ['proven', 'admin.complaintProven'],
+       ['rejected', 'admin.complaintRejected'],
+       ['resolved', 'admin.trustResolved']].map(function (m) {
+        return '<button type="button" class="choice' +
+          (s.trustFilter === m[0] ? ' active' : '') +
+          '" data-trust-filter="' + m[0] + '"><strong>' + esc(t(m[1])) +
+          '</strong></button>';
+      }).join('') + '</div>';
+    if (!s.trustIncidents) return html;
+    if (!s.trustIncidents.length) {
+      return html + '<div class="state-card"><p>' +
+        esc(t('admin.trustEmpty')) + '</p></div>';
+    }
+    var statusKey = function (status) {
+      return status === 'reported' ? 'admin.trustReported'
+        : status === 'under_review' ? 'captain.status.pending'
+        : status === 'proven' ? 'admin.complaintProven'
+        : status === 'rejected' ? 'admin.complaintRejected'
+        : 'admin.trustResolved';
+    };
+    var severityKey = function (sev) {
+      return sev === 'serious' ? 'admin.trustSeveritySerious'
+        : sev === 'medium' ? 'admin.trustSeverityMedium'
+        : 'admin.trustSeverityMinor';
+    };
+    var q = s.trustQuery.trim().toLowerCase();
+    var rows = s.trustIncidents.filter(function (i) {
+      if (s.trustFilter === 'open' &&
+          ['reported', 'under_review'].indexOf(i.status) === -1) {
+        return false;
+      }
+      if (s.trustFilter !== 'all' && s.trustFilter !== 'open' &&
+          i.status !== s.trustFilter) return false;
+      return !q || [i.userName, i.reporterName,
+        t(TRUST_TYPE_KEYS[i.type] || 'admin.trustTypeOther'), i.details]
+        .join(' ').toLowerCase().indexOf(q) !== -1;
+    });
+    if (!rows.length) {
+      return html + '<div class="state-card"><p>' +
+        esc(t('admin.trustNoMatch')) + '</p></div>';
+    }
+    return html + rows.map(function (i) {
+      var terminal = ['proven', 'rejected', 'resolved']
+        .indexOf(i.status) !== -1;
+      var card = '<div class="state-card"><div class="order-card-top">' +
+        '<strong>' +
+        esc(t(TRUST_TYPE_KEYS[i.type] || 'admin.trustTypeOther')) +
+        '</strong><span class="status-chip">' +
+        esc(t(statusKey(i.status))) + '</span></div>' +
+        '<p class="sub">' + esc(t('admin.trustAccount')) + ': ' +
+        esc(i.userName || t('admin.trustUnknownName')) +
+        (i.reporterName ? ' — ' + esc(t('admin.trustReporter')) + ': ' +
+          esc(i.reporterName) : '') + '</p>' +
+        '<p class="sub">' + esc(t(severityKey(i.severity))) +
+        (i.orderId ? ' — ' + esc(t('admin.fraudLinkedOrder')) : '') +
+        ' — ' + esc(formatWhen(i.createdAt)) + '</p>';
+      if (i.details) {
+        card += '<p class="sub">' + esc(t('admin.trustDetails')) + ': ' +
+          esc(i.details) + '</p>';
+      }
+      if (i.evidenceNote) {
+        card += '<p class="sub">' + esc(t('admin.trustEvidence')) + ': ' +
+          esc(i.evidenceNote) + '</p>';
+      }
+      if (i.reviewNote) {
+        card += '<p class="sub">' + esc(t('admin.trustReviewNote')) +
+          ': ' + esc(i.reviewNote) + '</p>';
+      }
+      if (i.status === 'proven' && i.probationUntil) {
+        var restrictionKey = i.restriction === 'orders_paused'
+          ? 'admin.trustRestrictionPaused'
+          : i.restriction === 'limited_value'
+            ? 'admin.trustRestrictionLimited'
+            : 'admin.trustRestrictionMonitoring';
+        card += '<p class="sub">' + esc(t(restrictionKey)) + ' — ' +
+          esc(t('admin.trustProbationUntil')) + ' ' +
+          esc(formatWhen(i.probationUntil)) + '</p>';
+      }
+      if (currentUser && i.userId === currentUser.id) {
+        card += '<p class="sub">' + esc(t('admin.trustOwnIncident')) +
+          '</p>';
+        return card + '</div>';
+      }
+      if (terminal) {
+        card += '<p class="sub">' + esc(t('admin.trustCorrectNote')) +
+          '</p>';
+      }
+      if (i.orderStatus === 'disputed' && !terminal) {
+        card += '<p class="sub"><strong>' +
+          esc(t('admin.complaintOutcome')) +
+          '</strong></p><div class="choice-grid">' +
+          [['resume', 'admin.complaintResume'],
+           ['cancel', 'admin.complaintCancelOrder']].map(function (m) {
+            return '<button type="button" class="choice' +
+              (s.trustOutcomes[i.id] === m[0] ? ' active' : '') +
+              '" data-trust-outcome="' + esc(i.id) + ':' + m[0] +
+              '"><strong>' + esc(t(m[1])) + '</strong></button>';
+          }).join('') + '</div>';
+      }
+      var acts = [];
+      if (i.status === 'reported') {
+        acts.push(['under_review', 'admin.complaintReviewBtn']);
+      }
+      [['proven', 'admin.trustProveBtn'],
+       ['rejected', 'admin.trustRejectBtn'],
+       ['resolved', 'admin.trustResolveBtn']].forEach(function (a) {
+        if (a[0] !== i.status) acts.push(a);
+      });
+      card += '<label class="field"><span>' +
+        esc(t('admin.trustDecisionReason')) + '</span>' +
+        '<input data-trust-note="' + esc(i.id) +
+        '" maxlength="1000" value="' +
+        esc(s.trustNotes[i.id] || '') + '"></label>' +
+        '<div class="offer-actions">' + acts.map(function (a) {
+          return '<button class="ghost-btn" type="button" ' +
+            'data-trust-act="' + esc(i.id) + ':' + a[0] + '"' +
+            (s.busy ? ' disabled' : '') + '>' +
+            esc(t(a[1])) + '</button>';
+        }).join('') + '</div>';
+      return card + '</div>';
+    }).join('');
+  }
   /* Disputed point purchases reuse the existing server queue and
      decision routes as-is (points.manage, support hard-blocked, never
      own purchase, reason required, transfer reference for confirm and
@@ -8717,6 +8879,10 @@
     adminRegion.querySelectorAll('[data-fraud-note]').forEach(function (el) {
       adminState.fraudNotes[el.getAttribute('data-fraud-note')] = el.value;
     });
+    v = elVal('#trustSearch'); if (v !== null) adminState.trustQuery = v;
+    adminRegion.querySelectorAll('[data-trust-note]').forEach(function (el) {
+      adminState.trustNotes[el.getAttribute('data-trust-note')] = el.value;
+    });
     v = elVal('#purchSearch'); if (v !== null) adminState.purchQuery = v;
     adminRegion.querySelectorAll('[data-purch-note]').forEach(function (el) {
       adminState.purchNotes[el.getAttribute('data-purch-note')] = el.value;
@@ -9294,6 +9460,77 @@
             }
             adminState.notice = err && err.status === 403
               ? 'admin.fraudForbidden' : 'admin.fraudFailed';
+            renderAdmin();
+          });
+      });
+    });
+    var trustSearch = adminRegion.querySelector('#trustSearch');
+    if (trustSearch) trustSearch.addEventListener('input', function () {
+      syncAdminInputs();
+      adminState.trustQuery = trustSearch.value;
+      var pos = trustSearch.selectionStart; renderAdmin();
+      var again = adminRegion.querySelector('#trustSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    });
+    adminRegion.querySelectorAll('[data-trust-filter]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.trustFilter = el.getAttribute('data-trust-filter');
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-trust-outcome]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        var parts = el.getAttribute('data-trust-outcome')
+          .split(String.fromCharCode(58));
+        adminState.trustOutcomes[parts[0]] = parts[1];
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-trust-act]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        if (['admin', 'developer'].indexOf(currentUser.role) === -1 ||
+            !hasCap('trust.manage') || adminState.busy) return;
+        var parts = el.getAttribute('data-trust-act')
+          .split(String.fromCharCode(58));
+        var note = (adminState.trustNotes[parts[0]] || '').trim();
+        if (note.length < 3) {
+          adminState.notice = 'admin.trustNeedReason';
+          renderAdmin();
+          return;
+        }
+        var incident = (adminState.trustIncidents || []).filter(
+          function (i) { return i.id === parts[0]; })[0];
+        var body = { decision: parts[1], note: note };
+        if (incident && incident.orderStatus === 'disputed' &&
+            parts[1] !== 'under_review') {
+          if (!adminState.trustOutcomes[parts[0]]) {
+            adminState.notice = 'admin.trustNeedOutcome';
+            renderAdmin();
+            return;
+          }
+          body.outcome = adminState.trustOutcomes[parts[0]];
+        }
+        if (!window.confirm(t('admin.trustConfirm'))) return;
+        adminState.busy = 'trust'; renderAdmin();
+        api('/api/admin/incidents/' + encodeURIComponent(parts[0]) +
+          '/review', { method: 'POST', body: body })
+          .then(function () {
+            adminState.busy = ''; adminState.notice = 'admin.trustDone';
+            delete adminState.trustNotes[parts[0]];
+            delete adminState.trustOutcomes[parts[0]];
+            renderAdmin(); loadAdminSection('trust');
+          }).catch(function (err) {
+            adminState.busy = '';
+            if (err && err.status === 409) {
+              adminState.notice = 'admin.trustAlready';
+              renderAdmin(); loadAdminSection('trust');
+              return;
+            }
+            adminState.notice = err && err.status === 403
+              ? 'admin.trustForbidden' : 'admin.trustFailed';
             renderAdmin();
           });
       });

@@ -2352,7 +2352,10 @@ function createApp(options = {}) {
       complaintId: row.complaint_id, type: row.type, severity: row.severity, status: row.status,
       details: row.details, evidenceNote: row.evidence_note, reviewNote: row.review_note,
       reviewedBy: row.reviewed_by, reviewedAt: row.reviewed_at, probationUntil: row.probation_until,
-      restriction: row.restriction, createdAt: row.created_at, updatedAt: row.updated_at } : null;
+      restriction: row.restriction, createdAt: row.created_at, updatedAt: row.updated_at,
+      ...(row.user_name !== undefined ? { userName: row.user_name,
+        reporterName: row.reporter_name || null,
+        orderStatus: row.order_status || null } : {}) } : null;
   }
   function createTrustIncidentFromComplaint(complaint, detailCategory = null) {
     if (!complaint?.against_id) return null;
@@ -3811,10 +3814,12 @@ function createApp(options = {}) {
     // role-default capability; denies are applied last and win.
     for (const g of grants) if (g.effect === 'deny') caps.delete(g.capability);
     // Hard role boundaries, even via a grant: support never sees/creates
-    // coupons and never lists, views or reviews captain document images.
+    // coupons, never lists/views/reviews captain document images, and
+    // never manages trust incidents (admin/developer only).
     if (user.role === 'support') {
       caps.delete('coupons.view'); caps.delete('coupons.manage');
       caps.delete('documents.view'); caps.delete('documents.review');
+      caps.delete('trust.manage');
     }
     return [...caps];
   }
@@ -4042,12 +4047,22 @@ function createApp(options = {}) {
         pagination: { fraudFlags: sliced.pagination } };
     }
     if (section === 'trust') {
+      // Account/reporter names and the linked order status travel with
+      // each incident so a trust decision is never made blind on raw
+      // ids, and a disputed order's required outcome is visible before
+      // deciding. trust.manage gates the section; support is hard-blocked.
       const page = pageParams(url, { arity: 3 });
-      const priority = "CASE WHEN status IN ('reported','under_review') THEN 0 ELSE 1 END";
-      const rows = all(`SELECT * FROM trust_incidents
+      const priority = "CASE WHEN ti.status IN ('reported','under_review') THEN 0 ELSE 1 END";
+      const rows = all(`SELECT ti.*, u.name AS user_name,
+          r.name AS reporter_name, o.status AS order_status
+        FROM trust_incidents ti
+        LEFT JOIN users u ON u.id=ti.user_id
+        LEFT JOIN users r ON r.id=ti.reporter_id
+        LEFT JOIN complaints c ON c.id=ti.complaint_id
+        LEFT JOIN orders o ON o.id=COALESCE(ti.order_id, c.order_id)
         ${page.cursor ? `WHERE (${priority}>? OR (${priority}=?
-          AND (created_at<? OR (created_at=? AND id<?))))` : ''}
-        ORDER BY ${priority} ASC, created_at DESC, id DESC LIMIT ?`,
+          AND (ti.created_at<? OR (ti.created_at=? AND ti.id<?))))` : ''}
+        ORDER BY ${priority} ASC, ti.created_at DESC, ti.id DESC LIMIT ?`,
         ...(page.cursor ? [page.cursor[0], page.cursor[0], page.cursor[1], page.cursor[1], page.cursor[2]] : []),
         page.limit + 1);
       const sliced = pageSlice(rows, page.limit, (row) => [
