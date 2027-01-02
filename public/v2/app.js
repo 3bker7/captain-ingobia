@@ -1499,6 +1499,7 @@
       notifState.prefsDraft = null; notifState.prefsOwnerId = '';
       notifState.rows = null; notifState.unread = 0;
       resetSupportUserState();
+      resetSupportOrderState();
       try { localStorage.removeItem('ingobia-v2-last-order'); } catch (e) { /* ignore */ }
       lastOrderId = '';
     }
@@ -1520,6 +1521,7 @@
     notifState.prefsDraft = null; notifState.prefsOwnerId = '';
     notifState.rows = null; notifState.unread = 0;
     resetSupportUserState();
+    resetSupportOrderState();
     try {
       localStorage.removeItem('s');
       localStorage.removeItem('ingobia-v2-user-id');
@@ -5493,6 +5495,7 @@
     messages: null, threadLoading: false, threadError: '', draft: '',
     internal: false, pending: [], busy: '', notice: '', staffUsers: null,
     transferTo: '', escalateReason: '', feePercent: '50', feeReason: '',
+    threadOrder: null,
     managerNote: '', feePreview: null, feeKey: '', feeSig: '',
   };
   var chatTimer = null;
@@ -5588,6 +5591,7 @@
         chatState.offline = false;
         chatState.threadError = '';
         chatState.thread = (data && data.thread) || null;
+        chatState.threadOrder = cleanSupportOrder(data && data.order);
         chatState.messages = (data && data.messages) || [];
         renderChat();
         scheduleChatPoll();
@@ -5701,6 +5705,387 @@
         '</button></div></section>';
     }
     return html + '</details>';
+  }
+  var supportOrderState = null;
+  function resetSupportOrderState() {
+    supportOrderState = {
+      ownerId: '', threadId: '', action: 'cancel', reason: '',
+      captainQuery: '', captains: null, captain: null, searched: false,
+      searchLoading: false, searchError: '', confirm: false,
+      busy: false, notice: '',
+    };
+  }
+  resetSupportOrderState();
+  var SUPPORT_ORDER_CANCELLABLE = [
+    'published', 'offers_available', 'negotiating',
+    'awaiting_customer_approval', 'captain_selected', 'en_route_pickup',
+    'arrived_pickup', 'awaiting_price_approval', 'purchased_or_received',
+    'en_route_customer', 'delivered',
+  ];
+  var SUPPORT_ORDER_REASSIGNABLE = [
+    'captain_selected', 'en_route_pickup', 'arrived_pickup',
+  ];
+  function cleanSupportOrder(order) {
+    if (!order || !order.id) return null;
+    /* Server-passed money only, shown as-is; never calculated here. */
+    return {
+      id: order.id, type: order.type || '', status: order.status || '',
+      proposedFare: order.proposedFare == null ? null : order.proposedFare,
+      finalFare: order.finalFare == null ? null : order.finalFare,
+      platformFee: order.platformFee == null ? null : order.platformFee,
+    };
+  }
+  function canUseSupportOrderPanel() {
+    var thread = chatState.thread;
+    return isStaff() && hasCap('orders.manage') && Boolean(thread) &&
+      Boolean(thread.orderId) &&
+      thread.userId !== (currentUser && currentUser.id);
+  }
+  function supportOrderErrorKey(err, fallback) {
+    var code = String((err && err.code) || '');
+    if (code === 'captain_already_assigned') return 'supportOrder.sameCaptain';
+    if (code === 'captain_suspended') return 'supportOrder.captainSuspended';
+    if (code === 'reassign_fare_missing') return 'supportOrder.fareMissing';
+    if (code === 'order_status_changed') return 'supportOrder.statusChanged';
+    if (err && err.status === 403) return 'supportOrder.notAllowed';
+    if (err && err.status === 404) return 'supportOrder.notFound';
+    if (err && err.status === 422) return 'supportOrder.captainInvalid';
+    if (!navigator.onLine || (err && err.code === 'offline')) {
+      return 'supportOrder.offline';
+    }
+    return fallback;
+  }
+  function syncSupportOrderInputs() {
+    var reason = chatRegion.querySelector('#supportOrderReason');
+    if (reason) supportOrderState.reason = reason.value;
+    var query = chatRegion.querySelector('#supportOrderCaptainQuery');
+    if (query) supportOrderState.captainQuery = query.value;
+  }
+  function supportOrderMoneyHtml(order) {
+    var lines = [
+      ['supportOrder.proposedFare', order.proposedFare],
+      ['status.finalFare', order.finalFare],
+      ['supportOrder.platformFee', order.platformFee],
+    ].filter(function (line) { return line[1] != null; });
+    if (!lines.length) {
+      return '<p class="sub">' + esc(t('supportOrder.moneyUnavailable')) +
+        '</p>';
+    }
+    return lines.map(function (line) {
+      return '<p class="sub">' + esc(t(line[0])) + ': ' +
+        money(line[1]) + '</p>';
+    }).join('') + '<p class="sub">' + esc(t('supportOrder.moneyNote')) +
+      '</p>';
+  }
+  function supportOrderPanelHtml() {
+    if (!canUseSupportOrderPanel()) return '';
+    var ownerId = currentUser ? String(currentUser.id) : '';
+    if (supportOrderState.ownerId !== ownerId ||
+        supportOrderState.threadId !== chatState.threadId) {
+      resetSupportOrderState();
+      supportOrderState.ownerId = ownerId;
+      supportOrderState.threadId = chatState.threadId;
+    }
+    var s = supportOrderState;
+    var order = chatState.threadOrder;
+    var html = '<section class="state-card support-user-card">' +
+      '<h2>' + esc(t('supportOrder.title')) + '</h2>' +
+      '<p class="sub">' + esc(t('supportOrder.sub')) + '</p>' +
+      '<details class="faq"><summary>' + esc(t('supportOrder.helpQ')) +
+      '</summary><p>' + esc(t('supportOrder.helpA')) + '</p><p>' +
+      esc(t('supportOrder.helpB')) + '</p><p>' +
+      esc(t('supportOrder.helpC')) + '</p></details>';
+    if (s.notice) {
+      html += '<p class="preview-note" role="status">' +
+        esc(t(s.notice)) + '</p>';
+    }
+    if (!order) {
+      if (chatState.threadLoading) {
+        return html + loadingCard('supportOrder.loadingOrder', false) +
+          '</section>';
+      }
+      return html + errorCard('supportOrder.orderMissing',
+        'supportOrderReload') + '</section>';
+    }
+    html += '<p class="sub">' + esc(t('supportOrder.status')) + ': ' +
+      esc(t(statusKey(order.status))) + '</p>' +
+      supportOrderMoneyHtml(order);
+    if (['completed', 'cancelled'].indexOf(order.status) !== -1) {
+      return html + '<p class="preview-note">' +
+        esc(t('supportOrder.done')) + '</p></section>';
+    }
+    if (order.status === 'disputed') {
+      return html + '<p class="preview-note">' +
+        esc(t('supportOrder.disputed')) + '</p></section>';
+    }
+    var cancellable =
+      SUPPORT_ORDER_CANCELLABLE.indexOf(order.status) !== -1;
+    var reassignable =
+      SUPPORT_ORDER_REASSIGNABLE.indexOf(order.status) !== -1;
+    if (!cancellable && !reassignable) {
+      return html + '<p class="preview-note">' +
+        esc(t('supportOrder.statusChanged')) + '</p></section>';
+    }
+    if (s.action === 'reassign' && !reassignable) s.action = 'cancel';
+    html += '<div class="choice-grid">' +
+      [['cancel', 'work.cancel', cancellable],
+       ['reassign', 'supportOrder.reassign', reassignable]]
+        .map(function (choice) {
+          return '<button type="button" class="choice' +
+            (s.action === choice[0] ? ' active' : '') +
+            '" data-support-order-action="' + choice[0] +
+            '" aria-pressed="' + (s.action === choice[0]) + '"' +
+            (choice[2] && !s.busy ? '' : ' disabled') + '><strong>' +
+            esc(t(choice[1])) + '</strong></button>';
+        }).join('') + '</div>';
+    if (!reassignable) {
+      html += '<p class="sub">' + esc(t('supportOrder.reassignBlocked')) +
+        '</p>';
+    }
+    if (s.action === 'reassign') {
+      html += '<label class="field"><span>' +
+        esc(t('supportOrder.captainSearch')) +
+        '</span><input id="supportOrderCaptainQuery" type="search" ' +
+        'maxlength="100" value="' + esc(s.captainQuery) +
+        '" placeholder="' + esc(t('supportOrder.captainHint')) +
+        '"></label>' +
+        '<button class="ghost-btn" type="button" ' +
+        'id="supportOrderFindCaptain"' +
+        (s.searchLoading || s.busy ? ' disabled' : '') + '>' +
+        esc(t(s.searchLoading ? 'supportOrder.searching'
+          : 'supportOrder.findCaptain')) + '</button>';
+      var cState = pickState({
+        error: Boolean(s.searchError) && !s.captains,
+        loading: s.searchLoading && !s.captains,
+        empty: Boolean(s.searched && s.captains && !s.captains.length),
+      });
+      if (cState === 'loading') {
+        html += loadingCard('supportOrder.searching', false);
+      } else if (cState === 'error') {
+        html += errorCard(s.searchError, 'supportOrderCaptainRetry');
+      } else if (cState === 'empty') {
+        html += '<div class="state-card"><p>' +
+          esc(t('supportOrder.noCaptain')) + '</p></div>';
+      } else if (s.captains && s.captains.length) {
+        if (s.searchLoading) {
+          html += '<p class="preview-note" role="status">' +
+            esc(t('supportOrder.searching')) + '</p>';
+        }
+        if (s.searchError) {
+          html += '<p class="preview-note" role="alert">' +
+            esc(t(s.searchError)) + ' ' +
+            esc(t('supportUser.stale')) + '</p>' +
+            '<button class="ghost-btn" type="button" ' +
+            'id="supportOrderCaptainRetry">' +
+            esc(t('action.retry')) + '</button>';
+        }
+        html += '<div class="orders-list">' + s.captains.map(function (c) {
+          var picked = s.captain && String(s.captain.id) === String(c.id);
+          return '<button type="button" class="order-card ' +
+            'support-user-row' + (picked ? ' picked' : '') +
+            '" data-support-order-captain="' + esc(c.id) +
+            '" aria-pressed="' + Boolean(picked) + '">' +
+            '<span class="order-card-top"><strong>' + esc(c.name) +
+            '</strong></span></button>';
+        }).join('') + '</div>';
+      }
+      if (s.captain) {
+        html += '<p class="sub">' + esc(t('supportOrder.newCaptain')) +
+          ': ' + esc(s.captain.name) + '</p>';
+      }
+    }
+    html += '<label class="field"><span>' + esc(t('supportOrder.reason')) +
+      '</span><input id="supportOrderReason" maxlength="500" value="' +
+      esc(s.reason) + '" placeholder="' +
+      esc(t('supportOrder.reasonHint')) + '"></label>';
+    if (s.confirm) {
+      html += '<div class="state-card support-user-confirm">' +
+        '<p><strong>' + esc(t('supportOrder.confirmTitle')) +
+        '</strong></p><p>' +
+        esc(t(s.action === 'cancel' ? 'work.cancel'
+          : 'supportOrder.reassign')) + ' — ' +
+        esc(t(statusKey(order.status))) +
+        (s.action === 'reassign' && s.captain
+          ? ' — ' + esc(s.captain.name) : '') + '</p><p>' +
+        esc(s.reason.trim()) + '</p>' + supportOrderMoneyHtml(order) +
+        '<div class="offer-actions">' +
+        '<button class="big-btn" type="button" id="supportOrderConfirm"' +
+        (s.busy ? ' disabled' : '') + '>' +
+        esc(t(s.busy ? 'supportOrder.working'
+          : s.action === 'cancel' ? 'supportOrder.confirmCancel'
+          : 'supportOrder.confirmReassign')) + '</button>' +
+        '<button class="ghost-btn" type="button" id="supportOrderBack"' +
+        (s.busy ? ' disabled' : '') + '>' +
+        esc(t('supportOrder.back')) + '</button></div></div>';
+    } else {
+      html += '<button class="big-btn" type="button" ' +
+        'id="supportOrderReview"' + (s.busy ? ' disabled' : '') + '>' +
+        esc(t('supportOrder.review')) + '</button>';
+    }
+    return html + '</section>';
+  }
+  function searchSupportOrderCaptains() {
+    var s = supportOrderState;
+    if (s.searchLoading || s.busy) return;
+    syncSupportOrderInputs();
+    var query = String(s.captainQuery || '').trim();
+    if (!query) {
+      s.notice = 'supportOrder.needCaptainName';
+      renderChat();
+      return;
+    }
+    s.searchLoading = true;
+    s.searchError = '';
+    s.notice = '';
+    renderChat();
+    api('/api/admin/power/overview?section=users&usersLimit=20&usersQuery=' +
+      encodeURIComponent(query)).then(function (data) {
+      s.searchLoading = false;
+      if (!data || !Array.isArray(data.users)) {
+        throw new Error('support-order-captain-search');
+      }
+      s.searched = true;
+      /* Contact data is stripped before state; only verified active
+         captains are offered, and the server re-checks eligibility. */
+      s.captains = data.users.map(cleanSupportUser).filter(function (u) {
+        return u && (u.role === 'captain' ||
+          (u.grantedRoles || []).indexOf('captain') !== -1) &&
+          u.verificationStatus === 'verified' && u.status === 'active';
+      });
+      if (s.captain && !s.captains.some(function (c) {
+        return String(c.id) === String(s.captain.id);
+      })) s.captain = null;
+      renderChat();
+    }).catch(function (err) {
+      s.searchLoading = false;
+      s.searchError = supportOrderErrorKey(err,
+        'supportUser.failed');
+      renderChat();
+    });
+  }
+  function runSupportOrderAction() {
+    var s = supportOrderState;
+    var thread = chatState.thread;
+    if (s.busy || !thread || !thread.orderId) return;
+    syncSupportOrderInputs();
+    var action = s.action;
+    var orderId = thread.orderId;
+    var body = { action: action, reason: String(s.reason || '').trim() };
+    if (action === 'reassign') body.captainId = s.captain && s.captain.id;
+    s.busy = true;
+    s.notice = '';
+    renderChat();
+    var finish = function (order, doneKey) {
+      s.busy = false;
+      s.confirm = false;
+      s.reason = '';
+      s.captain = null;
+      s.notice = doneKey;
+      if (order) chatState.threadOrder = cleanSupportOrder(order);
+      renderChat();
+      loadChatThread(chatState.threadId, false);
+      loadChatList();
+    };
+    api('/api/admin/power/orders/' + encodeURIComponent(orderId) +
+      '/action', { method: 'POST', body: body }).then(function (data) {
+      finish(data && data.order,
+        action === 'cancel' ? 'supportOrder.cancelDone'
+          : 'supportOrder.reassignDone');
+    }).catch(function (err) {
+      if (err && err.status >= 400 && err.status < 500) {
+        s.busy = false;
+        s.confirm = false;
+        s.notice = supportOrderErrorKey(err, 'supportOrder.failed');
+        renderChat();
+        loadChatThread(chatState.threadId, false);
+        return;
+      }
+      /* Unknown outcome: re-read before claiming anything. A cancel is
+         proven by the cancelled status; a reassign is never claimed
+         from the limited order view alone. */
+      api('/api/support/threads/' +
+        encodeURIComponent(chatState.threadId) + '?limit=100')
+        .then(function (data) {
+          var order = cleanSupportOrder(data && data.order);
+          if (order) chatState.threadOrder = order;
+          if (action === 'cancel' && order &&
+              order.status === 'cancelled') {
+            finish(order, 'supportOrder.cancelDone');
+            return;
+          }
+          s.busy = false;
+          s.confirm = false;
+          s.notice = 'supportOrder.unknown';
+          renderChat();
+        }).catch(function () {
+          s.busy = false;
+          s.confirm = false;
+          s.notice = supportOrderErrorKey(err, 'supportOrder.unknown');
+          renderChat();
+        });
+    });
+  }
+  function bindSupportOrderPanel() {
+    var s = supportOrderState;
+    var reload = chatRegion.querySelector('#supportOrderReload');
+    if (reload) reload.addEventListener('click', function () {
+      loadChatThread(chatState.threadId, true);
+    });
+    chatRegion.querySelectorAll('[data-support-order-action]')
+      .forEach(function (el) {
+        el.addEventListener('click', function () {
+          syncSupportOrderInputs();
+          s.action = el.getAttribute('data-support-order-action');
+          s.confirm = false;
+          s.notice = '';
+          renderChat();
+        });
+      });
+    var find = chatRegion.querySelector('#supportOrderFindCaptain');
+    if (find) find.addEventListener('click', searchSupportOrderCaptains);
+    var retry = chatRegion.querySelector('#supportOrderCaptainRetry');
+    if (retry) retry.addEventListener('click', searchSupportOrderCaptains);
+    chatRegion.querySelectorAll('[data-support-order-captain]')
+      .forEach(function (el) {
+        el.addEventListener('click', function () {
+          syncSupportOrderInputs();
+          var id = el.getAttribute('data-support-order-captain');
+          s.captain = (s.captains || []).filter(function (c) {
+            return String(c.id) === String(id);
+          })[0] || null;
+          s.confirm = false;
+          renderChat();
+        });
+      });
+    var reason = chatRegion.querySelector('#supportOrderReason');
+    if (reason) reason.addEventListener('input', function () {
+      s.reason = reason.value;
+    });
+    var query = chatRegion.querySelector('#supportOrderCaptainQuery');
+    if (query) query.addEventListener('input', function () {
+      s.captainQuery = query.value;
+    });
+    var review = chatRegion.querySelector('#supportOrderReview');
+    if (review) review.addEventListener('click', function () {
+      syncSupportOrderInputs();
+      if (String(s.reason || '').trim().length < 3) {
+        s.notice = 'supportOrder.needReason';
+      } else if (s.action === 'reassign' && !s.captain) {
+        s.notice = 'supportOrder.needCaptain';
+      } else {
+        s.notice = '';
+        s.confirm = true;
+      }
+      renderChat();
+    });
+    var back = chatRegion.querySelector('#supportOrderBack');
+    if (back) back.addEventListener('click', function () {
+      syncSupportOrderInputs();
+      s.confirm = false;
+      renderChat();
+    });
+    var confirm = chatRegion.querySelector('#supportOrderConfirm');
+    if (confirm) confirm.addEventListener('click', runSupportOrderAction);
   }
   function resetSupportUserState() {
     supportUserState = {
@@ -6176,6 +6561,7 @@
         }).join('') + '</div>';
       }
       html += chatToolsHtml();
+      html += supportOrderPanelHtml();
       html += chatComposerHtml();
     } else {
       if (staff) html += supportUserPanelHtml();
@@ -6235,6 +6621,7 @@
   }
   function syncChatInputs() {
     syncSupportUserInputs();
+    syncSupportOrderInputs();
     var draft = chatRegion.querySelector('#chatDraft');
     if (draft) chatState.draft = draft.value;
     var internal = chatRegion.querySelector('#chatInternal');
@@ -6266,6 +6653,7 @@
     if (back) back.addEventListener('click', function () {
       chatState.threadId = '';
       chatState.thread = null;
+      chatState.threadOrder = null;
       chatState.messages = null;
       chatState.pending = [];
       chatState.internal = false;
@@ -6325,6 +6713,7 @@
       renderChat();
     });
     bindSupportUserPanel();
+    bindSupportOrderPanel();
     bindChatTools();
   }
   function loadStaffUsers() {
