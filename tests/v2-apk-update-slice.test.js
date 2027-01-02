@@ -52,7 +52,7 @@ test('v2 APK update UI: native only, server-decided, honest states', () => {
   assert.ok(index.indexOf('id="activeOrderRegion"') <
     index.indexOf('id="apkUpdateRegion"'));
   assert.ok(index.indexOf('id="apkUpdateRegion"') <
-    index.indexOf('data-copy="home.previewNote"'));
+    index.indexOf('data-copy="home.title"'));
   // Touch targets >= 48px.
   assert.match(css, /\.apk-update \.retry-btn\{min-height:48px\}/);
   assert.match(css, /\.apk-update \.offer-actions \.big-btn[^{]*\{min-height:52px\}/);

@@ -54,7 +54,7 @@ test('v2 active home UI: first on home, honest states, sanitized card', () => {
   assert.ok(block.includes('openChat('));
   // First thing on home, before the marketing copy.
   assert.ok(index.indexOf('id="activeOrderRegion"') <
-    index.indexOf('data-copy="home.previewNote"'));
+    index.indexOf('data-copy="home.title"'));
   // Touch targets >=48px.
   assert.match(css, /\.active-home \.retry-btn\{min-height:48px\}/);
   assert.match(css, /#activeOrderRegion \.ghost-btn\.small\{min-height:48px\}/);

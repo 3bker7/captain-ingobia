@@ -19,7 +19,7 @@
   <header class="topbar">
     <a class="brand" href="/v2/" aria-label="انجوبيا">
       <span class="logo" aria-hidden="true">إ</span>
-      <span class="brand-text"><strong data-copy="brand.name"></strong><small data-copy="brand.tagline"></small></span>
+      <span class="brand-text"><strong data-copy="brand.name"></strong><small data-copy="home.newLook"></small></span>
     </a>
     <button class="icon-btn" id="themeBtn" type="button" data-copy-aria="theme.toggle"></button>
   </header>
@@ -28,29 +28,32 @@
    <div id="homeRegion">
     <section id="activeOrderRegion" aria-live="polite"></section>
     <section id="apkUpdateRegion" aria-live="polite"></section>
-    <p class="preview-note" data-copy="home.previewNote"></p>
-    <h1 data-copy="brand.tagline"></h1>
-    <p class="subtitle" data-copy="market.heroSub"></p>
+    <section class="home-hero" aria-labelledby="homeTitle">
+      <div class="home-route" aria-hidden="true"><span></span><span></span><span></span></div>
+      <h1 id="homeTitle" data-copy="home.title"></h1>
+      <p class="subtitle"><strong data-copy="home.subtitle"></strong><span data-copy="market.heroSub"></span></p>
+    </section>
 
     <section id="stateRegion" aria-live="polite"></section>
 
     <section class="services" id="services" hidden></section>
 
-    <section class="market-card" aria-labelledby="howTitle">
-      <h2 id="howTitle" data-copy="market.howTitle"></h2>
+    <p class="first-three"><span class="first-three-icon" data-icon="star" aria-hidden="true"></span><strong data-copy="market.fareFee"></strong></p>
+
+    <details class="home-details">
+      <summary data-copy="market.howTitle"></summary>
       <ol class="market-steps">
         <li data-copy="market.how1"></li>
         <li data-copy="market.how2"></li>
         <li data-copy="market.how3"></li>
       </ol>
-    </section>
+    </details>
 
-    <section class="market-card" aria-labelledby="fareTitle">
-      <h2 id="fareTitle" data-copy="market.fareTitle"></h2>
+    <details class="home-details">
+      <summary data-copy="market.fareTitle"></summary>
       <p data-copy="market.fareMin"></p>
       <p data-copy="market.fareSeparate"></p>
-      <p data-copy="market.fareFee"></p>
-    </section>
+    </details>
 
     <section class="actions">
       <button class="action primary" id="installBtn" type="button" hidden>
@@ -68,12 +71,12 @@
       <p class="install-msg" id="installMsg" role="status"></p>
     </section>
 
-    <section class="market-card" aria-labelledby="trustTitle">
-      <h2 id="trustTitle" data-copy="market.trustTitle"></h2>
+    <details class="home-details">
+      <summary data-copy="market.trustTitle"></summary>
       <p data-copy="market.trustDocs"></p>
       <p data-copy="market.trustGender"></p>
       <p data-copy="market.trustSupport"></p>
-    </section>
+    </details>
 
     <section class="market-card" aria-labelledby="faqTitle">
       <h2 id="faqTitle" data-copy="market.faqTitle"></h2>

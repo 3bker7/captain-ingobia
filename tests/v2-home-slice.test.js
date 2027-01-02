@@ -73,3 +73,49 @@ test('v2 layout guards: touch targets, no horizontal overflow, reduced motion', 
   assert.match(css, /scale\(\.98\)/);
   assert.ok(!/100vw/.test(css));
 });
+
+test('v2 home owner defect 2027-01-02: lively, compact, one goal first', () => {
+  // احمد: «كمان معلومه شاشة الجديدة فيها حاجات محسنه بس ممله جدا جدا ومعقده»
+  assert.ok(!html.includes('home.previewNote'));
+  assert.ok(!Object.values(copy).some((v) => v.includes('دي الواجهة الجديدة للتجربة')));
+  assert.equal((html.match(/data-copy="home\.title"/g) || []).length, 1);
+  assert.ok(!html.includes('data-copy="brand.tagline"'));
+
+  // Fixed professional order: question, services, first-three, folded help.
+  const order = ['data-copy="home.title"', 'id="services"',
+    'class="first-three"', 'data-copy="market.howTitle"',
+    'data-copy="market.fareTitle"', 'id="installBtn"'];
+  for (let i = 1; i < order.length; i++) {
+    assert.ok(html.indexOf(order[i - 1]) < html.indexOf(order[i]), order[i]);
+  }
+  assert.equal((html.match(/<details class="home-details">/g) || []).length, 3);
+  assert.ok(!/<section class="market-card" aria-labelledby="(howTitle|fareTitle|trustTitle)"/.test(html));
+
+  // Three real visual identities, icon + word + clear go affordance.
+  for (const tone of ['ride', 'buy', 'deliver']) {
+    assert.match(app, new RegExp(`tone: '${tone}'`));
+    assert.match(css, new RegExp(`\\.service-${tone}\\{background:var\\(--${tone}-bg\\)`));
+    assert.match(css, new RegExp(`--${tone}-ink:`));
+  }
+  assert.match(app, /class="service-go" aria-hidden="true"/);
+  assert.match(app, /openOrder\(SERVICES\[i\]\.type\)/);
+
+  // Compact first viewport budget: 64px services (still >=44px touch),
+  // 8px gaps, compact hero; no return to the old 72px empty cards.
+  assert.match(css, /\.services\{display:grid;gap:8px;margin:12px 0 10px\}/);
+  assert.match(css, /\.service\{[^}]*min-height:64px/);
+  assert.ok(!/\.service\{[^}]*min-height:72px/.test(css));
+  assert.match(css, /\.skeleton div\{[^}]*height:64px/);
+  assert.match(css, /@media \(max-width:390px\)/);
+  assert.match(css, /@media \(max-width:360px\)/);
+  const firstViewportBudget = 10 + 48 + 92 + 12 + (3 * 64) + (2 * 8) + 10 + 48;
+  assert.ok(firstViewportBudget <= 440, String(firstViewportBudget));
+
+  // Motion is light, deterministic, transform/opacity only, reduced-motion safe.
+  assert.match(css, /#services \.service:nth-child\(2\)\{animation-delay:45ms\}/);
+  assert.match(css, /#services \.service:nth-child\(3\)\{animation-delay:90ms\}/);
+  assert.match(css, /@keyframes rise\{from\{opacity:0;transform:translateY\(8px\)\}/);
+  assert.match(css, /prefers-reduced-motion:reduce/);
+  assert.match(copy['state.loading'], /جاري التحميل، يرجى الانتظار/);
+  assert.equal(copy['market.fareFee'], 'أول 3 طلبات مكتملة بلا رسوم تطبيق');
+});

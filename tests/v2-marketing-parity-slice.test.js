@@ -11,9 +11,11 @@ const css = fs.readFileSync(path.join(root, 'public/v2/styles.css'), 'utf8');
 const parity = fs.readFileSync(path.join(root, 'docs/V2-PARITY-AUDIT-AR.md'), 'utf8');
 
 test('v2 marketing: one honest headline, install and captain actions', () => {
-  assert.equal(copy['brand.tagline'], 'اطلب أي حاجة، وكابتن قريب يوصّلها.');
-  assert.match(html, /<h1 data-copy="brand\.tagline"><\/h1>/);
+  assert.equal(copy['home.title'], 'عايز إيه النهاردة؟');
+  assert.match(html, /<h1 id="homeTitle" data-copy="home\.title"><\/h1>/);
   assert.equal((html.match(/<h1/g) || []).length, 1);
+  assert.ok(!html.includes('data-copy="brand.tagline"'));
+  assert.ok(!html.includes('دي الواجهة الجديدة للتجربة'));
   assert.equal(copy['action.install'], 'ثبّت التطبيق');
   assert.equal(copy['action.captain'], 'قدّم كابتن');
   assert.match(html, /id="installBtn"/);
@@ -24,7 +26,8 @@ test('v2 marketing: fare explained with minimum 30 and no invented claims', () =
   assert.match(copy['market.fareMin'], /30/);
   assert.match(copy['market.how2'], /30/);
   assert.match(copy['market.fareSeparate'], /لوحده/);
-  assert.match(copy['market.fareFee'], /أول 3 طلبات من غير رسوم تطبيق/);
+  assert.equal(copy['market.fareFee'], 'أول 3 طلبات مكتملة بلا رسوم تطبيق');
+  assert.ok(!/200|300|2\.5%/.test(copy['market.fareFee']));
   const market = Object.entries(copy)
     .filter(([k]) => k.startsWith('market.'))
     .map(([, v]) => v).join(' ');
