@@ -339,6 +339,8 @@ button:active,a:active{transform:scale(.98)}
 .work-stat b{display:block;font-size:20px;overflow-wrap:anywhere}
 .work-stat small{color:var(--muted)}
 @media (max-width:360px){.work-card{padding:12px}.work-fare{font-size:20px}}
+.work-buy button{min-height:48px}
+.work-buy .field input{min-height:52px}
 
 .close-card{margin:12px 0;animation:rise 160ms ease-out}
 .close-card h2{margin:0 0 8px;font-size:19px;overflow-wrap:anywhere}

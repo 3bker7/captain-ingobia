@@ -8566,6 +8566,9 @@
     open: null, mine: null, summary: null, points: null, profile: null,
     feeTiers: null, suspension: null, busy: '', notice: '', panel: '',
     fares: {}, reasons: {}, codes: {}, purchase: {},
+    purchases: null, pointsError: false, buyOwnerId: '',
+    buyCount: '1', buyReference: '', buyConfirm: false, buyBusy: false,
+    buyAttempt: null, buyUncertain: false, buyError: '',
   };
   var WORK_ACTIVE = ['captain_selected', 'en_route_pickup', 'arrived_pickup',
     'awaiting_price_approval', 'purchased_or_received', 'en_route_customer', 'delivered'];
@@ -8636,6 +8639,7 @@
       workState.slow = true;
       if (!workRegion.hidden) renderWork();
     }, 8000);
+    var ownerAtLoad = currentUser ? currentUser.id : '';
     var verified = currentUser && currentUser.verificationStatus === 'verified';
     var openReq = verified
       ? api('/api/orders/open?limit=30').then(function (d) { return { d: d }; },
@@ -8665,6 +8669,10 @@
         workState.summary = results[1].d.summary || workState.summary;
       }
       if (results[2].d && results[2].d.points) workState.points = results[2].d.points;
+      if (currentUser && currentUser.id === ownerAtLoad) {
+        workState.pointsError = Boolean(results[2].e);
+        if (results[2].d) workState.purchases = results[2].d.purchases || [];
+      }
       if (results[3].d) workState.profile = results[3].d.captain || null;
       if (results[4].d) workState.feeTiers = results[4].d.feeTiers || null;
       if (failed.length && !workState.open && !workState.mine) {
@@ -8829,6 +8837,7 @@
       workStat(currentUser.feeExemptOrders || 0, 'work.freeOrders') +
       (p.heldPoints ? workStat(p.heldPoints, 'work.heldPoints') : '') + '</div>' +
       '<p class="preview-note">' + esc(t('work.moneyNote')) + '</p>';
+    html += renderBuyPoints();
     if (workState.feeTiers && workState.feeTiers.length) {
       html += '<div class="work-card"><p><strong>' + esc(t('work.feeTiers')) + '</strong></p>' +
         workState.feeTiers.map(function (tier) {
@@ -8839,6 +8848,163 @@
         }).join('') + '</div>';
     }
     return html;
+  }
+  /* Captain points purchase on the existing server route: the price
+     and the point count limits come from the server state, points are
+     added only after payment confirmation, and an interrupted send is
+     resent as the identical attempt so the server dedupes it. */
+  function buyPrice() {
+    var price = workState.points && workState.points.extraPointPrice;
+    return (typeof price === 'number' && price > 0) ? price : null;
+  }
+  function buyStatusKey(status) {
+    return {
+      pending: 'work.buyStatusPending',
+      confirmed: 'work.buyStatusConfirmed',
+      rejected: 'work.buyStatusRejected',
+      disputed: 'work.buyStatusDisputed',
+      refunded: 'work.buyStatusRefunded',
+      expired: 'work.buyStatusExpired',
+    }[status] || 'work.buyStatusUnknown';
+  }
+  function renderBuyPoints() {
+    if (workState.buyOwnerId !== currentUser.id) {
+      workState.buyOwnerId = currentUser.id;
+      workState.purchases = null;
+      workState.buyCount = '1';
+      workState.buyReference = '';
+      workState.buyConfirm = false;
+      workState.buyAttempt = null;
+      workState.buyUncertain = false;
+      workState.buyError = '';
+    }
+    var price = buyPrice();
+    var count = Number(workState.buyCount);
+    var validCount = Number.isInteger(count) && count >= 1 && count <= 100;
+    var html = '<div class="work-card work-buy"><p><strong>' +
+      esc(t('work.buyTitle')) + '</strong></p>' +
+      '<details class="faq"><summary>' + esc(t('work.buyHelpQ')) +
+      '</summary><p>' + esc(t('work.buyHelpA')) + '</p><p>' +
+      esc(t('work.buyHelpB')) + '</p></details>';
+    if (workState.buyError) {
+      html += '<p class="preview-note" role="alert">' +
+        esc(t(workState.buyError)) + '</p>';
+    }
+    if (workState.buyUncertain && workState.buyAttempt) {
+      html += '<p><strong>' + esc(t('work.buyUncertain')) + '</strong></p>' +
+        '<p class="sub">' + esc(t('work.buyUncertainSub')) + '</p>' +
+        '<div class="work-actions"><button class="big-btn" type="button" ' +
+        'id="workBuyResend"' + (workState.buyBusy ? ' disabled' : '') + '>' +
+        esc(t(workState.buyBusy ? 'work.buyBusy' : 'work.buyResend')) +
+        '</button></div>';
+    } else if (price === null) {
+      html += '<p class="sub">' + esc(t('work.buyPriceMissing')) + '</p>' +
+        '<div class="work-actions"><button class="ghost-btn" type="button" ' +
+        'id="workBuyRetry">' + esc(t('action.retry')) + '</button></div>';
+    } else if (workState.buyConfirm) {
+      html += '<p><strong>' + esc(t('work.buyConfirmTitle')) + '</strong></p>' +
+        '<p>' + esc(t('work.buyTotal')) + ' <strong>' +
+        money(validCount ? count * price : 0) + '</strong> ' +
+        esc(t('work.buyTotalFor')) + ' ' + esc(validCount ? count : 0) + ' ' +
+        esc(t('admin.purchPoints')) + '.</p>' +
+        '<div class="work-actions">' +
+        '<button class="big-btn" type="button" id="workBuyConfirm"' +
+        (workState.buyBusy ? ' disabled' : '') + '>' +
+        esc(t(workState.buyBusy ? 'work.buyBusy' : 'work.buyConfirm')) +
+        '</button>' +
+        '<button class="ghost-btn" type="button" id="workBuyBack"' +
+        (workState.buyBusy ? ' disabled' : '') + '>' +
+        esc(t('work.buyBack')) + '</button></div>';
+    } else {
+      html += '<p>' + esc(t('work.buyPrice')) + ': <strong>' + money(price) +
+        '</strong></p>' +
+        '<label class="field"><span>' + esc(t('work.buyCount')) + '</span>' +
+        '<input type="number" min="1" max="100" step="1" inputmode="numeric" ' +
+        'id="workBuyCount" value="' + esc(workState.buyCount) + '">' +
+        '<small>' + esc(t('work.buyCountHint')) + '</small></label>' +
+        '<label class="field"><span>' + esc(t('work.buyReference')) + '</span>' +
+        '<input type="text" maxlength="120" autocomplete="off" ' +
+        'id="workBuyReference" value="' + esc(workState.buyReference) + '">' +
+        '<small>' + esc(t('work.buyReferenceHint')) + '</small></label>' +
+        '<p aria-live="polite" id="workBuyTotal">' + esc(t('work.buyTotal')) +
+        ' <strong>' + money(validCount ? count * price : 0) + '</strong> ' +
+        esc(t('work.buyTotalFor')) + ' ' + esc(validCount ? count : 0) + ' ' +
+        esc(t('admin.purchPoints')) + '.</p>' +
+        '<div class="work-actions"><button class="big-btn" type="button" ' +
+        'id="workBuyStart">' + esc(t('work.buyStart')) + '</button></div>';
+    }
+    html += '<p><strong>' + esc(t('work.buyHistory')) + '</strong></p>';
+    if (workState.purchases === null) {
+      html += workState.pointsError
+        ? '<p class="sub" role="alert">' + esc(t('work.buyHistoryError')) +
+          '</p><div class="work-actions"><button class="ghost-btn" ' +
+          'type="button" id="workBuyHistoryRetry">' +
+          esc(t('action.retry')) + '</button></div>'
+        : '<p class="sub" aria-busy="true">' +
+          esc(t('work.buyHistoryLoading')) + '</p>';
+    } else if (!workState.purchases.length) {
+      html += '<p class="sub">' + esc(t('work.buyHistoryEmpty')) + '</p>';
+    } else {
+      html += workState.purchases.slice(0, 10).map(function (row) {
+        return '<p>' + esc(row.points) + ' ' + esc(t('admin.purchPoints')) +
+          ' · ' + money(row.amount) + ' · ' +
+          esc(t(buyStatusKey(row.status))) +
+          (row.status === 'pending' && row.expires_at
+            ? ' · ' + esc(t('work.buyExpires')) + ' ' +
+              esc(formatWhen(row.expires_at))
+            : '') + '</p>';
+      }).join('');
+    }
+    return html + '</div>';
+  }
+  function sendBuyPoints() {
+    if (workState.buyBusy) return;
+    var attempt = workState.buyAttempt;
+    if (!attempt) return;
+    workState.buyBusy = true;
+    workState.buyError = '';
+    renderWork();
+    api('/api/captain/points/purchase', {
+      method: 'POST',
+      body: {
+        points: attempt.count,
+        paymentReference: attempt.reference || undefined,
+        expectedAmount: attempt.amount,
+        idempotencyKey: workAttemptKey(attempt.sig),
+      },
+    }).then(function (data) {
+      workState.buyBusy = false;
+      clearWorkAttempt(attempt.sig);
+      workState.buyAttempt = null;
+      workState.buyUncertain = false;
+      workState.buyConfirm = false;
+      workState.buyCount = '1';
+      workState.buyReference = '';
+      workState.notice = data && data.duplicatePrevented
+        ? 'work.buyAlready' : 'work.buyDone';
+      showToast(t(workState.notice));
+      loadWork();
+    }).catch(function (err) {
+      workState.buyBusy = false;
+      if (!err || !err.status || err.code === 'offline' ||
+          err.code === 'service_unavailable') {
+        workState.buyUncertain = true;
+        renderWork();
+        return;
+      }
+      clearWorkAttempt(attempt.sig);
+      workState.buyAttempt = null;
+      workState.buyConfirm = false;
+      workState.buyError = err.code === 'amount_changed'
+        ? 'work.buyAmountChanged'
+        : err.code === 'card_data_forbidden' ? 'work.buyCardData'
+        : err.code === 'transfer_reference_invalid'
+          ? 'work.buyBadReference'
+          : err.code === 'points_invalid' ? 'work.buyBadCount'
+          : 'work.buyFailed';
+      renderWork();
+      if (err.code === 'amount_changed') loadWork();
+    });
   }
   function renderWorkProfile() {
     var profile = workState.profile;
@@ -9036,6 +9202,69 @@
         renderWork();
       });
     });
+    var buyCount = workRegion.querySelector('#workBuyCount');
+    if (buyCount) buyCount.addEventListener('input', function () {
+      workState.buyCount = buyCount.value;
+      var price = buyPrice();
+      var count = Number(buyCount.value);
+      var total = workRegion.querySelector('#workBuyTotal');
+      if (total && price !== null) {
+        var valid = Number.isInteger(count) && count >= 1 && count <= 100;
+        total.innerHTML = esc(t('work.buyTotal')) + ' <strong>' +
+          money(valid ? count * price : 0) + '</strong> ' +
+          esc(t('work.buyTotalFor')) + ' ' + esc(valid ? count : 0) + ' ' +
+          esc(t('admin.purchPoints')) + '.';
+      }
+    });
+    var buyReference = workRegion.querySelector('#workBuyReference');
+    if (buyReference) buyReference.addEventListener('input', function () {
+      workState.buyReference = buyReference.value;
+    });
+    var buyStart = workRegion.querySelector('#workBuyStart');
+    if (buyStart) buyStart.addEventListener('click', function () {
+      var count = Number(workState.buyCount);
+      if (!Number.isInteger(count) || count < 1 || count > 100) {
+        workState.buyError = 'work.buyBadCount';
+        renderWork();
+        return;
+      }
+      workState.buyError = '';
+      workState.buyConfirm = true;
+      renderWork();
+    });
+    var buyBack = workRegion.querySelector('#workBuyBack');
+    if (buyBack) buyBack.addEventListener('click', function () {
+      workState.buyConfirm = false;
+      renderWork();
+    });
+    var buyConfirmBtn = workRegion.querySelector('#workBuyConfirm');
+    if (buyConfirmBtn) buyConfirmBtn.addEventListener('click', function () {
+      var price = buyPrice();
+      var count = Number(workState.buyCount);
+      if (price === null || !Number.isInteger(count) ||
+          count < 1 || count > 100) {
+        workState.buyConfirm = false;
+        workState.buyError = price === null
+          ? 'work.buyPriceMissing' : 'work.buyBadCount';
+        renderWork();
+        return;
+      }
+      var reference = String(workState.buyReference || '').trim();
+      workState.buyAttempt = {
+        count: count,
+        reference: reference,
+        amount: count * price,
+        sig: currentUser.id + ':buy-points:' + count + ':' +
+          (count * price) + ':' + reference,
+      };
+      sendBuyPoints();
+    });
+    var buyResend = workRegion.querySelector('#workBuyResend');
+    if (buyResend) buyResend.addEventListener('click', sendBuyPoints);
+    var buyRetry = workRegion.querySelector('#workBuyRetry');
+    if (buyRetry) buyRetry.addEventListener('click', loadWork);
+    var buyHistoryRetry = workRegion.querySelector('#workBuyHistoryRetry');
+    if (buyHistoryRetry) buyHistoryRetry.addEventListener('click', loadWork);
     workRegion.querySelectorAll('[data-work-reason-send]').forEach(function (el) {
       el.addEventListener('click', function () {
         var parts = el.getAttribute('data-work-reason-send').split(String.fromCharCode(58));
