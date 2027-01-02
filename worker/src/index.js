@@ -822,6 +822,12 @@ export const PARTY_CANCELLABLE_STATUSES = [
   ...CUSTOMER_DECISION_STATUSES,
   'captain_selected', 'en_route_pickup', 'arrived_pickup', 'awaiting_price_approval',
 ];
+// Assigned-captain cancel before purchase/pickup/boarding reopens the
+// order for new offers instead of killing it; once execution started
+// (awaiting_price_approval onward) the captain uses dispute/support.
+export const CAPTAIN_REOPEN_STATUSES = [
+  'captain_selected', 'en_route_pickup', 'arrived_pickup',
+];
 export const DISPUTABLE_STATUSES = [
   ...PARTY_CANCELLABLE_STATUSES,
   'purchased_or_received', 'en_route_customer', 'delivered',
@@ -829,6 +835,7 @@ export const DISPUTABLE_STATUSES = [
 export function orderTransitionAllowed(action, status) {
   if (action === 'customer_decision') return CUSTOMER_DECISION_STATUSES.includes(status);
   if (action === 'party_cancel') return PARTY_CANCELLABLE_STATUSES.includes(status);
+  if (action === 'captain_reopen') return CAPTAIN_REOPEN_STATUSES.includes(status);
   if (action === 'dispute') return DISPUTABLE_STATUSES.includes(status);
   return false;
 }
@@ -10419,6 +10426,10 @@ export async function handleRequest(request, env = {}) {
         throw httpError(403, 'حساب الكابتن بانتظار التحقق من الهوية');
       }
       if (kind === 'negotiate') await ctx.assertIncidentOpen('money');
+      if (await ctx.db.one(
+        "SELECT 1 FROM offers WHERE order_id=? AND captain_id=? AND status='captain_cancelled'", orderId, user.id)) {
+        throw httpError(409, 'انت لغيت الطلب ده بعد ما اتختارت، فمش هتقدر تقدم عليه تاني.', 'captain_cancelled_order');
+      }
       const unavailable = offerUnavailableReason(order, user.id);
       if (unavailable) throw httpError(409, unavailable.message, unavailable.code);
       if (order.customer_id === user.id) throw httpError(422, 'لا يمكنك تقديم عرض على طلبك');
@@ -11083,6 +11094,58 @@ export async function handleRequest(request, env = {}) {
       const isParty = order.customer_id === user.id || order.captain_id === user.id;
       if (!isParty && !(await ctx.hasCap('orders.manage'))) {
         throw httpError(403, 'لا يمكنك إلغاء هذا الطلب', 'order_cancel_forbidden');
+      }
+      // Assigned-captain cancel before execution started reopens the
+      // order for new offers (Node parity): assignment and fee snapshot
+      // clear in one guarded batch, the accepted offer closes as
+      // captain_cancelled, the reason stays in the internal audit, and
+      // the customer hears only that we are finding another captain.
+      if (order.captain_id === user.id && order.customer_id !== user.id
+        && orderTransitionAllowed('captain_reopen', order.status)) {
+        const stamp = nowIso();
+        const reopenToken = newId('can');
+        const guard = {
+          sql: `EXISTS (SELECT 1 FROM orders WHERE id=? AND status='published'
+            AND captain_id IS NULL AND cancellation_token=?)`,
+          params: [orderId, reopenToken],
+        };
+        const results = await ctx.db.batch([
+          [`UPDATE orders SET status='published', captain_id=NULL, final_fare=NULL,
+              standard_platform_fee=NULL, assignment_token=NULL, promised_minutes=NULL,
+              cancellation_token=?, updated_at=?
+            WHERE id=? AND status=? AND captain_id=?`,
+            [reopenToken, stamp, orderId, order.status, user.id]],
+          [`UPDATE offers SET status='captain_cancelled', updated_at=?
+            WHERE order_id=? AND captain_id=? AND status='accepted' AND ${guard.sql}`,
+            [stamp, orderId, user.id, ...guard.params]],
+          [`UPDATE delivery_confirmation_codes SET status='frozen', updated_at=?
+            WHERE order_id=? AND status IN ('active','locked') AND ${guard.sql}`,
+            [stamp, orderId, ...guard.params]],
+          ctx.auditStatement(user.id, 'order', orderId, 'captain_cancelled_reopened', {
+            reason: cancellation.reason, category: cancellation.category,
+            previousStatus: order.status,
+          }, guard),
+        ]);
+        if (!changesOf(results[0])) {
+          throw httpError(409, 'حالة الطلب اتغيرت؛ حدّث الصفحة وحاول تاني', 'order_status_changed');
+        }
+        const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+        const reopens = (await ctx.db.one(`SELECT COUNT(*) c FROM audit_log
+          WHERE actor_id=? AND action='captain_cancelled_reopened' AND created_at>=?`,
+          user.id, dayAgo)).c;
+        if (reopens >= 4) {
+          await ctx.recordFraudSignal({ userId: user.id, type: 'cancellation_burst',
+            severity: 'medium',
+            details: { captainReopens24h: reopens, previousStatus: order.status },
+            flagReason: 'cancellation_burst_review', orderId });
+        }
+        await ctx.notify(order.customer_id, 'بندور على كابتن تاني',
+          'الكابتن اللي اخترته مش هيقدر يكمل. طلبك رجع مفتوح لعروض كباتن تانيين، ومفيش سبب مرفق.', orderId);
+        return json(request, 200, { order: await ctx.orderView(await ctx.getOrder(orderId), user) });
+      }
+      if (order.captain_id === user.id && order.customer_id !== user.id
+        && !CUSTOMER_DECISION_STATUSES.includes(order.status)) {
+        throw httpError(409, 'الطلب بدأ خلاص. كلم الدعم.', 'captain_cancel_started');
       }
       if (!orderTransitionAllowed('party_cancel', order.status)) {
         throw httpError(409, order.status === 'disputed' ? 'الطلب في نزاع مفتوح؛ الإدارة تقرر استكماله أو إلغاءه بعد المراجعة' : 'لا يمكن الإلغاء في هذه المرحلة؛ افتح نزاعًا عند الحاجة');

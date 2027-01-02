@@ -369,7 +369,7 @@ for (const kind of ['node', 'worker']) {
       'cancellation alone creates no trust incident/automatic penalty');
   });
 
-  test(`${kind} cancel before selection rejects pending offers and notifies their captains; captain cancel notifies customer`, async (t) => {
+  test(`${kind} cancel before selection rejects pending offers and notifies their captains; captain cancel reopens order without leaking reason`, async (t) => {
     const s = await setup(kind, t);
     const customer = await s.register('customer');
     const captain = await s.makeCaptain();
@@ -394,10 +394,15 @@ for (const kind of ['node', 'worker']) {
       body: { reason: 'العربية عطلت', category: 'captain_unavailable' },
     });
     assert.equal(byCaptain.status, 200, JSON.stringify(byCaptain.data));
+    // Captain cancel before execution reopens for other captains; the
+    // individual reason never reaches the customer.
+    assert.equal(byCaptain.data.order.status, 'published');
+    assert.equal(byCaptain.data.order.captain, null);
     const customerNote = s.sqlite.prepare(
       'SELECT body FROM notifications WHERE order_id=? AND user_id=? AND title=?',
-    ).get(second.id, customer.user.id, 'اتلغى الطلب');
-    assert.match(customerNote.body, /الكابتن لغى الطلب\. السبب: العربية عطلت/);
+    ).get(second.id, customer.user.id, 'بندور على كابتن تاني');
+    assert.ok(customerNote);
+    assert.doesNotMatch(customerNote.body, /العربية عطلت/);
   });
 }
 

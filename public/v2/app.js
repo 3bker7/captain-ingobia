@@ -10647,18 +10647,37 @@
           (busy ? ' disabled' : '') + '>' + esc(t('work.codeSend')) + '</button>';
       }
       if (['completed', 'cancelled', 'disputed'].indexOf(order.status) === -1) {
-        html += '<button class="ghost-btn" type="button" data-work-panel="cancel:' + esc(order.id) +
-          '">' + esc(t('work.cancel')) + '</button>' +
+        /* Captain cancel before execution reopens the order for other
+           captains (server rule); after it started there is no cancel
+           button, only dispute/support. Reason is mandatory and never
+           reaches the customer. */
+        var reopenable = ['captain_selected', 'en_route_pickup', 'arrived_pickup']
+          .indexOf(order.status) !== -1;
+        html += (reopenable
+          ? '<button class="ghost-btn" type="button" data-work-panel="cancel:' + esc(order.id) +
+            '">' + esc(t('work.cancelReopen')) + '</button>'
+          : '<p class="hint-line">' + esc(t('work.cancelStarted')) + '</p>') +
           '<button class="ghost-btn" type="button" data-work-panel="dispute:' + esc(order.id) +
           '">' + esc(t('work.dispute')) + '</button>';
         var panel = workState.panel.split(String.fromCharCode(58));
-        if (panel[1] === order.id && (panel[0] === 'cancel' || panel[0] === 'dispute')) {
+        if (panel[1] === order.id && panel[0] === 'cancel' && reopenable) {
+          html += '<p><strong>' + esc(t('work.cancelReopenConfirm')) + '</strong></p>' +
+            '<details class="faq"><summary>' + esc(t('work.cancelReopenHelpQ')) +
+            '</summary><p>' + esc(t('work.cancelReopenHelpA')) + '</p><p>' +
+            esc(t('work.cancelReopenHelpB')) + '</p></details>' +
+            '<label class="field"><span>' + esc(t('work.cancelReasonRequired')) + '</span>' +
+            '<input type="text" maxlength="300" data-work-reason="' + esc(order.id) +
+            '" value="' + esc(workState.reasons[order.id] || '') + '"></label>' +
+            '<button class="big-btn" type="button" data-work-reason-send="cancel:' +
+            esc(order.id) + '"' + (busy ? ' disabled' : '') + '>' +
+            esc(t('work.cancelSend')) + '</button>';
+        } else if (panel[1] === order.id && panel[0] === 'dispute') {
           html += '<label class="field"><span>' + esc(t('work.reason')) + '</span>' +
             '<input type="text" maxlength="300" data-work-reason="' + esc(order.id) +
             '" value="' + esc(workState.reasons[order.id] || '') + '"></label>' +
-            '<button class="big-btn" type="button" data-work-reason-send="' + esc(panel[0]) +
-            ':' + esc(order.id) + '"' + (busy ? ' disabled' : '') + '>' +
-            esc(t(panel[0] === 'cancel' ? 'work.cancelSend' : 'work.disputeSend')) + '</button>';
+            '<button class="big-btn" type="button" data-work-reason-send="dispute:' +
+            esc(order.id) + '"' + (busy ? ' disabled' : '') + '>' +
+            esc(t('work.disputeSend')) + '</button>';
         }
       }
       return html + '</div></div>';
@@ -11144,7 +11163,7 @@
         workAction(id, api('/api/orders/' + encodeURIComponent(id) + '/' + kind, {
           method: 'POST',
           body: kind === 'cancel' ? { reason: reason, category: 'other' } : { reason: reason },
-        }), kind === 'cancel' ? 'work.cancelDone' : 'work.disputeDone', 'work.actionFailed');
+        }), kind === 'cancel' ? 'work.cancelReopenDone' : 'work.disputeDone', 'work.actionFailed');
       });
     });
   }

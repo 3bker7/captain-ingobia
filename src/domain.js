@@ -373,6 +373,12 @@ const PARTY_CANCELLABLE_STATUSES = [
   ...CUSTOMER_DECISION_STATUSES,
   'captain_selected', 'en_route_pickup', 'arrived_pickup', 'awaiting_price_approval',
 ];
+// Assigned-captain cancel before purchase/pickup/boarding reopens the
+// order for new offers instead of killing it; once execution started
+// (awaiting_price_approval onward) the captain uses dispute/support.
+const CAPTAIN_REOPEN_STATUSES = [
+  'captain_selected', 'en_route_pickup', 'arrived_pickup',
+];
 const DISPUTABLE_STATUSES = [
   ...PARTY_CANCELLABLE_STATUSES,
   'purchased_or_received', 'en_route_customer', 'delivered',
@@ -380,6 +386,7 @@ const DISPUTABLE_STATUSES = [
 function orderTransitionAllowed(action, status) {
   if (action === 'customer_decision') return CUSTOMER_DECISION_STATUSES.includes(status);
   if (action === 'party_cancel') return PARTY_CANCELLABLE_STATUSES.includes(status);
+  if (action === 'captain_reopen') return CAPTAIN_REOPEN_STATUSES.includes(status);
   if (action === 'dispute') return DISPUTABLE_STATUSES.includes(status);
   return false;
 }
@@ -1712,7 +1719,7 @@ module.exports = {
   ratingDeadline, isRatingRevealed, validateRatingInput, filterRatingComment, RATING_COMMENT_BLOCKED,
   normalizeArabicSearch, arabicSearchSql,
   DEFAULT_FEE_TIERS,
-  ORDER_STATUSES, orderStageLabel, CUSTOMER_DECISION_STATUSES, PARTY_CANCELLABLE_STATUSES, DISPUTABLE_STATUSES, orderTransitionAllowed, ADMIN_REASSIGNABLE_STATUSES, ADMIN_CANCELLABLE_STATUSES, adminOrderActionAllowed,
+  ORDER_STATUSES, orderStageLabel, CUSTOMER_DECISION_STATUSES, PARTY_CANCELLABLE_STATUSES, CAPTAIN_REOPEN_STATUSES, DISPUTABLE_STATUSES, orderTransitionAllowed, ADMIN_REASSIGNABLE_STATUSES, ADMIN_CANCELLABLE_STATUSES, adminOrderActionAllowed,
   cairoDateKey,
   cairoEarningsPeriods, cairoMonthRange, accountingDateRange, cairoPeriodBuckets,
   money,

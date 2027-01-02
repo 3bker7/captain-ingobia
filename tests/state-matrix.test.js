@@ -311,7 +311,12 @@ function actions(s) {
         // needs orders.manage (AO-8): admin/support/developer defaults
         // hold it, and party-stage limits still apply to them.
         if (PRIVILEGED.includes(role)) return { ok: true, to: 'cancelled' };
-        if (role === 'captain' && ASSIGNED.includes(status)) return { ok: true, to: 'cancelled' };
+        // Assigned captain before execution: order reopens for new
+        // offers; awaiting_price_approval already started -> refused.
+        if (role === 'captain' && ASSIGNED.includes(status)) {
+          return status === 'awaiting_price_approval'
+            ? { ok: false, to: status } : { ok: true, to: 'published' };
+        }
         return { ok: false, to: status };
       },
     },

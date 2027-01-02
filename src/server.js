@@ -7607,6 +7607,9 @@ function createApp(options = {}) {
         expirePendingOffers(orderId);
         const result = tx(() => {
           const order = getOrder(orderId);
+          if (one("SELECT 1 FROM offers WHERE order_id=? AND captain_id=? AND status='captain_cancelled'", orderId, user.id)) {
+            throw httpError(409, 'انت لغيت الطلب ده بعد ما اتختارت، فمش هتقدر تقدم عليه تاني.', 'captain_cancelled_order');
+          }
           const unavailable = domain.offerUnavailableReason(order, user.id);
           if (unavailable) throw httpError(409, unavailable.message, unavailable.code);
           if (order.customer_id === user.id) throw httpError(422, 'لا يمكنك تقديم عرض على طلبك');
@@ -8077,6 +8080,47 @@ function createApp(options = {}) {
           const isParty = order.customer_id === user.id || order.captain_id === user.id;
           if (!isParty && !hasCap(user, 'orders.manage')) {
             throw httpError(403, 'لا يمكنك إلغاء هذا الطلب', 'order_cancel_forbidden');
+          }
+          // Assigned captain cancelling before execution started
+          // reopens the order for new offers: assignment and the fee
+          // snapshot clear atomically, the accepted offer closes as
+          // captain_cancelled (he cannot re-offer on it), the reason
+          // stays in the internal audit only, and the customer is told
+          // we are finding another captain — never the individual
+          // reason, and no fee/points/penalty is decided here.
+          if (order.captain_id === user.id && order.customer_id !== user.id
+            && domain.orderTransitionAllowed('captain_reopen', order.status)) {
+            const stamp = nowIso();
+            const changed = run(`UPDATE orders SET status='published', captain_id=NULL,
+              final_fare=NULL, standard_platform_fee=NULL, assignment_token=NULL,
+              promised_minutes=NULL, updated_at=?
+              WHERE id=? AND status=? AND captain_id=?`,
+              stamp, orderId, order.status, user.id);
+            if (!changed.changes) throw httpError(409, 'حالة الطلب اتغيرت؛ حدّث الصفحة وحاول تاني', 'order_status_changed');
+            run("UPDATE offers SET status='captain_cancelled', updated_at=? WHERE order_id=? AND captain_id=? AND status='accepted'",
+              stamp, orderId, user.id);
+            freezeDeliveryCode(orderId, user.id, 'captain_cancelled_reopened');
+            audit(user.id, 'order', orderId, 'captain_cancelled_reopened', {
+              reason: cancellation.reason, category: cancellation.category,
+              previousStatus: order.status,
+            });
+            const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+            const reopens = one(`SELECT COUNT(*) c FROM audit_log
+              WHERE actor_id=? AND action='captain_cancelled_reopened' AND created_at>=?`,
+              user.id, dayAgo).c;
+            if (reopens >= 4) {
+              recordFraudSignal({ userId: user.id, type: 'cancellation_burst',
+                severity: 'medium',
+                details: { captainReopens24h: reopens, previousStatus: order.status },
+                flagReason: 'cancellation_burst_review', orderId });
+            }
+            notify(order.customer_id, 'بندور على كابتن تاني',
+              'الكابتن اللي اخترته مش هيقدر يكمل. طلبك رجع مفتوح لعروض كباتن تانيين، ومفيش سبب مرفق.', orderId);
+            return getOrder(orderId);
+          }
+          if (order.captain_id === user.id && order.customer_id !== user.id
+            && !domain.CUSTOMER_DECISION_STATUSES.includes(order.status)) {
+            throw httpError(409, 'الطلب بدأ خلاص. كلم الدعم.', 'captain_cancel_started');
           }
           if (!domain.orderTransitionAllowed('party_cancel', order.status)) {
             throw httpError(409, order.status === 'disputed'
