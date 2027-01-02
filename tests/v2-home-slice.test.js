@@ -65,6 +65,9 @@ test('v2 contrast: text and muted pass 4.5 in light and dark', () => {
         `muted on ${surface} = ${contrast(theme['--muted'], theme[surface]).toFixed(2)}`);
     }
     assert.ok(contrast(theme['--on-primary'], theme['--primary']) >= 4.5, 'primary button');
+    assert.ok(contrast(theme['--primary-ink'], theme['--surface']) >= 4.5, 'primary ink');
+    assert.ok(contrast(theme['--danger'], theme['--surface']) >= 4.5, 'danger text');
+    assert.ok(contrast(theme['--on-danger'], theme['--danger']) >= 4.5, 'danger fill');
   }
 });
 
@@ -93,12 +96,13 @@ test('v2 home owner defect 2027-01-02: lively, compact, one goal first', () => {
   assert.equal((html.match(/<details class="home-details">/g) || []).length, 3);
   assert.ok(!/<section class="market-card" aria-labelledby="(howTitle|fareTitle|trustTitle)"/.test(html));
 
-  // Three real visual identities, icon + word + clear go affordance.
+  // Services differ by icon and words only — one neutral surface for
+  // all three (owner defect 2027-01-02 12:31, see the colour test below).
   for (const tone of ['ride', 'buy', 'deliver']) {
-    assert.match(app, new RegExp(`tone: '${tone}'`));
-    assert.match(css, new RegExp(`\\.service-${tone}\\{background:var\\(--${tone}-bg\\)`));
-    assert.match(css, new RegExp(`--${tone}-ink:`));
+    assert.ok(!css.includes(`--${tone}-bg`), tone);
+    assert.ok(!css.includes(`.service-${tone}`), tone);
   }
+  assert.ok(!/tone:/.test(app.split('SERVICES = [')[1].split('];')[0]));
   assert.match(app, /class="service-go" aria-hidden="true"/);
   assert.match(app, /openOrder\(SERVICES\[i\]\.type\)/);
 
@@ -113,9 +117,9 @@ test('v2 home owner defect 2027-01-02: lively, compact, one goal first', () => {
   const firstViewportBudget = 10 + 48 + 92 + 12 + (3 * 64) + (2 * 8) + 10 + 48;
   assert.ok(firstViewportBudget <= 440, String(firstViewportBudget));
 
-  // Motion is light, deterministic, transform/opacity only, reduced-motion safe.
-  assert.match(css, /#services \.service:nth-child\(2\)\{animation-delay:45ms\}/);
-  assert.match(css, /#services \.service:nth-child\(3\)\{animation-delay:90ms\}/);
+  // Motion is one quiet entrance, transform/opacity only, reduced-motion
+  // safe; no staggered per-card delay (owner defect 2027-01-02 12:31).
+  assert.ok(!/animation-delay/.test(css));
   assert.match(css, /@keyframes rise\{from\{opacity:0;transform:translateY\(8px\)\}/);
   assert.match(css, /prefers-reduced-motion:reduce/);
   assert.match(copy['state.loading'], /جاري التحميل، يرجى الانتظار/);
@@ -159,4 +163,80 @@ test('v2 owner defect 2027-01-02 12:14: giant star / mixed cache generations', (
   assert.match(app, /registration\.update\(\)/);
   assert.match(app, /ingobia-sw-coherent-reload/);
   assert.match(sw, /const CACHE = 'ingobia-v18-[a-f0-9]{8}';/);
+});
+
+test('v2 owner defect 2027-01-02 12:31: too many colours, one restrained system', () => {
+  // احمد: «ايه الالوان كتيره الي تعمي العين دي ومش مناسبه نهائي عاوزك
+  // تقتبس تصميم اندرايف و طلبات و كريم و اوبر لانك سئ جدا» then ordered
+  // a team review (Instinct/ChatGPT/Gemini) of colours, copy, shapes and
+  // motion before any edit. Consensus implemented: neutral background and
+  // surfaces, one brand colour, services differ by icon/words only.
+  for (const banned of ['--ride-bg', '--buy-bg', '--deliver-bg', '--gold',
+    '#7fd1ae', '#f2c14e', '#ffd166', '.home-route', 'animation-delay']) {
+    assert.ok(!css.includes(banned), banned);
+  }
+  assert.ok(!html.includes('home-route'));
+  assert.ok(!html.includes('data-copy="home.newLook"'));
+  assert.ok(!('home.newLook' in copy));
+  assert.ok(!('market.heroSub' in copy));
+
+  // One token system in both themes; primary is the only brand hue and
+  // danger is the only semantic hue, each with a readable on-colour.
+  const light = vars(css.match(/:root\{([\s\S]*?)\}/)[1]);
+  const dark = vars(css.match(/data-theme="dark"\]\{([\s\S]*?)\}/)[1]);
+  for (const theme of [light, dark]) {
+    for (const token of ['--bg', '--surface', '--surface-2', '--text',
+      '--muted', '--border', '--primary', '--primary-ink', '--on-primary',
+      '--danger', '--on-danger']) assert.ok(theme[token], token);
+  }
+  // Dark primary is a deep green fill, never the old wide mint block.
+  assert.notEqual(dark['--primary'], '#7fd1ae');
+
+  // Unified neutral service cards: same surface/border/radius, icon in a
+  // quiet tinted square, muted go affordance, >=44px touch at 64px.
+  assert.match(css, /\.service\{[^}]*min-height:64px[^}]*background:var\(--surface\);border:1px solid var\(--border\);border-radius:16px/);
+  assert.match(css, /\.service-icon\{[^}]*background:var\(--surface-2\);color:var\(--primary-ink\)/);
+  assert.match(css, /\.service-go\{[^}]*background:var\(--surface-2\);color:var\(--muted\)/);
+  assert.match(app, /'<button class="service" type="button">/);
+
+  // First-three is a quiet neutral strip, install a secondary row that
+  // never competes with ordering; neither pulses nor glows.
+  assert.match(css, /\.first-three\{[^}]*background:var\(--surface\);border:1px solid var\(--border\)/);
+  assert.match(html, /<button class="action secondary" id="installBtn"/);
+  assert.ok(!html.includes('class="action primary" id="installBtn"'));
+  assert.match(css, /\.action\.secondary\{min-height:52px/);
+  assert.ok(!/pulse|glow|shimmer/.test(css.split('.first-three{')[1].split('}')[0]));
+
+  // Money and chips are neutral text; errors/destructive states use the
+  // semantic danger colour with words, internal notes a muted dashed edge.
+  assert.match(css, /\.fare-big\{color:var\(--text\)/);
+  assert.match(css, /\.field-error\{color:var\(--danger\)/);
+  assert.match(css, /\.danger-fill\{background:var\(--danger\);color:var\(--on-danger\)\}/);
+  assert.match(css, /border:2px dashed var\(--muted\)/);
+
+  // Short direct copy; fare/accept/negotiate/customer-decides rule stays
+  // in the folded how-it-works and fare sections, not repeated in hero.
+  assert.equal(copy['home.title'], 'عايز إيه النهاردة؟');
+  assert.equal(copy['home.subtitle'], 'اختار الخدمة اللي محتاجها.');
+  assert.equal(copy['service.ride.sub'], 'اطلب مشوارك.');
+  assert.equal(copy['service.buy.sub'], 'قولنا عايز إيه.');
+  assert.equal(copy['service.deliver.sub'], 'من مكان لمكان.');
+  assert.match(copy['market.how3'], /الكابتن يقبل أو يفاوض، وانت اللي تقرر/);
+  assert.equal(copy['market.fareFee'], 'أول 3 طلبات مكتملة بلا رسوم تطبيق');
+  assert.equal(copy['action.install'], 'ثبّت التطبيق');
+
+  // Fixed order kept: active order and update first, then question,
+  // services, first-three, folded help, secondary actions, legal links.
+  const order = ['id="activeOrderRegion"', 'id="apkUpdateRegion"',
+    'data-copy="home.title"', 'id="services"', 'class="first-three"',
+    'data-copy="market.howTitle"', 'data-copy="market.fareTitle"',
+    'id="captainBtn"', 'id="rankingsBtn"', 'id="installBtn"',
+    'data-copy="market.trustTitle"', 'class="legal-home-links"'];
+  for (let i = 1; i < order.length; i++) {
+    assert.ok(html.indexOf(order[i - 1]) < html.indexOf(order[i]), order[i]);
+  }
+  assert.match(css, /overflow-x:clip/);
+  assert.match(css, /@media \(max-width:360px\)/);
+  assert.match(css, /prefers-reduced-motion:reduce/);
+  assert.match(html, /dir="rtl"/);
 });

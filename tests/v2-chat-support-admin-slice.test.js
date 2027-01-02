@@ -42,7 +42,7 @@ test('v2 chat: no instant promise, no secrets, internal note separate', () => {
   assert.match(copy['chat.internalNote'], /مش هتوصل للعميل/);
   assert.match(app, /internal: pending\.internal/);
   assert.match(css, /\.chat-bubble\.internal/);
-  assert.match(css, /dashed var\(--gold\)/);
+  assert.match(css, /dashed var\(--muted\)/); // internal note edge, not gold (2027-01-02 colour system)
 });
 
 test('v2 support: search, small status chips, tools drawer, assign/escalate', () => {

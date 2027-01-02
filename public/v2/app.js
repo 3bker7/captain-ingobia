@@ -350,9 +350,9 @@
   var region = document.getElementById('stateRegion');
   var servicesEl = document.getElementById('services');
   var SERVICES = [
-    { type: 'ride', icon: 'ride', tone: 'ride', name: 'service.ride.name', sub: 'service.ride.sub' },
-    { type: 'purchase', icon: 'buy', tone: 'buy', name: 'service.buy.name', sub: 'service.buy.sub' },
-    { type: 'pickup_delivery', icon: 'deliver', tone: 'deliver', name: 'service.deliver.name', sub: 'service.deliver.sub' },
+    { type: 'ride', icon: 'ride', name: 'service.ride.name', sub: 'service.ride.sub' },
+    { type: 'purchase', icon: 'buy', name: 'service.buy.name', sub: 'service.buy.sub' },
+    { type: 'pickup_delivery', icon: 'deliver', name: 'service.deliver.name', sub: 'service.deliver.sub' },
   ];
 
   function renderState(state, slow) {
@@ -388,7 +388,7 @@
     region.innerHTML = '';
     servicesEl.hidden = false;
     servicesEl.innerHTML = SERVICES.map(function (s) {
-      return '<button class="service service-' + s.tone + '" type="button"><span class="service-icon">' + icon(s.icon) +
+      return '<button class="service" type="button"><span class="service-icon">' + icon(s.icon) +
         '</span><span class="service-copy"><strong></strong><small></small></span>' +
         '<span class="service-go" aria-hidden="true">' + icon('go') + '</span></button>';
     }).join('');

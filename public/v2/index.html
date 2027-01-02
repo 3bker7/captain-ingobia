@@ -22,7 +22,7 @@
   <header class="topbar">
     <a class="brand" href="/v2/" aria-label="انجوبيا">
       <span class="logo" aria-hidden="true">إ</span>
-      <span class="brand-text"><strong data-copy="brand.name"></strong><small data-copy="home.newLook"></small></span>
+      <span class="brand-text"><strong data-copy="brand.name"></strong></span>
     </a>
     <button class="icon-btn" id="themeBtn" type="button" data-copy-aria="theme.toggle"></button>
   </header>
@@ -32,9 +32,8 @@
     <section id="activeOrderRegion" aria-live="polite"></section>
     <section id="apkUpdateRegion" aria-live="polite"></section>
     <section class="home-hero" aria-labelledby="homeTitle">
-      <div class="home-route" aria-hidden="true"><span></span><span></span><span></span></div>
       <h1 id="homeTitle" data-copy="home.title"></h1>
-      <p class="subtitle"><strong data-copy="home.subtitle"></strong><span data-copy="market.heroSub"></span></p>
+      <p class="subtitle" data-copy="home.subtitle"></p>
     </section>
 
     <section id="stateRegion" aria-live="polite"></section>
@@ -59,10 +58,6 @@
     </details>
 
     <section class="actions">
-      <button class="action primary" id="installBtn" type="button" hidden>
-        <span class="action-icon" data-icon="install"></span>
-        <span><strong data-copy="action.install"></strong><small data-copy="action.installSub"></small></span>
-      </button>
       <button class="action" id="captainBtn" type="button">
         <span class="action-icon" data-icon="captain"></span>
         <span><strong data-copy="action.captain"></strong><small data-copy="action.captainSub"></small></span>
@@ -70,6 +65,10 @@
       <button class="action" id="rankingsBtn" type="button">
         <span class="action-icon" data-icon="star"></span>
         <span><strong data-copy="rankings.title"></strong><small data-copy="rankings.homeSub"></small></span>
+      </button>
+      <button class="action secondary" id="installBtn" type="button" hidden>
+        <span class="action-icon" data-icon="install"></span>
+        <span><strong data-copy="action.install"></strong><small data-copy="action.installSub"></small></span>
       </button>
       <p class="install-msg" id="installMsg" role="status"></p>
     </section>
