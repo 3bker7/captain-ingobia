@@ -20,6 +20,7 @@
     bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
     pin: '<path d="M12 21s-7-5.5-7-11a7 7 0 0 1 14 0c0 5.5-7 11-7 11z"/><circle cx="12" cy="10" r="2.6"/>',
     theme: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/>',
+    star: '<path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-2.9-5.4 2.9 1.1-6L3.2 9.4l6.1-.8z"/>',
   };
   function icon(name) {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
@@ -1373,10 +1374,13 @@
     if (consentsEl) consentsEl.hidden = name !== 'consents';
     var legalEl = document.getElementById('legalRegion');
     if (legalEl) legalEl.hidden = name !== 'legal';
+    var rankingsEl = document.getElementById('rankingsRegion');
+    if (rankingsEl) rankingsEl.hidden = name !== 'rankings';
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       var active = el.getAttribute('data-nav') === name ||
         (name === 'order' && el.getAttribute('data-nav') === 'home') ||
         (name === 'legal' && el.getAttribute('data-nav') === 'home') ||
+        (name === 'rankings' && el.getAttribute('data-nav') === 'home') ||
         (name === 'auth' && el.getAttribute('data-nav') === 'account') ||
         ((name === 'captain' || name === 'hiring' || name === 'chat' || name === 'admin' || name === 'work' || name === 'notif' || name === 'acct' || name === 'places' || name === 'passengers' || name === 'consents') && el.getAttribute('data-nav') === 'account');
       el.classList.toggle('active', active);
@@ -1874,6 +1878,7 @@
           '<button class="ghost-btn" type="button" id="accountPassengers"></button>' : '') +
       (user.role === 'customer' || user.role === 'captain'
         ? '<button class="ghost-btn" type="button" id="accountConsents"></button>' : '') +
+      '<button class="ghost-btn" type="button" id="accountRankings"></button>' +
       '<button class="ghost-btn" type="button" id="accountChat"></button>' +
       (isStaff()
         ? '<button class="ghost-btn" type="button" id="accountAdmin"></button>' : '') +
@@ -1922,6 +1927,9 @@
       consentsBtn.textContent = t('consents.openFromAccount');
       consentsBtn.addEventListener('click', openConsents);
     }
+    var rankingsBtn = accountRegion.querySelector('#accountRankings');
+    rankingsBtn.textContent = t('rankings.openFromAccount');
+    rankingsBtn.addEventListener('click', function () { openRankings('account'); });
     var chatBtn = accountRegion.querySelector('#accountChat');
     chatBtn.textContent = t(isStaff() ? 'chat.openSupportFromAccount' : 'chat.openFromAccount');
     chatBtn.addEventListener('click', function () { openChat(''); });
@@ -4261,6 +4269,188 @@
         });
       });
   }
+
+  /* Captain trust ranking inside v2: the public list the current
+     site shows, on the same server route. Trust comes from real
+     completed orders only; the server decides eligibility, order,
+     score and the minimum shown. No paid place, and buying
+     negotiation points never raises trust or rank. Guests and every
+     role may read it; nothing private is in the server DTO. */
+  var rankingsRegion = document.getElementById('rankingsRegion');
+  var rankingsState = {
+    loading: false, error: '', offline: false, slow: false,
+    rows: null, minimum: null, returnTo: 'home', seq: 0,
+  };
+  function sanitizeRankingRow(row) {
+    if (!row || typeof row !== 'object') return null;
+    var name = typeof row.name === 'string' ? row.name.trim() : '';
+    if (!name) return null;
+    var stats = row.stats && typeof row.stats === 'object' ? row.stats : {};
+    var trust = row.trust && typeof row.trust === 'object' ? row.trust : {};
+    function count(value) {
+      var n = Number(value);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    }
+    var average = Number(stats.averageRating);
+    var score = trust.score === null || trust.score === undefined
+      ? Number(row.rankingScore) : Number(trust.score);
+    var badges = (Array.isArray(trust.badges) ? trust.badges : [])
+      .map(function (badge) {
+        return badge && typeof badge.label === 'string' ? badge.label.trim() : '';
+      })
+      .filter(function (label) { return Boolean(label); })
+      .slice(0, 3);
+    return {
+      name: name,
+      completed: count(stats.completedOrders),
+      averageRating: stats.averageRating === null ||
+        stats.averageRating === undefined || !Number.isFinite(average)
+        ? null : average,
+      ratingsCount: count(stats.ratingsCount),
+      trustScore: Number.isFinite(score) ? score : null,
+      trustLabel: typeof trust.label === 'string' ? trust.label.trim() : '',
+      badges: badges,
+    };
+  }
+  function openRankings(returnTo) {
+    rankingsState.returnTo = returnTo === 'account' ? 'account' : 'home';
+    showView('rankings');
+    loadRankings(false);
+  }
+  function loadRankings(manual) {
+    var s = rankingsState;
+    if (s.loading) return Promise.resolve();
+    s.loading = true;
+    s.error = '';
+    s.slow = false;
+    var seq = ++s.seq;
+    renderRankings();
+    var slowTimer = setTimeout(function () {
+      if (s.loading && !s.rows && s.seq === seq) {
+        s.slow = true;
+        renderRankings();
+      }
+    }, 8000);
+    return api('/api/rankings/captains').then(function (data) {
+      clearTimeout(slowTimer);
+      if (s.seq !== seq) return;
+      if (!data || !Array.isArray(data.captains)) {
+        throw apiError(0, 'rankings_unavailable');
+      }
+      s.loading = false;
+      s.offline = false;
+      s.rows = data.captains.map(sanitizeRankingRow)
+        .filter(function (row) { return Boolean(row); })
+        .slice(0, 100);
+      var minimum = Number(data.minimumCompletedOrders);
+      s.minimum = Number.isFinite(minimum) && minimum > 0
+        ? Math.floor(minimum) : null;
+      renderRankings();
+    }).catch(function (err) {
+      clearTimeout(slowTimer);
+      if (s.seq !== seq) return;
+      s.loading = false;
+      s.offline = !navigator.onLine || (err && err.code === 'offline');
+      s.error = s.offline ? 'rankings.offline' : 'rankings.errorTitle';
+      renderRankings();
+      if (manual) showToast(t('rankings.errorTitle'));
+    });
+  }
+  function rankingRatingText(row) {
+    if (row.averageRating !== null) {
+      return t('rankings.rating') + ' ' + row.averageRating.toFixed(1) +
+        ' ' + t('rankings.ratingOf') + ' (' + row.ratingsCount + ')';
+    }
+    if (row.ratingsCount > 0) {
+      return row.ratingsCount + ' · ' + t('rankings.ratingWait');
+    }
+    return t('rankings.noRating');
+  }
+  function renderRankings() {
+    if (!rankingsRegion) return;
+    var s = rankingsState;
+    var state = pickState({
+      error: Boolean(s.error) && !s.rows,
+      loading: s.loading && !s.rows,
+      empty: Boolean(s.rows && !s.rows.length),
+    });
+    var body = '<div class="order-head">' +
+      '<button class="ghost-btn small" type="button" id="rankingsBack">' +
+      esc(t('order.back')) + '</button>' +
+      '<h1>' + esc(t('rankings.title')) + '</h1>' +
+      '<button class="ghost-btn small" type="button" id="rankingsRefresh"' +
+      (s.loading ? ' disabled aria-busy="true"' : '') + '>' +
+      esc(t('orders.refresh')) + '</button></div>' +
+      '<p class="sub">' + esc(t('rankings.sub')) + '</p>' +
+      (s.minimum
+        ? '<p class="sub">' + esc(t('rankings.minBefore')) + ' ' +
+          esc(s.minimum) + ' ' + esc(t('rankings.minAfter')) + '</p>'
+        : '') +
+      '<details class="faq"><summary>' + esc(t('rankings.helpQ')) +
+      '</summary><p>' + esc(t('rankings.helpA')) + '</p><p>' +
+      esc(t('rankings.helpB')) + '</p></details>';
+    if (s.rows && s.error) {
+      body += '<p class="preview-note" role="alert">' +
+        esc(t(s.offline ? 'rankings.offline' : 'rankings.stale')) + '</p>';
+    }
+    if (state === 'loading') body += loadingCard('rankings.loading', s.slow);
+    else if (state === 'error') {
+      body += '<div class="state-card error-card" role="alert"><p><strong>' +
+        esc(t(s.error)) + '</strong></p><p class="sub">' +
+        esc(t('rankings.errorSub')) + '</p>' +
+        '<button class="retry-btn" type="button" id="rankingsRetry">' +
+        esc(t('action.retry')) + '</button></div>';
+    } else if (state === 'empty') {
+      body += '<div class="state-card"><p><strong>' +
+        esc(t('rankings.emptyTitle')) + '</strong></p><p class="sub">' +
+        esc(t('rankings.emptySub')) + '</p></div>';
+    } else if (s.rows) {
+      body += '<ol class="rank-list" aria-label="' + esc(t('rankings.title')) +
+        '">' + s.rows.map(function (row, index) {
+          return '<li class="rank-row">' +
+            '<span class="rank-num" aria-label="' + esc(t('rankings.position')) +
+            ' ' + (index + 1) + '">' + (index + 1) + '</span>' +
+            '<span class="rank-main"><strong>' + esc(row.name) + '</strong>' +
+            '<small>' + esc(row.completed) + ' ' + esc(t('work.moneyOrders')) +
+            ' · ' + esc(rankingRatingText(row)) +
+            (row.trustLabel ? ' · ' + esc(row.trustLabel) : '') + '</small>' +
+            (row.badges.length
+              ? '<span class="rank-badges">' + row.badges.map(function (label) {
+                  return '<span class="rank-badge">' + esc(label) + '</span>';
+                }).join('') + '</span>'
+              : '') +
+            '</span>' +
+            (row.trustScore !== null
+              ? '<b class="rank-score" aria-label="' + esc(t('rankings.trust')) +
+                ' ' + esc(row.trustScore) + '/100">' + esc(row.trustScore) +
+                '/100</b>'
+              : '<small class="rank-score">' + esc(t('rankings.trustNew')) +
+                '</small>') +
+            '</li>';
+        }).join('') + '</ol>';
+    }
+    rankingsRegion.innerHTML = body;
+    var back = rankingsRegion.querySelector('#rankingsBack');
+    if (back) back.addEventListener('click', function () {
+      if (s.returnTo === 'account' && currentUser) openAccount();
+      else showView('home');
+    });
+    var refresh = rankingsRegion.querySelector('#rankingsRefresh');
+    if (refresh) refresh.addEventListener('click', function () {
+      loadRankings(true);
+    });
+    var retry = rankingsRegion.querySelector('#rankingsRetry');
+    if (retry) retry.addEventListener('click', function () {
+      loadRankings(true);
+    });
+  }
+  var rankingsHomeBtn = document.getElementById('rankingsBtn');
+  if (rankingsHomeBtn) {
+    rankingsHomeBtn.addEventListener('click', function () {
+      openRankings('home');
+    });
+  }
+  window.INGOBIA_V2.openRankings = openRankings;
 
   /* Legal pages inside v2: privacy, customer terms and the captain
      guide, readable by guests too (public documents, no sign-in).
@@ -9338,6 +9528,8 @@
         openNotif();
       } else if (wantedView === 'account-data') {
         openAcct();
+      } else if (wantedView === 'rankings') {
+        openRankings('home');
       } else if (wantedView === 'places') {
         openPlaces();
       } else if (wantedView === 'auth' || wantedView === 'account') {
