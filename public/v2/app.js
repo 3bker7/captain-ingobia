@@ -4591,6 +4591,10 @@
     settingValues: {}, settingReasons: {},
     notifDeliveries: null, notifQuery: '', notifFilter: 'failed',
     notifReasons: {},
+    teamMetrics: null, teamDays: 30, teamTasks: null,
+    teamCanManage: false, teamTasksTruncated: false, teamQuery: '',
+    teamFilter: 'open', teamTitle: '', teamCategory: 'support',
+    teamPartialError: '',
     switches: null, switchReason: '',
     auditRows: null, auditQuery: '',
     exportBusy: '', exportNotice: '',
@@ -4644,6 +4648,8 @@
       sub: 'admin.actSettingsSub', words: 'admin.actSettingsWords' },
     { id: 'notif', name: 'admin.actNotif',
       sub: 'admin.actNotifSub', words: 'admin.actNotifWords' },
+    { id: 'team', name: 'admin.actTeam',
+      sub: 'admin.actTeamSub', words: 'admin.actTeamWords' },
     { id: 'switches', name: 'admin.actSwitches',
       sub: 'admin.actSwitchesSub', words: 'admin.actSwitchesWords' },
     { id: 'audit', name: 'admin.actAudit', sub: 'admin.actAuditSub',
@@ -4660,6 +4666,9 @@
     }
     if (a.id === 'settings') return hasCap('settings.view');
     if (a.id === 'notif') return hasCap('notifications.manage');
+    if (a.id === 'team') {
+      return hasCap('team.metrics.view') || hasCap('team.tasks.use');
+    }
     if (a.id === 'switches') {
       return currentUser.role === 'developer' && hasCap('system.manage');
     }
@@ -4753,7 +4762,8 @@
     var s = adminState;
     return Boolean(s.orders || s.captainOrders || s.catalog || s.usersList ||
       s.coupons || s.ledger || s.complaints || s.fraudFlags || s.purchases ||
-      s.settings || s.notifDeliveries || s.switches || s.auditRows);
+      s.settings || s.notifDeliveries || s.teamMetrics || s.teamTasks ||
+      s.switches || s.auditRows);
   }
   function loadAdminSection(id) {
     var s = adminState;
@@ -4771,6 +4781,41 @@
         : s.offline ? 'admin.offline' : 'admin.errorTitle';
       renderAdmin();
     };
+    if (id === 'team') {
+      var jobs = [];
+      if (hasCap('team.metrics.view')) {
+        jobs.push(api('/api/admin/power/team-metrics?days=' + s.teamDays)
+          .then(function (data) { s.teamMetrics = (data && data.metrics) || null; })
+          .catch(function (err) { throw err; }));
+      }
+      if (hasCap('team.tasks.use')) {
+        jobs.push(api('/api/team/tasks').then(function (data) {
+          s.teamTasks = (data && data.tasks) || [];
+          s.teamCanManage = Boolean(data && data.canManage);
+          s.teamTasksTruncated = Boolean(data && data.truncated);
+        }).catch(function (err) { throw err; }));
+      }
+      if (!jobs.length) { fail({ status: 403 }); return; }
+      s.teamPartialError = '';
+      var settled = jobs.map(function (job) {
+        return job.then(function () { return null; },
+          function (err) { return err || {}; });
+      });
+      Promise.all(settled).then(function (errs) {
+        var failed = errs.filter(Boolean);
+        if (failed.length && failed.length === errs.length) {
+          fail(failed[0]); return;
+        }
+        if (failed.length) {
+          s.teamPartialError = failed[0].status === 403
+            ? 'admin.teamForbidden'
+            : failed[0].status === 429 ? 'admin.teamTooMany'
+            : 'admin.teamPartial';
+        }
+        done();
+      });
+      return;
+    }
     if (id === 'users') {
       searchAdminUsers(s.userQuery, '', function (users) {
         s.usersList = users; done();
@@ -4856,6 +4901,7 @@
       else if (s.section === 'purchases') html += adminPurchasesHtml();
       else if (s.section === 'settings') html += adminSettingsHtml();
       else if (s.section === 'notif') html += adminNotifHtml();
+      else if (s.section === 'team') html += adminTeamHtml();
       else if (s.section === 'switches') html += adminSwitchesHtml();
       else if (s.section === 'audit') html += adminAuditHtml();
     }
@@ -5899,6 +5945,289 @@
       return card + '</div>';
     }).join('');
   }
+  /* Team measurement + task sessions reuse the existing server routes
+     as-is (team.metrics.view for metrics, team.tasks.use for own
+     sessions, team.tasks.manage to see/touch others; ordinary support
+     is explicitly granted the first two and the server scopes them to
+     own work). Names only, never raw account ids; unknown category or
+     status is a generic Arabic line, never the raw code. */
+  var TEAM_CATEGORIES = ['support', 'orders', 'verification',
+    'accounting', 'development', 'other'];
+  function teamDuration(seconds) {
+    if (seconds === null || seconds === undefined ||
+        !isFinite(Number(seconds))) return t('admin.teamNoSample');
+    var n = Math.max(0, Math.round(Number(seconds)));
+    if (n < 60) return n + ' ' + t('admin.teamSeconds');
+    if (n < 3600) return Math.round(n / 60) + ' ' + t('admin.teamMinutes');
+    if (n < 86400) {
+      return (Math.round(n / 360) / 10) + ' ' + t('admin.teamHours');
+    }
+    return (Math.round(n / 8640) / 10) + ' ' + t('admin.teamDaysUnit');
+  }
+  function teamRate(value) {
+    return value === null || value === undefined
+      ? t('admin.teamNoSample') : value + '%';
+  }
+  function teamStat(labelKey, value) {
+    return '<div class="state-card"><p class="sub">' + esc(t(labelKey)) +
+      '</p><p><strong>' + esc(value) + '</strong></p></div>';
+  }
+  function adminTeamHtml() {
+    var s = adminState;
+    if (!hasCap('team.metrics.view') && !hasCap('team.tasks.use')) {
+      return '<div class="state-card"><p><strong>' +
+        esc(t('admin.sectionForbidden')) + '</strong></p></div>';
+    }
+    var html = '<h2>' + esc(t('admin.teamTitle')) + '</h2>' +
+      '<details class="faq"><summary>' + esc(t('admin.teamHelpQ')) +
+      '</summary><p>' + esc(t('admin.teamHelpA')) + '</p><p>' +
+      esc(t('admin.teamHelpB')) + '</p></details>';
+    if (s.teamPartialError) {
+      html += '<div class="state-card" role="alert"><p>' +
+        esc(t(s.teamPartialError)) + '</p></div>';
+    }
+    if (hasCap('team.metrics.view')) {
+      html += '<div class="choice-grid">' + [7, 30, 90].map(function (d) {
+        return '<button type="button" class="choice' +
+          (s.teamDays === d ? ' active' : '') + '" data-team-days="' + d +
+          '"><strong>' + esc(t('admin.teamLastDays')) + ' ' + d + ' ' +
+          esc(t('admin.teamDaysUnit')) + '</strong></button>';
+      }).join('') + '</div>';
+      var m = s.teamMetrics;
+      if (m) {
+        var sup = m.support || {}; var tk = m.tasks || {};
+        var sla = sup.sla || {}; var meas = m.measurement || {};
+        var trunc = meas.truncated || {};
+        html += '<p class="hint-line">' + esc(t(m.scope === 'team'
+          ? 'admin.teamScopeTeam' : 'admin.teamScopeOwn')) + ' — ' +
+          esc(formatWhen(meas.periodStart)) + ' ← ' +
+          esc(formatWhen(m.generatedAt)) + '</p>';
+        if (trunc.threads || trunc.events || trunc.tasks) {
+          html += '<p class="hint-line">' +
+            esc(t('admin.teamTruncated')) + '</p>';
+        }
+        html += teamStat('admin.teamThreads', Number(sup.threads || 0)) +
+          teamStat('admin.teamOpen', Number(sup.open || 0) + ' — ' +
+            t('admin.teamUnassigned') + ': ' + Number(sup.unassigned || 0)) +
+          teamStat('admin.teamFirstReply',
+            teamDuration(sup.firstResponse && sup.firstResponse.medianSeconds)) +
+          teamStat('admin.teamAssignTime',
+            teamDuration(sup.assignment && sup.assignment.medianSeconds)) +
+          teamStat('admin.teamResolveTime',
+            teamDuration(sup.resolution && sup.resolution.medianSeconds)) +
+          teamStat('admin.teamSla', teamRate(sla.rate) + ' — ' +
+            t('admin.teamSlaMet') + ': ' + Number(sla.met || 0) + ' - ' +
+            t('admin.teamSlaLate') + ': ' + Number(sla.breached || 0) +
+            ' - ' + t('admin.teamSlaOverdue') + ': ' +
+            Number(sla.pendingOverdue || 0)) +
+          teamStat('admin.teamReopened', Number(sup.reopened || 0) +
+            ' (' + teamRate(sup.reopenRate) + ')') +
+          teamStat('admin.teamClosedNoReply',
+            Number(sup.closedWithoutReply || 0) + ' (' +
+            teamRate(sup.closedWithoutReplyRate) + ')') +
+          teamStat('admin.teamTaskSessions', Number(tk.sessions || 0) +
+            ' — ' + t('admin.teamTaskRunning') + ': ' +
+            Number(tk.running || 0) + ' - ' + t('admin.teamTaskPaused') +
+            ': ' + Number(tk.paused || 0) + ' - ' +
+            t('admin.teamTaskClosed') + ': ' + Number(tk.closed || 0)) +
+          teamStat('admin.teamTaskTime', teamDuration(tk.totalSeconds) +
+            (Number(tk.staleRunning || 0)
+              ? ' — ' + t('admin.teamTaskStale') + ': ' +
+                Number(tk.staleRunning)
+              : ''));
+        if (!sla.decisionReady) {
+          html += '<p class="hint-line">' +
+            esc(t('admin.teamSmallSample')) + '</p>';
+        }
+        var staff = Array.isArray(m.staff) ? m.staff : [];
+        if (staff.length) {
+          html += '<h3>' + esc(t('admin.teamStaffTitle')) + '</h3>' +
+            staff.map(function (row) {
+              return '<div class="state-card"><p><strong>' +
+                esc(row.name || t('admin.teamUnknownMember')) +
+                '</strong></p><p class="sub">' +
+                esc(t('admin.teamStaffAssigned')) + ': ' +
+                esc(Number(row.assigned || 0)) + ' — ' +
+                esc(t('admin.teamStaffReplies')) + ': ' +
+                esc(Number(row.firstResponses || 0) +
+                  Number(row.staffReplies || 0)) + ' — ' +
+                esc(t('admin.teamStaffResolved')) + ': ' +
+                esc(Number(row.resolved || 0)) + ' — ' +
+                esc(t('admin.teamClosedNoReply')) + ': ' +
+                esc(Number(row.closedWithoutReply || 0)) + ' — ' +
+                esc(t('admin.teamTaskSessions')) + ': ' +
+                esc(Number(row.taskSessions || 0)) + ' (' +
+                esc(teamDuration(row.taskSeconds)) + ')</p></div>';
+            }).join('');
+        }
+        if (m.onboarding) {
+          var ob = m.onboarding;
+          var cohortLine = function (labelKey, c) {
+            if (!c || c.suppressed) {
+              return '<p class="sub">' + esc(t(labelKey)) + ': ' +
+                esc(t('admin.teamCohortHidden')) + '</p>';
+            }
+            return '<p class="sub">' + esc(t(labelKey)) + ': ' +
+              esc(Number(c.completed || 0)) + ' / ' +
+              esc(Number(c.accounts || 0)) + ' (' +
+              esc(teamRate(c.completionRate)) + ')' +
+              (c.medianSeconds === null || c.medianSeconds === undefined
+                ? '' : ' — ' + esc(teamDuration(c.medianSeconds))) +
+              '</p>';
+          };
+          html += '<div class="state-card"><p><strong>' +
+            esc(t('admin.teamOnboardingTitle')) + '</strong></p>' +
+            cohortLine('admin.teamObCustomer', ob.customer) +
+            cohortLine('admin.teamObCaptainOffer', ob.captainFirstOffer) +
+            cohortLine('admin.teamObCaptainAccepted',
+              ob.captainFirstAccepted) +
+            cohortLine('admin.teamObCaptainVerified', ob.captainVerified) +
+            '</div>';
+        }
+        if (m.retention) {
+          var rt = m.retention;
+          var retLine = function (labelKey, cmp) {
+            var cur = cmp && cmp.current; var prev = cmp && cmp.previous;
+            if (!cur || cur.suppressed) {
+              return '<p class="sub">' + esc(t(labelKey)) + ': ' +
+                esc(t('admin.teamCohortHidden')) + '</p>';
+            }
+            return '<p class="sub">' + esc(t(labelKey)) + ': ' +
+              esc(teamRate(cur.returnRate)) + ' — ' +
+              esc(t('admin.teamRetentionPrev')) + ': ' +
+              esc(prev && !prev.suppressed
+                ? teamRate(prev.returnRate) : t('admin.teamCohortHidden')) +
+              (cmp.decisionReady &&
+                cmp.deltaPercentagePoints !== null &&
+                cmp.deltaPercentagePoints !== undefined
+                ? ' — ' + esc(t('admin.teamRetentionDelta')) + ': ' +
+                  esc(cmp.deltaPercentagePoints)
+                : ' — ' + esc(t('admin.teamSmallSample'))) + '</p>';
+          };
+          html += '<div class="state-card"><p><strong>' +
+            esc(t('admin.teamRetentionTitle')) + '</strong></p>' +
+            retLine('admin.teamRetCustomer', rt.customer) +
+            retLine('admin.teamRetCaptain', rt.captain) +
+            retLine('admin.teamRetCoupon', rt.coupon) + '</div>';
+        }
+      }
+    }
+    if (hasCap('team.tasks.use')) {
+      html += '<h3>' + esc(t('admin.teamTasksTitle')) + '</h3>';
+      var ownRunning = (s.teamTasks || []).some(function (task) {
+        return task.status === 'running' && currentUser &&
+          String(task.userId) === String(currentUser.id);
+      });
+      if (ownRunning) {
+        html += '<p class="hint-line">' +
+          esc(t('admin.teamOwnRunning')) + '</p>';
+      } else {
+        html += '<label class="field"><span>' +
+          esc(t('admin.teamTaskName')) + '</span>' +
+          '<input id="teamTaskTitle" maxlength="120" value="' +
+          esc(s.teamTitle) + '"></label>' +
+          '<label class="field"><span>' +
+          esc(t('admin.teamTaskCategory')) + '</span>' +
+          '<select id="teamTaskCategory">' + TEAM_CATEGORIES.map(
+            function (c) {
+              return '<option value="' + c + '"' +
+                (s.teamCategory === c ? ' selected' : '') + '>' +
+                esc(t('admin.teamCat.' + c)) + '</option>';
+            }).join('') + '</select></label>' +
+          '<div class="offer-actions"><button class="ghost-btn" ' +
+          'type="button" id="teamTaskStart"' +
+          (s.busy ? ' disabled' : '') + '>' +
+          esc(t('admin.teamTaskStart')) + '</button></div>';
+      }
+      html += '<label class="field"><span>' +
+        esc(t('admin.teamSearch')) + '</span>' +
+        '<input id="teamSearch" type="search" value="' +
+        esc(s.teamQuery) + '"></label><div class="choice-grid">' +
+        [['open', 'admin.teamFilterOpen'],
+         ['running', 'admin.teamTaskRunning'],
+         ['paused', 'admin.teamTaskPaused'],
+         ['closed', 'admin.teamTaskClosed'],
+         ['all', 'admin.teamFilterAll']].map(function (f) {
+          return '<button type="button" class="choice' +
+            (s.teamFilter === f[0] ? ' active' : '') +
+            '" data-team-filter="' + f[0] + '"><strong>' +
+            esc(t(f[1])) + '</strong></button>';
+        }).join('') + '</div>';
+      if (s.teamTasksTruncated) {
+        html += '<p class="hint-line">' +
+          esc(t('admin.teamTasksTruncated')) + '</p>';
+      }
+      if (s.teamTasks) {
+        if (!s.teamTasks.length) {
+          html += '<div class="state-card"><p>' +
+            esc(t('admin.teamTasksEmpty')) + '</p></div>';
+        } else {
+          var q = s.teamQuery.trim().toLowerCase();
+          var rows = s.teamTasks.filter(function (task) {
+            if (s.teamFilter === 'open' && task.status === 'closed') {
+              return false;
+            }
+            if (['running', 'paused', 'closed'].indexOf(s.teamFilter) !== -1 &&
+                task.status !== s.teamFilter) return false;
+            return !q || [task.title, task.userName].join(' ')
+              .toLowerCase().indexOf(q) !== -1;
+          });
+          if (!rows.length) {
+            html += '<div class="state-card"><p>' +
+              esc(t('admin.teamNoMatch')) + '</p></div>';
+          } else {
+            html += rows.map(function (task) {
+              var mine = currentUser &&
+                String(task.userId) === String(currentUser.id);
+              var canTouch = mine || s.teamCanManage;
+              var statusKey = task.status === 'running'
+                ? 'admin.teamTaskRunning'
+                : task.status === 'paused' ? 'admin.teamTaskPaused'
+                : task.status === 'closed' ? 'admin.teamTaskClosed'
+                : 'admin.teamTaskOther';
+              var card = '<div class="state-card">' +
+                '<div class="order-card-top"><strong>' +
+                esc(task.title || t('admin.teamTaskUntitled')) +
+                '</strong><span class="status-chip">' +
+                esc(t(statusKey)) + '</span></div>' +
+                '<p class="sub">' +
+                esc(task.userName || t('admin.teamUnknownMember')) +
+                ' — ' + esc(t(TEAM_CATEGORIES.indexOf(task.category) !== -1
+                  ? 'admin.teamCat.' + task.category
+                  : 'admin.teamCat.other')) + ' — ' +
+                esc(teamDuration(task.elapsedSeconds)) +
+                (task.stale ? ' — ' + esc(t('admin.teamTaskStaleOne'))
+                  : '') + '</p>' +
+                '<p class="sub">' + esc(formatWhen(task.startedAt)) +
+                '</p>';
+              if (canTouch && task.status !== 'closed') {
+                card += '<div class="offer-actions">';
+                if (task.status === 'running') {
+                  card += '<button class="ghost-btn" type="button" ' +
+                    'data-team-act="' + esc(task.id) + ':pause"' +
+                    (s.busy ? ' disabled' : '') + '>' +
+                    esc(t('admin.teamTaskPause')) + '</button>';
+                }
+                if (task.status === 'paused') {
+                  card += '<button class="ghost-btn" type="button" ' +
+                    'data-team-act="' + esc(task.id) + ':resume"' +
+                    (s.busy ? ' disabled' : '') + '>' +
+                    esc(t('admin.teamTaskResume')) + '</button>';
+                }
+                card += '<button class="ghost-btn" type="button" ' +
+                  'data-team-act="' + esc(task.id) + ':close"' +
+                  (s.busy ? ' disabled' : '') + '>' +
+                  esc(t('admin.teamTaskClose')) + '</button></div>';
+              }
+              return card + '</div>';
+            }).join('');
+          }
+        }
+      }
+    }
+    return html;
+  }
+
   function adminSwitchesHtml() {
     var s = adminState;
     if (currentUser.role !== 'developer' || !hasCap('system.manage')) {
@@ -6013,6 +6342,10 @@
       adminState.purchRefs[el.getAttribute('data-purch-ref')] = el.value;
     });
     v = elVal('#notifSearch'); if (v !== null) adminState.notifQuery = v;
+    v = elVal('#teamSearch'); if (v !== null) adminState.teamQuery = v;
+    v = elVal('#teamTaskTitle'); if (v !== null) adminState.teamTitle = v;
+    v = elVal('#teamTaskCategory');
+    if (v !== null) adminState.teamCategory = v;
     adminRegion.querySelectorAll('[data-notif-reason]').forEach(function (el) {
       adminState.notifReasons[el.getAttribute('data-notif-reason')] = el.value;
     });
@@ -6688,6 +7021,88 @@
               : err && err.status === 429 ? 'admin.notifTooMany'
               : err && err.status === 503 ? 'admin.notifPaused'
               : 'admin.notifFailedMsg';
+            renderAdmin();
+          });
+      });
+    });
+
+    adminRegion.querySelectorAll('[data-team-days]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.teamDays = Number(el.getAttribute('data-team-days')) || 30;
+        loadAdminSection('team');
+      });
+    });
+    adminRegion.querySelectorAll('[data-team-filter]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        adminState.teamFilter = el.getAttribute('data-team-filter');
+        renderAdmin();
+      });
+    });
+    var teamSearch = adminRegion.querySelector('#teamSearch');
+    if (teamSearch) teamSearch.addEventListener('input', function () {
+      syncAdminInputs();
+      adminState.teamQuery = teamSearch.value;
+      var pos = teamSearch.selectionStart; renderAdmin();
+      var again = adminRegion.querySelector('#teamSearch');
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    });
+    var teamStart = adminRegion.querySelector('#teamTaskStart');
+    if (teamStart) teamStart.addEventListener('click', function () {
+      syncAdminInputs();
+      if (!hasCap('team.tasks.use') || adminState.busy) return;
+      var title = String(adminState.teamTitle || '').trim();
+      if (title.length < 3) {
+        adminState.notice = 'admin.teamNeedTitle'; renderAdmin(); return;
+      }
+      adminState.busy = 'team'; renderAdmin();
+      api('/api/team/tasks', { method: 'POST', body: {
+        title: title, category: adminState.teamCategory,
+        idempotencyKey: newClientKey(),
+      } }).then(function () {
+        adminState.busy = ''; adminState.teamTitle = '';
+        adminState.notice = 'admin.teamStarted';
+        renderAdmin(); loadAdminSection('team');
+      }).catch(function (err) {
+        adminState.busy = '';
+        if (err && err.status === 409) {
+          adminState.notice = 'admin.teamAlready';
+          renderAdmin(); loadAdminSection('team'); return;
+        }
+        adminState.notice = err && err.status === 403
+          ? 'admin.teamForbidden'
+          : err && err.status === 429 ? 'admin.teamTooMany'
+          : 'admin.teamFailed';
+        renderAdmin();
+      });
+    });
+    adminRegion.querySelectorAll('[data-team-act]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        syncAdminInputs();
+        if (!hasCap('team.tasks.use') || adminState.busy) return;
+        var parts = el.getAttribute('data-team-act')
+          .split(String.fromCharCode(58));
+        var verb = parts[parts.length - 1];
+        var taskId = parts.slice(0, -1).join(String.fromCharCode(58));
+        if (['pause', 'resume', 'close'].indexOf(verb) === -1) return;
+        if (verb === 'close' &&
+            !window.confirm(t('admin.teamCloseConfirm'))) return;
+        adminState.busy = 'team'; renderAdmin();
+        api('/api/team/tasks/' + encodeURIComponent(taskId) + '/' + verb,
+          { method: 'POST', body: {} }).then(function () {
+            adminState.busy = ''; adminState.notice = 'admin.teamDone';
+            renderAdmin(); loadAdminSection('team');
+          }).catch(function (err) {
+            adminState.busy = '';
+            if (err && err.status === 409) {
+              adminState.notice = 'admin.teamAlready';
+              renderAdmin(); loadAdminSection('team'); return;
+            }
+            adminState.notice = err && err.status === 403
+              ? 'admin.teamForbidden'
+              : err && err.status === 429 ? 'admin.teamTooMany'
+              : 'admin.teamFailed';
             renderAdmin();
           });
       });
