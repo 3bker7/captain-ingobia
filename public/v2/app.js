@@ -1475,6 +1475,8 @@
       draft = blankOrder(draft.type);
       recentPlacesState.rows = null; recentPlacesState.ownerId = '';
       savedPassengersState.rows = null; savedPassengersState.ownerId = '';
+      notifState.prefsDraft = null; notifState.prefsOwnerId = '';
+      notifState.rows = null; notifState.unread = 0;
       try { localStorage.removeItem('ingobia-v2-last-order'); } catch (e) { /* ignore */ }
       lastOrderId = '';
     }
@@ -1489,6 +1491,8 @@
     currentUser = null;
     recentPlacesState.rows = null; recentPlacesState.ownerId = '';
     savedPassengersState.rows = null; savedPassengersState.ownerId = '';
+    notifState.prefsDraft = null; notifState.prefsOwnerId = '';
+    notifState.rows = null; notifState.unread = 0;
     try {
       localStorage.removeItem('s');
       localStorage.removeItem('ingobia-v2-user-id');
@@ -2752,7 +2756,117 @@
   var notifState = {
     loading: false, error: '', offline: false, slow: false,
     rows: null, unread: 0, busy: false,
+    prefsOwnerId: '', prefsDraft: null, prefsBusy: false,
+    prefsError: '', prefsSaved: false,
   };
+  /* Notification preferences reuse the existing owner-only server
+     route as-is (PUT /api/me/notification-preferences, essential
+     order/account categories locked server-side, marketing opt-in).
+     The draft is tied to the loading account and cleared on account
+     change/logout; turning a switch off only stops the device push,
+     the in-app notification is always kept, and no device delivery
+     is promised here. */
+  var NOTIF_PREF_KEYS = ['support', 'rewards', 'marketing', 'quietHours'];
+  function notifPrefsDefaults() {
+    return { support: true, rewards: true, marketing: false, quietHours: true };
+  }
+  function syncNotifPrefsDraft() {
+    if (!currentUser) return null;
+    var ownerId = String(currentUser.id);
+    if (notifState.prefsOwnerId !== ownerId || !notifState.prefsDraft) {
+      var saved = currentUser.notificationPreferences || {};
+      var draft = notifPrefsDefaults();
+      NOTIF_PREF_KEYS.forEach(function (key) {
+        if (typeof saved[key] === 'boolean') draft[key] = saved[key];
+      });
+      notifState.prefsDraft = draft;
+      notifState.prefsOwnerId = ownerId;
+      notifState.prefsError = '';
+      notifState.prefsSaved = false;
+    }
+    return notifState.prefsDraft;
+  }
+  function notifPrefsDirty() {
+    var draft = syncNotifPrefsDraft();
+    if (!draft || !currentUser) return false;
+    var saved = currentUser.notificationPreferences || {};
+    var base = notifPrefsDefaults();
+    return NOTIF_PREF_KEYS.some(function (key) {
+      var current = typeof saved[key] === 'boolean' ? saved[key] : base[key];
+      return draft[key] !== current;
+    });
+  }
+  function notifPrefsHtml() {
+    var draft = syncNotifPrefsDraft();
+    if (!draft) return '';
+    var rows = [
+      ['support', 'notifPrefs.support', 'notifPrefs.supportHint'],
+      ['rewards', 'notifPrefs.rewards', 'notifPrefs.rewardsHint'],
+      ['marketing', 'notifPrefs.marketing', 'notifPrefs.marketingHint'],
+      ['quietHours', 'notifPrefs.quiet', 'notifPrefs.quietHint'],
+    ];
+    var html = '<section class="state-card notif-prefs"><h2>' +
+      esc(t('notifPrefs.title')) + '</h2>' +
+      '<p class="hint-line">' + esc(t('notifPrefs.essential')) + '</p>' +
+      rows.map(function (row) {
+        return '<label class="notif-pref-row"><span><strong>' +
+          esc(t(row[1])) + '</strong><small>' + esc(t(row[2])) +
+          '</small></span><input type="checkbox" data-notif-pref="' + row[0] + '"' +
+          (draft[row[0]] ? ' checked' : '') +
+          (notifState.prefsBusy ? ' disabled' : '') +
+          ' aria-label="' + esc(t(row[1])) + '"></label>';
+      }).join('') +
+      '<details class="faq"><summary>' + esc(t('notifPrefs.helpQ')) +
+      '</summary><p>' + esc(t('notifPrefs.helpA')) + '</p><p>' +
+      esc(t('notifPrefs.helpB')) + '</p></details>';
+    if (notifState.prefsError) {
+      html += '<p class="geo-status geo-warn" role="alert">' +
+        esc(t(notifState.prefsError)) + '</p>';
+    } else if (notifState.prefsSaved && !notifPrefsDirty()) {
+      html += '<p class="geo-status" role="status">' +
+        esc(t('notifPrefs.saved')) + '</p>';
+    } else if (notifPrefsDirty()) {
+      html += '<p class="geo-status" role="status">' +
+        esc(t('notifPrefs.unsaved')) + '</p>';
+    }
+    html += '<button class="ghost-btn notif-prefs-save" type="button" id="notifPrefsSave"' +
+      (notifState.prefsBusy || !notifPrefsDirty() ? ' disabled' : '') + '>' +
+      esc(t(notifState.prefsBusy ? 'notifPrefs.saving' : 'notifPrefs.save')) +
+      '</button></section>';
+    return html;
+  }
+  function saveNotifPrefs() {
+    var draft = syncNotifPrefsDraft();
+    if (!draft || notifState.prefsBusy || !notifPrefsDirty()) return;
+    var ownerId = String(currentUser.id);
+    var body = {};
+    NOTIF_PREF_KEYS.forEach(function (key) { body[key] = draft[key] === true; });
+    notifState.prefsBusy = true;
+    notifState.prefsError = '';
+    notifState.prefsSaved = false;
+    renderNotif();
+    api('/api/me/notification-preferences', { method: 'PUT', body: body })
+      .then(function (data) {
+        notifState.prefsBusy = false;
+        if (!currentUser || String(currentUser.id) !== ownerId) return;
+        var saved = (data && data.notificationPreferences) || body;
+        currentUser.notificationPreferences = saved;
+        notifState.prefsDraft = null;
+        syncNotifPrefsDraft();
+        notifState.prefsSaved = true;
+        showToast(t('notifPrefs.saved'));
+        renderNotif();
+      })
+      .catch(function (err) {
+        notifState.prefsBusy = false;
+        if (err && (err.status === 401 || err.status === 403)) {
+          openAuth('account');
+          return;
+        }
+        notifState.prefsError = 'notifPrefs.failed';
+        renderNotif();
+      });
+  }
   function openNotif() {
     if (!currentUser) { openAuth('account'); return; }
     showView('notif');
@@ -2803,6 +2917,7 @@
       '</small></div><button class="ghost-btn small" type="button" id="notifRefresh">' +
       esc(t('orders.refresh')) + '</button></div>';
     if (s.offline && s.rows) body += '<p class="preview-note">' + esc(t('notif.offline')) + '</p>';
+    body += notifPrefsHtml();
     if (state === 'loading') body += loadingCard('notif.loading', s.slow);
     else if (state === 'error') body += errorCard(s.error, 'notifRetry');
     else if (state === 'empty') {
@@ -2829,6 +2944,18 @@
     notifRegion.innerHTML = body;
     var back = notifRegion.querySelector('#notifBack');
     if (back) back.addEventListener('click', openAccount);
+    notifRegion.querySelectorAll('[data-notif-pref]').forEach(function (el) {
+      el.addEventListener('change', function () {
+        var draft = syncNotifPrefsDraft();
+        if (!draft) return;
+        draft[el.getAttribute('data-notif-pref')] = el.checked === true;
+        notifState.prefsError = '';
+        notifState.prefsSaved = false;
+        renderNotif();
+      });
+    });
+    var prefsSave = notifRegion.querySelector('#notifPrefsSave');
+    if (prefsSave) prefsSave.addEventListener('click', saveNotifPrefs);
     var refresh = notifRegion.querySelector('#notifRefresh');
     if (refresh) refresh.addEventListener('click', function () { loadNotif(true); });
     var retry = notifRegion.querySelector('#notifRetry');

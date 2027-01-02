@@ -419,3 +419,15 @@ html[data-theme="dark"] .danger-fill{color:#14100c}
 .recent-chips,.passenger-chips{min-width:0}
 .recent-chips .faq,.passenger-chips .faq{flex:1 1 100%}
 @media (max-width:360px){.recent-chips .place-chip,.passenger-chips .place-chip{flex-basis:100%;justify-content:center}}
+
+/* Notification preferences: full-width rows, 48px touch, phone-safe. */
+.notif-prefs{min-width:0;margin-bottom:12px}
+.notif-prefs h2{font-size:19px;margin:0 0 4px}
+.notif-pref-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;padding:6px 0;border-top:1px solid var(--border);cursor:pointer}
+.notif-pref-row span{min-width:0;overflow-wrap:anywhere}
+.notif-pref-row small{display:block;color:var(--muted);overflow-wrap:anywhere}
+.notif-pref-row input{width:28px;height:28px;flex:0 0 auto;accent-color:var(--primary)}
+.notif-prefs .faq{margin:8px 0}
+.notif-prefs-save{min-height:48px;width:100%}
+.notif-prefs-save[disabled]{opacity:.55}
+@media (max-width:360px){.notif-pref-row{gap:8px}.notif-pref-row input{width:26px;height:26px}}
