@@ -9,6 +9,8 @@ const copy = require(path.join(root, 'public/v2/copy.js'));
 const html = fs.readFileSync(path.join(root, 'public/v2/index.html'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'public/v2/app.js'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'public/v2/styles.css'), 'utf8');
+const sw = fs.readFileSync(path.join(root, 'public/sw.js'), 'utf8');
+const headers = fs.readFileSync(path.join(root, 'public/_headers'), 'utf8');
 
 function luminance(hex) {
   const c = hex.replace('#', '');
@@ -118,4 +120,43 @@ test('v2 home owner defect 2027-01-02: lively, compact, one goal first', () => {
   assert.match(css, /prefers-reduced-motion:reduce/);
   assert.match(copy['state.loading'], /جاري التحميل، يرجى الانتظار/);
   assert.equal(copy['market.fareFee'], 'أول 3 طلبات مكتملة بلا رسوم تطبيق');
+});
+
+test('v2 owner defect 2027-01-02 12:14: giant star / mixed cache generations', () => {
+  // احمد: «ده طبيعي ؟؟» — a full-screen star plus the old fee-tier text,
+  // one minute after the home slice published. Root cause was fresh
+  // network-first HTML paired with stale-while-revalidate v2 CSS/copy,
+  // and an SVG icon with no intrinsic size.
+  assert.match(app, /<svg class="ingobia-icon" width="24" height="24" viewBox="0 0 24 24"/);
+  assert.match(css, /svg\.ingobia-icon,\[data-icon\] svg\{\s*\n\s*width:24px;height:24px;max-width:24px;max-height:24px;flex:0 0 auto;\s*\n\}/);
+  // Smaller intentional icons still win over the global cap.
+  assert.match(css, /\.service-go svg\{width:20px;height:20px\}/);
+  assert.match(css, /\.stage-dot svg\{width:18px;height:18px\}/);
+  // Critical guard travels with the fresh HTML itself, before the
+  // external stylesheet, so a stale cached CSS cannot enlarge an icon.
+  assert.ok(html.indexOf('[data-icon] svg,.icon-btn svg{width:24px;height:24px;max-width:24px;max-height:24px}')
+    < html.indexOf('<link rel="stylesheet" href="/v2/styles.css">'));
+  assert.match(html, /\.first-three-icon\{flex:0 0 auto;width:28px;height:28px/);
+
+  // Home copy carries no fee tiers (basis remains احمد's open decision).
+  assert.equal(copy['market.fareFee'], 'أول 3 طلبات مكتملة بلا رسوم تطبيق');
+  assert.ok(!/200|300|2\.5%/.test(copy['market.fareFee']));
+
+  // Unhashed v2 shell files must be network-first in the worker and
+  // no-cache over HTTP; cache is the offline fallback only.
+  for (const p of ['/v2/app.js', '/v2/copy.js', '/v2/legal-path.js', '/v2/styles.css']) {
+    assert.ok(sw.includes(`'${p}'`), p);
+  }
+  assert.match(sw, /const NETWORK_FIRST_PATHS = new Set\(\[[\s\S]*?'\/v2\/app\.js', '\/v2\/copy\.js', '\/v2\/legal-path\.js', '\/v2\/styles\.css'\]\);/);
+  assert.match(headers, /\/v2\/\*\.js\n  Cache-Control: no-cache/);
+  assert.match(headers, /\/v2\/\*\.css\n  Cache-Control: no-cache/);
+  assert.ok(!/\/v2\/\*\.(?:js|css)\n  Cache-Control:[^\n]*stale-while-revalidate/.test(headers));
+
+  // New worker activates immediately; registration bypasses HTTP cache
+  // for the worker script and reloads a fresh mixed page exactly once.
+  assert.match(sw, /\.then\(\(\) => self\.skipWaiting\(\)\)/);
+  assert.match(app, /register\('\/sw\.js', \{ updateViaCache: 'none' \}\)/);
+  assert.match(app, /registration\.update\(\)/);
+  assert.match(app, /ingobia-sw-coherent-reload/);
+  assert.match(sw, /const CACHE = 'ingobia-v18-[a-f0-9]{8}';/);
 });

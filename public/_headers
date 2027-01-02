@@ -65,7 +65,7 @@
   Cache-Control: public, max-age=3600
 
 /v2/*.js
-  Cache-Control: public, max-age=0, stale-while-revalidate=86400
+  Cache-Control: no-cache
 
 /v2/*.css
-  Cache-Control: public, max-age=0, stale-while-revalidate=86400
+  Cache-Control: no-cache

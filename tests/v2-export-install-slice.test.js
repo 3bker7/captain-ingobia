@@ -78,7 +78,7 @@ test('v2 PWA install: manifest, service worker, honest button', () => {
   assert.match(app, /action\.installManual/);
   assert.match(app, /action\.installDismissed/);
   assert.match(app, /display-mode: standalone/);
-  assert.match(app, /serviceWorker\.register\('\/sw\.js'\)/);
+  assert.match(app, /serviceWorker\.register\('\/sw\.js', \{ updateViaCache: 'none' \}\)/);
   // The shared worker precaches and serves the v2 shell offline, and
   // never touches the API (export included).
   for (const shellPath of ['/v2/index.html', '/v2/app.js', '/v2/copy.js',

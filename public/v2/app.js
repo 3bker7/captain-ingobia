@@ -24,8 +24,10 @@
     go: '<path d="M15 5l-7 7 7 7"/>',
   };
   function icon(name) {
-    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[name] || '') + '</svg>';
+    // Explicit intrinsic size: an icon must stay icon-sized even if it is
+    // briefly paired with an older cached stylesheet during an update.
+    return '<svg class="ingobia-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + (ICONS[name] || '') + '</svg>';
   }
 
   /* أولوية حالات لا تُكسر: خطأ ← طلب جارٍ ← فراغ ← محتوى.
@@ -123,9 +125,40 @@
   renderInstall();
   if ('serviceWorker' in window.navigator
     && window.location.protocol.indexOf('http') === 0) {
-    window.navigator.serviceWorker.register('/sw.js').catch(function () {
-      /* التثبيت اليدوي يفضل متاحًا لو التسجيل فشل */
+    var swLoadedAt = Date.now();
+    var hadSwController = Boolean(window.navigator.serviceWorker.controller);
+    window.navigator.serviceWorker.addEventListener('controllerchange', function () {
+      // A page that started under the previous worker may have mixed
+      // generations of HTML/CSS/copy. Reload once, only while it is still
+      // fresh, so the new worker serves one coherent generation. Drafts
+      // and the signed-in session are preserved; no user data is cleared.
+      if (!hadSwController || Date.now() - swLoadedAt > 20000) return;
+      try {
+        if (window.sessionStorage.getItem('ingobia-sw-coherent-reload') === '1') return;
+        window.sessionStorage.setItem('ingobia-sw-coherent-reload', '1');
+      } catch (e) { /* reload guard is best-effort */ }
+      window.location.reload();
     });
+    window.navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+      .then(function (registration) {
+        function activateWaiting() {
+          if (registration.waiting && window.navigator.serviceWorker.controller) {
+            registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+        }
+        activateWaiting();
+        registration.addEventListener('updatefound', function () {
+          var installing = registration.installing;
+          if (!installing) return;
+          installing.addEventListener('statechange', function () {
+            if (installing.state === 'installed') activateWaiting();
+          });
+        });
+        return registration.update();
+      })
+      .catch(function () {
+        /* التثبيت اليدوي يفضل متاحًا لو التسجيل فشل */
+      });
   }
 
 

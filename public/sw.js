@@ -1,4 +1,4 @@
-const CACHE = 'ingobia-v18-f64293b0';
+const CACHE = 'ingobia-v18-73fbd05f';
 // The app cannot start offline without every CORE_SHELL entry, so a failed
 // core precache must fail installation instead of activating a broken shell.
 // '/' is not listed separately: navigation fallback already serves the
@@ -13,8 +13,13 @@ const NAVIGATION_TIMEOUT_MS = 2500;
 
 self.addEventListener('install', (event) => {
   // Critical shell only: install (and therefore the update becoming
-  // ready) waits for nothing optional.
-  event.waitUntil(caches.open(CACHE).then((cache) => Promise.all(CORE_SHELL.map((path) => cache.add(path)))));
+  // ready) waits for nothing optional. Activate immediately instead of
+  // leaving an open phone on a mixed HTML/CSS/copy generation until every
+  // tab closes; activation deletes only old Cache Storage generations,
+  // never account/session/draft data.
+  event.waitUntil(caches.open(CACHE)
+    .then((cache) => Promise.all(CORE_SHELL.map((path) => cache.add(path))))
+    .then(() => self.skipWaiting()));
 });
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
@@ -49,7 +54,12 @@ self.addEventListener('activate', (event) => {
 // security fix to them lands on the first online visit, not the next one;
 // the cached copy is only an offline fallback.
 const MAX_CACHE_ENTRIES = 80;
-const NETWORK_FIRST_PATHS = new Set(['/google-auth.js', '/api-config.js', '/firebase-config.js', '/native-notifications.js']);
+// Unhashed v2 shell files are network-first for the same reason as the
+// auth helpers: navigation HTML is network-first, so stale-while-revalidate
+// CSS/copy/app could pair a new home with an old stylesheet and old fee
+// text for one visit. The cache remains the offline fallback only.
+const NETWORK_FIRST_PATHS = new Set(['/google-auth.js', '/api-config.js', '/firebase-config.js', '/native-notifications.js',
+  '/v2/app.js', '/v2/copy.js', '/v2/legal-path.js', '/v2/styles.css']);
 const NAVIGATION_PATHS = new Set(['/', '/index.html', '/privacy', '/customer-terms', '/captain-guide', '/trust', '/trust/', '/account-deletion', '/account-deletion/', '/v2', '/v2/', '/v2/index.html']);
 const STATIC_PATHS = new Set([...CORE_SHELL, ...OPTIONAL_SHELL,
   '/sw.js', '/assets/staff.427e3549a572.min.js', '/manifest.webmanifest',

@@ -17,6 +17,11 @@ html[data-theme="dark"]{
   --focus:#7fd1ae; --shadow:0 2px 10px rgba(0,0,0,.35);
 }
 *{box-sizing:border-box}
+/* Every v2 pictogram is an icon, never a full-width illustration. More
+   specific rules below may shrink it (18/20px); none may enlarge it. */
+svg.ingobia-icon,[data-icon] svg{
+  width:24px;height:24px;max-width:24px;max-height:24px;flex:0 0 auto;
+}
 html,body{margin:0;padding:0}
 body{
   background:var(--bg); color:var(--text);
