@@ -10,7 +10,7 @@ const root = path.join(__dirname, '..');
 const ALL_ROLES = ['customer', 'captain', 'admin', 'support', 'developer'];
 
 async function setupNode(t) {
-  const server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true });
+  const server = createApp({ dbPath: ':memory:', allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true, env: { CAPTAIN_DAILY_FREE_FEE_ORDERS: '0' } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => new Promise((r) => server.close(r)));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -115,7 +115,7 @@ function createFakeD1() {
 test('Worker coupons parity: developer CRUD, support denied, atomic redeem and fee exemption', async () => {
   const worker = await import('../worker/src/index.js');
   const db = createFakeD1();
-  const env = { DB: db, ADMIN_EMAIL: 'admin@coupon.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1' };
+  const env = { DB: db, ADMIN_EMAIL: 'admin@coupon.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1', CAPTAIN_DAILY_FREE_FEE_ORDERS: '0' };
   const wreq = async (pathname, { method = 'GET', token, body } = {}) => {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
       method, headers: { 'Content-Type': 'application/json', Origin: 'https://ingobia.pages.dev', ...(token ? { Authorization: `Bearer ${token}` } : {}) },

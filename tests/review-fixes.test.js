@@ -47,7 +47,7 @@ async function setupWorker(envExtra = {}) {
   const worker = await import('../worker/src/index.js');
   const db = createFakeD1();
   const env = { DB: db, ADMIN_EMAIL: 'admin@review.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1',
-    DELIVERY_CODE_SECRET: 'worker-review-delivery-secret', ...envExtra };
+    CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'worker-review-delivery-secret', ...envExtra };
   const req = async (pathname, { method = 'GET', token, body, headers = {} } = {}) => {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
       method,
@@ -68,7 +68,7 @@ async function setupWorker(envExtra = {}) {
 async function setupNode(t, envExtra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ingobia-review-'));
   const dbPath = path.join(dir, 'test.sqlite');
-  const server = createApp({ dbPath, allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true, env: envExtra });
+  const server = createApp({ dbPath, allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true, env: { CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', ...envExtra } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(async () => { await new Promise((r) => server.close(r)); fs.rmSync(dir, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${server.address().port}`;

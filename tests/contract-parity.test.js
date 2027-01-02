@@ -83,7 +83,7 @@ async function setup(kind, t) {
     const server = createApp({
       dbPath: path.join(dir, 'test.sqlite'), allowDevAdminBootstrap: true,
       captainDocumentUploadsEnabled: true,
-      env: { DELIVERY_CODE_SECRET: 'contract-test-secret-123' },
+      env: { CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'contract-test-secret-123' },
     });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     t.after(async () => {
@@ -109,7 +109,7 @@ async function setup(kind, t) {
     sqlite = db.sqlite;
     const env = {
       DB: db, ADMIN_EMAIL: 'admin@contract.test', ADMIN_PASSWORD: 'admin-password-123',
-      CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1', DELIVERY_CODE_SECRET: 'contract-test-secret-123',
+      CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1', CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'contract-test-secret-123',
     };
     req = async (pathname, { method = 'GET', token, body } = {}) => {
       const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
@@ -323,7 +323,7 @@ async function scenario(kind, t) {
 // runtimes at once. Values are bound by the Node==Worker deepEqual below;
 // these pin the shape itself. Regenerate only with a deliberate contract
 // change recorded in docs/security-audit-2026-12-31/contract-parity.md.
-const ORDER_GOLDEN_KEYS = ["actualPurchaseAmount", "approvedPurchaseLimit", "approvedSubstituteText", "authorizedPurchaseLimit", "cancellation", "captain", "captainDebtDue", "completedAt", "coordinatesExact", "createdAt", "customer", "customerDueTotal", "customerFee", "customerFeeBase", "customerFeeEstimated", "customerFeeFreeApplied", "customerFreeFeeOrdersRemaining", "deliveryConfirmation", "details", "distanceKind", "distanceKm", "distanceLabel", "dropoffAccuracy", "dropoffAddress", "dropoffArea", "dropoffLat", "dropoffLng", "dropoffPinConfirmed", "estimatedCustomerTotal", "fareCreditApplied", "feeExemptApplied", "finalFare", "finalPurchaseAmount", "hasInvoice", "id", "invoiceData", "locationExact", "myRatingSubmitted", "notes", "offers", "passengerCount", "passengerGender", "passengerName", "passengerPhone", "passengerRelationship", "pickupAccuracy", "pickupAddress", "pickupArea", "pickupLat", "pickupLng", "pickupPinConfirmed", "placeName", "platformFee", "preferredCaptainGender", "priceApprovalStatus", "promisedMinutes", "proposedFare", "proposedPurchaseAmount", "purchaseEstimate", "purchaseLimit", "purchaseOverBy", "quantity", "ratingWindowEndsAt", "recipientName", "recipientPhone", "standardPlatformFee", "status", "stops", "substituteText", "type", "updatedAt", "vehiclePreference", "vehicleType"];
+const ORDER_GOLDEN_KEYS = ["actualPurchaseAmount", "approvedPurchaseLimit", "approvedSubstituteText", "authorizedPurchaseLimit", "cancellation", "captain", "captainDailyFreeApplied", "captainDebtDue", "completedAt", "coordinatesExact", "createdAt", "customer", "customerDueTotal", "customerFee", "customerFeeBase", "customerFeeEstimated", "customerFeeFreeApplied", "customerFreeFeeOrdersRemaining", "deliveryConfirmation", "details", "distanceKind", "distanceKm", "distanceLabel", "dropoffAccuracy", "dropoffAddress", "dropoffArea", "dropoffLat", "dropoffLng", "dropoffPinConfirmed", "estimatedCustomerTotal", "fareCreditApplied", "feeExemptApplied", "finalFare", "finalPurchaseAmount", "hasInvoice", "id", "invoiceData", "locationExact", "myRatingSubmitted", "notes", "offers", "passengerCount", "passengerGender", "passengerName", "passengerPhone", "passengerRelationship", "pickupAccuracy", "pickupAddress", "pickupArea", "pickupLat", "pickupLng", "pickupPinConfirmed", "placeName", "platformFee", "preferredCaptainGender", "priceApprovalStatus", "promisedMinutes", "proposedFare", "proposedPurchaseAmount", "purchaseEstimate", "purchaseLimit", "purchaseOverBy", "quantity", "ratingWindowEndsAt", "recipientName", "recipientPhone", "standardPlatformFee", "status", "stops", "substituteText", "type", "updatedAt", "vehiclePreference", "vehicleType"];
 const ME_GOLDEN_TOP = ["notifications", "points", "unreadNotifications", "user"];
 const ME_GOLDEN_USER_KEYS = ["accountSections", "activeRole", "activityRank", "authProvider", "avatar3dId", "banReason", "banUntil", "baseRole", "capabilities", "captainDebt", "captainDocumentUploadsEnabled", "closedAt", "consent", "createdAt", "customerFreeFeeOrdersRemaining", "email", "fareCreditBalance", "feeExemptOrders", "forceProfileCompletion", "gender", "grantedRoleExpiries", "grantedRoles", "id", "multiRoleEnabled", "name", "needsGender", "needsPhone", "notificationPreferences", "orderSuspension", "phone", "phoneMasked", "phoneVerificationStatus", "phoneVerified", "phoneVerifiedAt", "profilePhotoVisibility", "rankingEligible", "rankingScore", "referralCode", "role", "stats", "status", "trust", "vehiclePlate", "vehicleType", "verificationDocumentReference", "verificationNote", "verificationReviewedAt", "verificationStatus"];
 const GOLDEN_ORDER_KEYS = Object.fromEntries(ALL_ROLES.map((r) => [r, { top: ['order'], order: ORDER_GOLDEN_KEYS }]));

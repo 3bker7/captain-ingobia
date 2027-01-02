@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS orders (
   fee_exempt_applied INTEGER NOT NULL DEFAULT 0,
   fare_credit_applied REAL NOT NULL DEFAULT 0,
   customer_fee REAL, customer_fee_base REAL,
-  customer_fee_free_applied INTEGER NOT NULL DEFAULT 0, debt_applied_at TEXT,
+  customer_fee_free_applied INTEGER NOT NULL DEFAULT 0, captain_daily_free_applied INTEGER NOT NULL DEFAULT 0, debt_applied_at TEXT,
   cancelled_by TEXT, pre_dispute_status TEXT, idempotency_key TEXT, creation_fingerprint TEXT, assignment_token TEXT, cancellation_token TEXT, completion_token TEXT, cancellation_reason TEXT, cancellation_category TEXT, cancelled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
 );
 CREATE TABLE IF NOT EXISTS saved_passengers (

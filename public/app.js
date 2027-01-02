@@ -2841,7 +2841,7 @@ function shell(content) {
 // Plain-Arabic glossary: every hard term gets a short «؟» explanation
 // (owner order 2026-12-31: complex terms with no ?). Tap shows one line.
 const TERM_HELP = {
-  'رسوم المنصة': 'رسوم كابتن حسب أجرته + رسم تطبيق عميل: أول 3 مكتملة صفر، ثم تحت 200 صفر، 200–300 خمسة، فوق 300 نسبة 2.5٪. الكابتن يوردها.',
+  'رسوم المنصة': 'رسم العميل لو عليه + رسم الكابتن لو مش معفى. أول 3 مكتملة يوميًا بلا رسوم كابتن، والسقف 50 جنيه.',
   'نقاط التفاوض': '3 محاولات سعر مجانًا يوميًا، وبعدها النقطة بـ5 جنيه.',
   'حظر': 'منع حساب لمدة أو نهائيًا لمخالفة.',
   'اعتماد': 'قبول الكابتن بعد مراجعة مستنداته.',
@@ -4260,7 +4260,7 @@ function orderCard(order, context = 'mine') {
     ${isAssignedCaptain ? captainActions(order) : ''}
     ${isCustomer ? customerActions(order) : ''}
     ${order.status === 'completed' && (isCustomer || isAssignedCaptain) ? ratingComplaintForms(order) : ''}
-    ${order.status === 'completed' && isAssignedCaptain ? `<p class="one-line">أجرتك ${egp(order.finalFare || 0)} · رسوم قياسية ${egp(order.standardPlatformFee ?? order.platformFee ?? 0)}${Number(order.standardPlatformFee ?? order.platformFee ?? 0) > Number(order.platformFee || 0) ? ` · إعفاء/تخفيض ${egp(Number(order.standardPlatformFee) - Number(order.platformFee || 0))}` : ''} · رسوم محصلة ${egp(order.platformFee || 0)} · رسوم تطبيق العميل ${egp(order.customerFee || 0)} · <b>صافي أرباحك ${egp(Number(order.finalFare || 0) - Number(order.platformFee || 0))}</b> · عليك توريد ${egp(order.captainDebtDue ?? (Number(order.platformFee || 0) + Number(order.customerFee || 0)))} لانجوبيا من الطلب ده.${order.fareCreditApplied ? ` رصيد كوبون العميل ${egp(order.fareCreditApplied)} تحملته المنصة ومش مخصوم من أجرتك.` : ''}</p>` : ''}
+    ${order.status === 'completed' && isAssignedCaptain ? `<p class="one-line">أجرتك ${egp(order.finalFare || 0)} · رسوم قياسية ${egp(order.standardPlatformFee ?? order.platformFee ?? 0)}${Number(order.standardPlatformFee ?? order.platformFee ?? 0) > Number(order.platformFee || 0) ? ` · إعفاء/تخفيض ${egp(Number(order.standardPlatformFee) - Number(order.platformFee || 0))}` : ''} · رسوم محصلة ${egp(order.platformFee || 0)} · رسوم تطبيق العميل ${egp(order.customerFee || 0)} · <b>صافي أرباحك ${egp(Number(order.finalFare || 0) - Number(order.platformFee || 0))}</b> · عليك توريد ${egp(order.captainDebtDue ?? (Number(order.platformFee || 0) + Number(order.customerFee || 0)))} لانجوبيا من الطلب ده.${order.captainDailyFreeApplied ? ' ده من أول 3 مجانية النهارده بلا رسوم كابتن.' : ''}${order.fareCreditApplied ? ` رصيد كوبون العميل ${egp(order.fareCreditApplied)} تحملته المنصة ومش مخصوم من أجرتك.` : ''}</p>` : ''}
     ${['completed', 'cancelled'].includes(order.status) && isCustomer ? `<button class="btn light wide reorder-btn" data-action="reorder" data-order="${esc(order.id)}">${icon('repeat')} اطلب تاني</button><p class="one-line reorder-note">هنفتح مراجعة الموقع والسعر الأول؛ الأجرة وحد المشتريات وتأكيد الدبوس وبيانات الراكب أو المستلم مش هيتنقلوا.</p>` : ''}
   </article>`;
 }
@@ -4433,7 +4433,7 @@ function pointsView() {
     ${state.myOrdersError ? `<div class="notice-card compact" role="alert"><b>أرباحك ما اتحدّثتش</b><p>${esc(state.myOrdersError)}</p><button type="button" class="btn light small-btn" data-action="orders-refresh">حاول تاني</button></div>` : ''}
     <section class="earnings-card"><small>صافي الطلبات المكتملة${state.myOrdersError && summary ? ' (آخر أرقام وصلتنا)' : ''}</small><b>${summary ? egp(summary.netEarnings) : '—'}</b>
       ${summary ? `<div><span>أجور ${egp(gross)}</span><span>رسوم قياسية ${egp(summary.standardPlatformFees ?? fees)}</span><span>إعفاء/تخفيض رسوم ${egp(summary.feeRelief ?? 0)}</span><span>رسوم محصلة ${egp(fees)}</span><span>${completedCount} طلب</span></div>` : '<div><span>مش قادرين نجيب أرباحك دلوقتي</span></div>'}</section>
-    ${summary?.captainDebt ? `<section class="earnings-card"><small>اللي عليك لانجوبيا</small><b>${egp(summary.captainDebt.debt)}</b><div><span>اتجمع ${egp(summary.captainDebt.accrued)}</span><span>سددت ${egp(summary.captainDebt.settled)}</span><span>الحد ${egp(summary.captainDebt.limit)}</span></div>${summary.captainDebt.blocked ? '<p role="alert">عديت الحد: مفيش طلبات جديدة لحد السداد، والجاري يكمل.</p>' : '<p>سدد عشان تكمل استلام طلبات.</p>'}</section>` : ''}
+    ${summary?.captainDebt ? `<section class="earnings-card"><small>اللي عليك لانجوبيا</small><b>${egp(summary.captainDebt.debt)}</b><div><span>اتجمع ${egp(summary.captainDebt.accrued)}</span><span>سددت ${egp(summary.captainDebt.settled)}</span><span>سقف المديونية ${egp(summary.captainDebt.limit)}</span><span>طلبات مجانية باقية النهارده ${summary.captainDebt.dailyFree?.remainingToday ?? 0} من 3</span></div>${summary.captainDebt.blocked ? '<p role="alert">عديت سقف 50 جنيه: مفيش طلبات جديدة لحد ما تسدد وتنزل تحته، والجاري يكمل.</p>' : '<p>أول 3 مكتملة يوميًا بلا رسوم كابتن.</p>'}</section>` : ''}
     ${summary?.fareCreditApplied ? `<p class="one-line">رصيد كوبونات العملاء في طلباتك المكتملة ${egp(summary.fareCreditApplied)}؛ ده مبلغ تحملته المنصة ومش مخصوم من أجرتك ولا من صافيك.</p>` : ''}
     ${summary && !completedCount ? '<p class="one-line">لسه مفيش أرباح — أول ما تخلّص طلب، صافيّه هيظهر هنا بعد رسوم المنصة.</p>' : ''}
     <p class="one-line">الصافي ده سجل طلباتك المكتملة بعد رسوم المنصة، ومش وعد بموعد تحويل أو سحب.</p>
@@ -4446,7 +4446,7 @@ function pointsView() {
       <div class="stat-card"><b>${state.user.feeExemptOrders || 0}</b><small>طلب معفى من الرسوم</small></div>
     </section>
     <p class="one-line">${negotiationCostText()}</p>
-    ${(p.feeRelief?.options || []).length ? `<section class="form-card"><h2>إعفاءاتك الحالية</h2>${p.feeRelief.options.map((option) => `<div class="fee-line"><span>${option.kind === 'percent' ? `خصم ${option.amount}٪ من رسوم المنصة` : option.kind === 'fixed' ? `خصم ${egp(option.amount)} من رسوم المنصة` : option.kind === 'time' ? 'إعفاء كامل لمدة محددة' : `إعفاء كامل لـ${option.ordersRemaining ?? state.user.feeExemptOrders ?? 0} طلب`}${option.expiresAt ? ` · حتى ${formatDateTime(option.expiresAt)}` : ''}</span><b>${option.consumable ? 'يُستهلك عند الإكمال' : 'لا يستهلك طلبًا معفى'}</b></div>`).join('')}<p class="one-line">عند إكمال طلب بنختار أفضل إعفاء متاح، ولو التساوي بنستخدم اللي مش بيستهلك طلبًا معفى الأول. أجرة رسومها صفر أصلًا مش بتستهلك إعفاء.</p></section>` : ''}
+    ${(p.feeRelief?.options || []).length ? `<section class="form-card"><h2>إعفاءاتك الحالية</h2>${p.feeRelief.options.map((option) => `<div class="fee-line"><span>${option.kind === 'percent' ? `خصم ${option.amount}٪ من رسوم المنصة` : option.kind === 'fixed' ? `خصم ${egp(option.amount)} من رسوم المنصة` : option.kind === 'daily_free' ? `أول 3 مكتملة النهارده بلا رسوم كابتن، باقي ${option.ordersRemaining} طلب` : option.kind === 'time' ? 'إعفاء كامل لمدة محددة' : `إعفاء كامل لـ${option.ordersRemaining ?? state.user.feeExemptOrders ?? 0} طلب`}${option.expiresAt ? ` · حتى ${formatDateTime(option.expiresAt)}` : ''}</span><b>${option.consumable ? 'يُستهلك عند الإكمال' : 'لا يستهلك طلبًا معفى'}</b></div>`).join('')}<p class="one-line">المجاني اليومي الأول، فلا يستهلك كوبون/هدية/خصم.</p></section>` : ''}
     <section class="form-card"><h2>زوّد نقاط التفاوض</h2>
       <p class="one-line">النقطة بـ${egp(pointPrice())} وتديك محاولة تفاوض واحدة. النقاط المشتراة لا ترفع الثقة ولا الترتيب.</p>
       ${state.pointPurchaseUncertain && attempt ? `<div class="notice-card compact" role="alert"><b>مش متأكدين طلب الشراء وصل ولا لأ</b><p>النت قطع وقت الإرسال. اسأل تاني وهنحسمها من عندنا، ومش هيتكرر الطلب ولا هيتخصم مرتين.</p><button type="button" class="btn light small-btn" data-action="point-purchase-check" ${state.pointPurchaseChecking ? 'disabled aria-busy="true"' : ''}>${state.pointPurchaseChecking ? 'بنتأكد…' : 'اسأل تاني عن حالة الشراء'}</button></div>` : ''}
@@ -4462,7 +4462,7 @@ function pointsView() {
     <section class="form-card"><h2>رسوم المنصة</h2>
       ${(state.config?.feeTiers || []).map((t) => `<div class="fee-line"><span>أجرة ${t.minFare}–${t.maxFare ?? 'أكتر'} ج</span><b>${t.fee === 0 ? 'إعفاء' : egp(t.fee)}</b></div>`).join('')}
       ${feeTierAbove200() ? '' : '<p class="one-line"><b>أجرة 201 ج:</b> مش مغطاة بشريحة رسوم حاليًا، فالأجرة فوق 200 مش هتتقبل إلا لو الشريحة المعلنة بتغطيها.</p>'}
-      <p class="one-line">رسومك + رسم العميل مديونية عليك. أول 3 طلبات للعميل من غير رسوم تطبيق. كوبون العميل على المنصة ومش مخصوم من أجرتك.</p></section>`;
+      <p class="one-line">أول 3 مكتملة يوميًا بلا رسوم كابتن. بعدها رسومك بلا خصم/هدية/كوبون + رسم العميل = مديونية بسقف 50 جنيه.</p></section>`;
 }
 function rankingsView() {
   const captains = Array.isArray(state.rankings) ? state.rankings.slice(0, 100) : null;
@@ -7250,7 +7250,7 @@ function powerExemptionsHtml() {
       ` : '<p class="one-line">تعديل رسوم طلب معين مش متاح لصلاحيات حسابك.</p>'}
     </section>
     <section class="admin-step" id="captain-debt"><h3><span>5</span> مديونية الكابتن لانجوبيا</h3>
-      ${state.captainDebt ? `<p class="one-line">عليه <b>${egp(state.captainDebt.debt)}</b> (اتجمع ${egp(state.captainDebt.accrued)}: رسومه ${egp(state.captainDebt.captainFees)} + رسوم تطبيق ${egp(state.captainDebt.customerFees)}، وسدد ${egp(state.captainDebt.settled)}). حد الإيقاف ${egp(state.captainDebt.limit)}${state.captainDebt.blocked ? ' — عدى الحد، فمش هيستقبل طلبات جديدة لحد السداد، وطلبه الجاري يكمل.' : '.'}${state.captainDebt.lastSettlementAt ? ` آخر سداد ${formatDateTime(state.captainDebt.lastSettlementAt)}.` : ''}</p>` : '<p class="one-line">بنحمّل مديونية الكابتن…</p>'}
+      ${state.captainDebt ? `<p class="one-line">عليه <b>${egp(state.captainDebt.debt)}</b> (اتجمع ${egp(state.captainDebt.accrued)}: رسومه ${egp(state.captainDebt.captainFees)} + رسوم تطبيق ${egp(state.captainDebt.customerFees)}، وسدد ${egp(state.captainDebt.settled)}). سقف المديونية ${egp(state.captainDebt.limit)}، وباقي له ${state.captainDebt.dailyFree?.remainingToday ?? 0} من 3 طلبات مجانية النهارده${state.captainDebt.blocked ? ' — عدى سقف 50 جنيه، فمش هيستقبل طلبات جديدة لحد السداد والنزول تحته، وطلبه الجاري يكمل.' : '.'}${state.captainDebt.lastSettlementAt ? ` آخر سداد ${formatDateTime(state.captainDebt.lastSettlementAt)}.` : ''}</p>` : '<p class="one-line">بنحمّل مديونية الكابتن…</p>'}
       ${hasAnyCapability(['accounting.adjust']) ? `
       <label for="captain-debt-amount">مبلغ السداد بالجنيه</label>
       <input id="captain-debt-amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="مثال: 50">
@@ -7800,7 +7800,7 @@ function legacyAdminView() {
 const LEGAL_DOCUMENT_FALLBACK = {
   privacy: { version: '2026-12-31.1', updatedAt: '2026-12-31' },
   customerTerms: { version: '2027-01-02.1', updatedAt: '2027-01-02' },
-  captainGuide: { version: '2027-01-02.1', updatedAt: '2027-01-02' },
+  captainGuide: { version: '2027-01-02.2', updatedAt: '2027-01-02' },
 };
 function legalShell(title, body, updated = '30 ديسمبر 2026') {
   const current = (view) => state.view === view ? ' aria-current="page"' : '';
@@ -7973,7 +7973,8 @@ function captainGuideView() {
       <li>تُحسب الرسوم من أجرة الكابتن أو أجرة المشوار فقط، لا من قيمة المشتريات، وتُسجل بعد اكتمال الطلب بنجاح.</li>
       <li>لا تُفعّل أجرة أعلى من النطاقات المعلنة قبل إعلان رسومها داخل انجوبيا.</li>
       <li>رسوم تطبيق العميل: أول 3 طلبات مكتملة للعميل من غير رسوم تطبيق، ومن الطلب الرابع صفر تحت 200 جنيه لمجموع الأجرة وسعر الحاجة الفعلي، و5 جنيهات من 200 إلى 300 جنيه، و2.5٪ فوق 300 جنيه. أنت تأخذ المبلغ كله من العميل.</li>
-      <li>مديونيتك لانجوبيا تزيد عند إكمال كل طلب برسومك الخاصة مضافًا إليها رسوم تطبيق العميل، مرة واحدة لكل طلب، وتظهر لك في «فلوسك» وللإدارة. لازم تسددها بالطريقة والموعد المعلنين من الإدارة؛ وإذا تجاوزت حد المديونية المعلن يتوقف استقبالك وقبولك لطلبات جديدة حتى السداد، دون إيقاف طلب جارٍ.</li>
+      <li>لك أول 3 طلبات مكتملة كل يوم بتوقيت القاهرة من غير رسوم كابتن؛ الإلغاء لا يستهلكها، ومن الطلب الرابع المكتمل في اليوم تُحسب رسومك ما لم يغطها خصم أو هدية أو كوبون من التطبيق، ولا تُستهلك الهدية أو الكوبون على الطلبات اليومية المجانية.</li>
+      <li>صاحب الموقع يستلم رسومه: رسوم تطبيق العميل إن كانت مستحقة، مضافًا إليها رسومك الخاصة إن لم تكن معفاة أو مخفضة. مديونيتك لانجوبيا تزيد عند إكمال كل طلب بهذا المجموع مرة واحدة، وتظهر لك في «فلوسك» وللإدارة. سقف المديونية 50 جنيهًا؛ إذا تجاوزته يتوقف استقبالك وقبولك لطلبات جديدة حتى تسدد وتنزل إلى السقف أو تحته، دون إيقاف طلب جارٍ. لازم تسدد بالطريقة والموعد المعلنين من الإدارة.</li>
     </ul>
     <h2>6. تنفيذ الطلب</h2>
     <ol>

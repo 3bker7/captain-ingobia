@@ -83,7 +83,7 @@ test.before(async () => {
   env = {
     DB: db,
     ADMIN_EMAIL: 'admin@ingobia.test',
-    DELIVERY_CODE_SECRET: 'worker-test-delivery-code-secret',
+    CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'worker-test-delivery-code-secret',
     ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1',
   };
 });

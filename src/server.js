@@ -92,7 +92,7 @@ const READINESS_COLUMNS = {
   users: ["id","role","name","phone","email","password_hash","status","verification_status","vehicle_type","vehicle_plate","gender","order_suspended_until","suspension_reason","trust_order_suspended_until","trust_order_suspension_reason","verification_document_reference","verification_note","verification_reviewed_at","verification_reviewed_by","referral_code","referred_by","fee_exempt_orders","fare_credit_balance","phone_verified_at","phone_verification_status","deleted_at","trust_probation_until","trust_restriction","trust_restriction_reason","multi_role_enabled","granted_roles","granted_role_expiries","active_role","ban_until","ban_reason","closed_at","force_profile_completion","notification_preferences","profile_photo_visibility","avatar3d_id","captain_debt_balance","captain_debt_updated_at","created_at"],
   auth_identities: ["provider","subject","user_id","email","created_at","updated_at"],
   sessions: ["token_hash","user_id","expires_at","created_at","active_role","last_seen_at","refresh_hash","prev_refresh_hash","refresh_expires_at","device_label","revoked_at","session_id"],
-  orders: ["id","customer_id","captain_id","type","place_name","pickup_address","dropoff_address","pickup_lat","pickup_lng","dropoff_lat","dropoff_lng","pickup_pin_confirmed","dropoff_pin_confirmed","pickup_accuracy","dropoff_accuracy","details","quantity","notes","purchase_estimate","proposed_fare","final_fare","passenger_count","vehicle_preference","ride_vehicle_type","stops","preferred_captain_gender","passenger_gender","passenger_relationship","passenger_name","passenger_phone","recipient_name","recipient_phone","actual_purchase_amount","invoice_data","substitute_text","approved_purchase_limit","approved_substitute_text","price_approval_status","status","promised_minutes","platform_fee","standard_platform_fee","fee_exempt_applied","fare_credit_applied","customer_fee","customer_fee_base","customer_fee_free_applied","debt_applied_at","cancelled_by","pre_dispute_status","idempotency_key","creation_fingerprint","assignment_token","cancellation_token","completion_token","cancellation_reason","cancellation_category","cancelled_at","created_at","updated_at","completed_at"],
+  orders: ["id","customer_id","captain_id","type","place_name","pickup_address","dropoff_address","pickup_lat","pickup_lng","dropoff_lat","dropoff_lng","pickup_pin_confirmed","dropoff_pin_confirmed","pickup_accuracy","dropoff_accuracy","details","quantity","notes","purchase_estimate","proposed_fare","final_fare","passenger_count","vehicle_preference","ride_vehicle_type","stops","preferred_captain_gender","passenger_gender","passenger_relationship","passenger_name","passenger_phone","recipient_name","recipient_phone","actual_purchase_amount","invoice_data","substitute_text","approved_purchase_limit","approved_substitute_text","price_approval_status","status","promised_minutes","platform_fee","standard_platform_fee","fee_exempt_applied","fare_credit_applied","customer_fee","customer_fee_base","customer_fee_free_applied","captain_daily_free_applied","debt_applied_at","cancelled_by","pre_dispute_status","idempotency_key","creation_fingerprint","assignment_token","cancellation_token","completion_token","cancellation_reason","cancellation_category","cancelled_at","created_at","updated_at","completed_at"],
   saved_passengers: ["id","owner_id","name","relationship","gender","phone","created_at","updated_at"],
   saved_addresses: ["id","owner_id","label","kind","address","lat","lng","pin_confirmed","notes","is_default","created_at","updated_at"],
   offers: ["id","order_id","captain_id","kind","fare","status","idempotency_key","expires_at","created_at","updated_at"],
@@ -972,7 +972,7 @@ function initDb(dbPath, options = {}) {
       status TEXT NOT NULL DEFAULT 'published', promised_minutes INTEGER,
       passenger_count INTEGER, vehicle_preference TEXT, ride_vehicle_type TEXT CHECK(ride_vehicle_type IS NULL OR ride_vehicle_type IN ('taxi','private_car','microbus','motorcycle')), preferred_captain_gender TEXT NOT NULL DEFAULT 'any' CHECK(preferred_captain_gender IN ('any','male','female')), passenger_gender TEXT CHECK(passenger_gender IS NULL OR passenger_gender IN ('male','female')), passenger_relationship TEXT CHECK(passenger_relationship IS NULL OR passenger_relationship IN ('self','son','daughter','husband','wife','relative','other')), passenger_name TEXT, passenger_phone TEXT, recipient_name TEXT, recipient_phone TEXT, stops TEXT,
       platform_fee REAL, standard_platform_fee REAL, fee_exempt_applied INTEGER NOT NULL DEFAULT 0, fare_credit_applied REAL NOT NULL DEFAULT 0,
-      customer_fee REAL, customer_fee_base REAL, customer_fee_free_applied INTEGER NOT NULL DEFAULT 0, debt_applied_at TEXT,
+      customer_fee REAL, customer_fee_base REAL, customer_fee_free_applied INTEGER NOT NULL DEFAULT 0, captain_daily_free_applied INTEGER NOT NULL DEFAULT 0, debt_applied_at TEXT,
       cancelled_by TEXT, pre_dispute_status TEXT, idempotency_key TEXT, creation_fingerprint TEXT, assignment_token TEXT, cancellation_token TEXT, completion_token TEXT, cancellation_reason TEXT, cancellation_category TEXT, cancelled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
     );
     CREATE TABLE IF NOT EXISTS saved_passengers (
@@ -1200,7 +1200,7 @@ function initDb(dbPath, options = {}) {
   for (const [name, definition] of [
     ['passenger_count', 'INTEGER'], ['vehicle_preference', 'TEXT'], ['ride_vehicle_type', "TEXT CHECK(ride_vehicle_type IS NULL OR ride_vehicle_type IN ('taxi','private_car','microbus','motorcycle'))"], ['preferred_captain_gender', "TEXT NOT NULL DEFAULT 'any' CHECK(preferred_captain_gender IN ('any','male','female'))"], ['passenger_gender',"TEXT CHECK(passenger_gender IS NULL OR passenger_gender IN ('male','female'))"], ['passenger_relationship',"TEXT CHECK(passenger_relationship IS NULL OR passenger_relationship IN ('self','son','daughter','husband','wife','relative','other'))"], ['passenger_name','TEXT'], ['passenger_phone','TEXT'], ['recipient_name','TEXT'], ['recipient_phone','TEXT'], ['stops', 'TEXT'], ['pre_dispute_status','TEXT'], ['pickup_pin_confirmed',"INTEGER NOT NULL DEFAULT 0 CHECK(pickup_pin_confirmed IN (0,1))"], ['dropoff_pin_confirmed',"INTEGER NOT NULL DEFAULT 0 CHECK(dropoff_pin_confirmed IN (0,1))"], ['pickup_accuracy','REAL CHECK(pickup_accuracy IS NULL OR (pickup_accuracy>0 AND pickup_accuracy<=100000))'], ['dropoff_accuracy','REAL CHECK(dropoff_accuracy IS NULL OR (dropoff_accuracy>0 AND dropoff_accuracy<=100000))'], ['fare_credit_applied',"REAL NOT NULL DEFAULT 0"], ['idempotency_key','TEXT'], ['creation_fingerprint','TEXT'], ['assignment_token','TEXT'], ['cancellation_token','TEXT'], ['completion_token','TEXT'], ['cancellation_reason','TEXT'], ['cancellation_category','TEXT'], ['cancelled_at','TEXT'],
     ['customer_fee','REAL'], ['customer_fee_base','REAL'],
-    ['customer_fee_free_applied',"INTEGER NOT NULL DEFAULT 0"], ['debt_applied_at','TEXT'],
+    ['customer_fee_free_applied',"INTEGER NOT NULL DEFAULT 0"], ['captain_daily_free_applied',"INTEGER NOT NULL DEFAULT 0"], ['debt_applied_at','TEXT'],
   ]) {
     if (!orderColumns.includes(name)) db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
   }
@@ -2944,9 +2944,17 @@ function createApp(options = {}) {
       lastSettlementAt: settled?.last_at || null,
       debt: domain.money(Math.max(0, accruedTotal - settledTotal)) };
   }
+  function captainDailyFreeView(captainId, at = new Date()) {
+    const periods = domain.cairoEarningsPeriods(at);
+    const prior = Number(one(`SELECT COUNT(*) c FROM orders
+      WHERE captain_id=? AND status='completed' AND completed_at>=?`,
+      captainId, periods.todayFrom)?.c || 0);
+    return { ...domain.captainDailyFreeFeeState(prior, env.CAPTAIN_DAILY_FREE_FEE_ORDERS), dateKey: domain.cairoDateKey(at) };
+  }
   function captainDebtView(captainId) {
     const totals = captainDebtTotals(captainId);
-    return { ...domain.captainDebtState(totals.debt), accrued: totals.accrued,
+    return { ...domain.captainDebtState(totals.debt), dailyFree: captainDailyFreeView(captainId),
+      accrued: totals.accrued,
       captainFees: totals.captainFees, customerFees: totals.customerFees,
       settled: totals.settled, settlementsCount: totals.settlementsCount,
       lastSettlementAt: totals.lastSettlementAt };
@@ -3424,6 +3432,11 @@ function createApp(options = {}) {
   // exposed to the captain surface.
   function feeReliefOptions(captainId, stamp = nowIso()) {
     const options = [];
+    const dailyFree = captainDailyFreeView(captainId, new Date(stamp));
+    if (dailyFree.remainingToday > 0) {
+      options.push({ source: 'daily_free', kind: 'daily_free', amount: null,
+        ordersRemaining: dailyFree.remainingToday, expiresAt: null, consumable: false });
+    }
     const captain = one('SELECT fee_exempt_orders FROM users WHERE id=?', captainId);
     if (Number(captain?.fee_exempt_orders || 0) > 0) {
       options.push({ source: 'counter', kind: 'counter', amount: null,
@@ -3442,7 +3455,7 @@ function createApp(options = {}) {
   }
   function chargedFeeForRelief(standardFee, option) {
     if (!option) return standardFee;
-    if (['counter', 'orders', 'time'].includes(option.kind)) return 0;
+    if (['counter', 'orders', 'time', 'daily_free'].includes(option.kind)) return 0;
     if (option.kind === 'percent') {
       return domain.money(standardFee * Math.max(0, 100 - Math.min(100, Number(option.amount) || 0)) / 100);
     }
@@ -3456,6 +3469,7 @@ function createApp(options = {}) {
     if (!(standardFee > 0) || !options.length) return null;
     return [...options].sort((a, b) =>
       chargedFeeForRelief(standardFee, a) - chargedFeeForRelief(standardFee, b)
+      || Number(b.kind === 'daily_free') - Number(a.kind === 'daily_free')
       || Number(a.consumable) - Number(b.consumable)
       || String(a.expiresAt || '9999').localeCompare(String(b.expiresAt || '9999'))
       || String(a.createdAt || '').localeCompare(String(b.createdAt || '')))[0];
@@ -3765,6 +3779,7 @@ function createApp(options = {}) {
           platformFee: feeViewer ? order.platform_fee : null,
           standardPlatformFee: feeViewer ? order.standard_platform_fee : null,
           feeExemptApplied: feeViewer ? Boolean(order.fee_exempt_applied) : false,
+          captainDailyFreeApplied: feeViewer ? Boolean(order.captain_daily_free_applied) : false,
           fareCreditApplied: moneyViewer ? (order.fare_credit_applied || 0) : 0,
           customerFee: customerFeeVisible ? customerFee : null,
           customerFeeBase: customerFeeVisible
@@ -4329,6 +4344,7 @@ function createApp(options = {}) {
       platformFee: currentFee, standardPlatformFee: originalFee,
       customerFee: order.customer_fee ?? null,
       customerFeeFreeApplied: Boolean(order.customer_fee_free_applied),
+      captainDailyFreeApplied: Boolean(order.captain_daily_free_applied),
       debtDue: order.debt_applied_at
         ? domain.money(currentFee + Number(order.customer_fee || 0)) : null,
       createdAt: order.created_at, completedAt: order.completed_at,
@@ -5695,8 +5711,8 @@ function createApp(options = {}) {
     }
     if (feeUse && standardFee !== null && chargedFee < standardFee) {
       insertLedger(order.captain_id, 'fee_exemption_applied', domain.money(standardFee - chargedFee),
-        `order:${order.id}:fee_exemption:${feeUse.exemption_id || 'counter'}`,
-        { exemptionId: feeUse.exemption_id, source: feeUse.source, kind: feeUse.kind, standardFee, chargedFee, repaired: true });
+        `order:${order.id}:fee_exemption:${feeUse.exemption_id || (feeUse.kind === 'daily_free' ? 'daily_free' : 'counter')}`,
+        { exemptionId: feeUse.exemption_id, source: feeUse.kind === 'daily_free' ? 'daily_free' : feeUse.source, kind: feeUse.kind, standardFee, chargedFee, repaired: true });
     }
     if (repaired > 0) {
       audit(actorId, 'order', order.id, 'completed_financials_repaired',
@@ -5721,6 +5737,7 @@ function createApp(options = {}) {
     if (standardFee === null) throw httpError(422, 'شريحة رسوم هذه الأجرة غير مهيأة إداريًا');
     const captain = one('SELECT * FROM users WHERE id=?', order.captain_id);
     const stamp = nowIso();
+    const dailyFree = captainDailyFreeView(captain.id, new Date(stamp));
     let chargedFee = standardFee; let exemptApplied = 0;
     // Reserve the relief in fee_exemption_uses (unique per order) inside
     // this immediate transaction before claiming completion. The insert
@@ -5731,6 +5748,22 @@ function createApp(options = {}) {
     // claim below reads the fee from this reservation row (Worker parity).
     let feeUse = standardFee > 0
       ? one('SELECT * FROM fee_exemption_uses WHERE order_id=?', order.id) : null;
+    if (standardFee > 0 && !feeUse && dailyFree.freeApplied) {
+      // Daily-free wins before any discount/gift/coupon relief, so a
+      // consumable coupon/exemption is never burned on a free order.
+      // Source 'counter' satisfies the legacy table CHECK; kind carries
+      // the real source and no counter balance is debited.
+      const periods = domain.cairoEarningsPeriods(new Date(stamp));
+      run(`INSERT OR IGNORE INTO fee_exemption_uses
+          (id,source,exemption_id,order_id,user_id,kind,standard_fee,charged_fee,debited_at,created_at)
+        SELECT ?,'counter',NULL,o.id,o.captain_id,'daily_free',?,0,?,?
+        FROM orders o WHERE o.id=? AND o.status='delivered'
+          AND (SELECT COUNT(*) FROM orders prior WHERE prior.captain_id=o.captain_id
+            AND prior.status='completed' AND prior.completed_at>=?) < ?`,
+        id('feeuse'), standardFee, stamp, stamp, order.id, periods.todayFrom,
+        dailyFree.total);
+      feeUse = one('SELECT * FROM fee_exemption_uses WHERE order_id=?', order.id);
+    }
     if (standardFee > 0 && !feeUse) {
       // Best relief, not counter-first / earliest-grant: a small percent
       // grant must not block a full exemption, and a fixed grant covering
@@ -5794,8 +5827,11 @@ function createApp(options = {}) {
     }
     if (feeUse) {
       chargedFee = domain.money(feeUse.charged_fee);
-      exemptApplied = feeUse.source === 'counter' || ['orders', 'time'].includes(feeUse.kind) ? 1 : 0;
+      exemptApplied = feeUse.source === 'counter' || ['orders', 'time', 'daily_free'].includes(feeUse.kind) ? 1 : 0;
     }
+    const captainDailyFreeApplied = dailyFree.freeApplied
+      && (!feeUse || feeUse.kind === 'daily_free') ? 1 : 0;
+    if (captainDailyFreeApplied) { chargedFee = 0; exemptApplied = standardFee > 0 ? 1 : exemptApplied; }
     const customer = one('SELECT * FROM users WHERE id=?', order.customer_id);
     // Customer fee fixed HERE, once, on final fare + actual purchase
     // amount (estimate/limit only as a legacy fallback when no actual
@@ -5811,9 +5847,9 @@ function createApp(options = {}) {
     // DB-04: per-attempt completion token written by the claim; the fare
     // credit debit below is gated on THIS token, never on completed_at.
     const completionToken = id('completion');
-    const claimed = run(`UPDATE orders SET status='completed', platform_fee=?, standard_platform_fee=?, fee_exempt_applied=?, fare_credit_applied=?, customer_fee=?, customer_fee_base=?, customer_fee_free_applied=?, debt_applied_at=?, completion_token=?, completed_at=?, updated_at=? WHERE id=? AND status='delivered'`,
+    const claimed = run(`UPDATE orders SET status='completed', platform_fee=?, standard_platform_fee=?, fee_exempt_applied=?, fare_credit_applied=?, customer_fee=?, customer_fee_base=?, customer_fee_free_applied=?, captain_daily_free_applied=?, debt_applied_at=?, completion_token=?, completed_at=?, updated_at=? WHERE id=? AND status='delivered'`,
       chargedFee, standardFee, exemptApplied, fareCreditApplied, customerFee,
-      customerFeeCalc?.base ?? null, customerFeeCalc?.freeApplied ? 1 : 0, stamp,
+      customerFeeCalc?.base ?? null, customerFeeCalc?.freeApplied ? 1 : 0, captainDailyFreeApplied, stamp,
       completionToken, stamp, stamp, order.id);
     if (!claimed.changes) throw httpError(409, 'حدّث الطلب وشوف مرحلته الحالية قبل الإكمال');
     if (fareCreditApplied > 0) {
@@ -5826,7 +5862,7 @@ function createApp(options = {}) {
     // Counter (referral/coupon) relief is recorded too, not only grants:
     // waived platform revenue must be measurable per source, otherwise
     // standard fees are understated by every counter exemption.
-    if (feeUse && chargedFee < standardFee) run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), captain.id, order.id, 'fee_exemption_applied', domain.money(standardFee - chargedFee), `order:${order.id}:fee_exemption:${feeUse.exemption_id || 'counter'}`, ledgerMetadata({ exemptionId: feeUse.exemption_id, source: feeUse.source, kind: feeUse.kind, standardFee, chargedFee }), stamp);
+    if (feeUse && chargedFee < standardFee) run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), captain.id, order.id, 'fee_exemption_applied', domain.money(standardFee - chargedFee), `order:${order.id}:fee_exemption:${feeUse.exemption_id || (feeUse.kind === 'daily_free' ? 'daily_free' : 'counter')}`, ledgerMetadata({ exemptionId: feeUse.exemption_id, source: feeUse.kind === 'daily_free' ? 'daily_free' : feeUse.source, kind: feeUse.kind, standardFee, chargedFee }), stamp);
     if (fareCreditApplied > 0) run('INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?,?)', id('led'), customer.id, order.id,
       'coupon_fare_credit_applied', -fareCreditApplied, `order:${order.id}:fare_credit`,
       ledgerMetadata({ finalFare: order.final_fare, platformFunded: true, captainFareUnchanged: true }), nowIso());
@@ -5849,8 +5885,8 @@ function createApp(options = {}) {
       ledgerMetadata({ captainFee: chargedFee, customerFee,
         total: domain.money(chargedFee + customerFee) }), nowIso());
     const debtAfter = syncCaptainDebt(captain.id);
-    audit(actorId, 'order', order.id, 'completed', { finalFare: order.final_fare, standardFee, standardFeeSource: hasFeeSnapshot ? 'acceptance_snapshot' : 'legacy_current_tiers_transition', chargedFee, exemptApplied, fareCreditApplied, customerFee, customerFeeBase: customerFeeCalc?.base ?? null, customerFeeFreeApplied: Boolean(customerFeeCalc?.freeApplied), captainDebtAfter: debtAfter.debt, deliveryCodeVerified: true });
-    notify(captain.id, 'اكتمل الطلب', `صافي أجرتك ${domain.money(order.final_fare - chargedFee)} جنيهًا بعد رسومك. عليك لانجوبيا ${debtAfter.debt} جنيهًا (رسومك ورسوم العميل) تسددها عشان تكمل استلام طلبات.`, order.id);
+    audit(actorId, 'order', order.id, 'completed', { finalFare: order.final_fare, standardFee, standardFeeSource: hasFeeSnapshot ? 'acceptance_snapshot' : 'legacy_current_tiers_transition', chargedFee, exemptApplied, fareCreditApplied, customerFee, customerFeeBase: customerFeeCalc?.base ?? null, customerFeeFreeApplied: Boolean(customerFeeCalc?.freeApplied), captainDailyFreeApplied: Boolean(captainDailyFreeApplied), captainDebtAfter: debtAfter.debt, deliveryCodeVerified: true });
+    notify(captain.id, 'اكتمل الطلب', `صافي أجرتك ${domain.money(order.final_fare - chargedFee)} جنيهًا بعد رسومك.${captainDailyFreeApplied ? ' الطلب ده من أول 3 طلبات مجانية النهارده من غير رسوم كابتن.' : ''} عليك لانجوبيا ${debtAfter.debt} جنيهًا (رسومك ورسوم العميل) تسددها عشان تكمل استلام طلبات.`, order.id);
     notify(customer.id, 'اكتمل الطلب', customerFeeCalc?.freeApplied
       ? 'تم تأكيد التسليم بالكود واكتمل الطلب. الطلب ده من أول 3 طلبات من غير رسوم تطبيق.'
       : `تم تأكيد التسليم بالكود واكتمل الطلب. رسوم التطبيق ${customerFee} جنيهًا.`, order.id);

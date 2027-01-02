@@ -8271,7 +8271,9 @@
         ' ' + esc(t('order.currency')) + '</strong></p><p class="sub">' +
         esc(t('admin.debtAccrued')) + ': ' + esc(cDebt.accrued) + ' · ' +
         esc(t('admin.debtSettled')) + ': ' + esc(cDebt.settled) + ' · ' +
-        esc(t('admin.debtLimit')) + ': ' + esc(cDebt.limit) + '</p>' +
+        esc(t('admin.debtLimit')) + ': ' + esc(cDebt.limit) + ' · ' +
+        esc(t('admin.dailyFreeLeft')) + ': ' +
+        esc(cDebt.dailyFree ? cDebt.dailyFree.remainingToday : 0) + '/3</p>' +
         (cDebt.blocked ? '<p class="preview-note" role="alert">' +
           esc(t('admin.debtBlocked')) + '</p>' : '') +
         (hasCap('accounting.adjust')
@@ -11268,7 +11270,9 @@
         ': ' + money(debt.debt) + '</strong></p>' +
         '<p class="sub">' + esc(t('work.debtAccrued')) + ': ' + money(debt.accrued) +
         ' · ' + esc(t('work.debtSettled')) + ': ' + money(debt.settled) +
-        ' · ' + esc(t('work.debtLimit')) + ': ' + money(debt.limit) + '</p>' +
+        ' · ' + esc(t('work.debtLimit')) + ': ' + money(debt.limit) +
+        ' · ' + esc(t('work.dailyFreeLeft')) + ': ' +
+        esc(debt.dailyFree ? debt.dailyFree.remainingToday : 0) + '/3</p>' +
         (debt.blocked ? '<p class="preview-note" role="alert">' +
           esc(t('work.debtBlocked')) + '</p>' : '') +
         '<p class="sub">' + esc(t('work.debtNote')) + '</p></div>';

@@ -25,7 +25,7 @@ test('v2 invoice: finished own order, separate lines, app fee on customer', () =
   }
   // The captain's own fee amount is never shown; the customer app fee is its own line.
   assert.ok(!invoice.includes('platformFee'));
-  assert.match(copy['invoice.feeNote'], /رسوم التطبيق داخلة في إجماليك/);
+  assert.match(copy['invoice.feeNote'], /رسوم التطبيق لو عليك داخلة في إجماليك/);
   // Honest missing states, no invented numbers.
   assert.match(copy['invoice.purchaseMissing'], /مش مسجل/);
   assert.match(copy['invoice.photoMissing'], /ما رفعش صورة فاتورة/);

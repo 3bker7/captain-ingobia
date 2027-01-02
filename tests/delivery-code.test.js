@@ -15,7 +15,7 @@ const wrongFor = (code) => code === '0000' ? '0001' : '0000';
 async function setupNode(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ingobia-code-'));
   const dbPath = path.join(dir, 'test.sqlite');
-  const server = createApp({ dbPath, allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true, env: { DELIVERY_CODE_SECRET: 'node-test-delivery-secret' } });
+  const server = createApp({ dbPath, allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true, env: { CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'node-test-delivery-secret' } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(async () => { await new Promise((r) => server.close(r)); fs.rmSync(dir, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -178,7 +178,7 @@ function createFakeD1() {
 test('Worker delivery code parity: hashed storage, owner display, one-time verify, fee once', async () => {
   const worker = await import('../worker/src/index.js');
   const db = createFakeD1();
-  const env = { DB: db, ADMIN_EMAIL: 'admin@code.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1', DELIVERY_CODE_SECRET: 'worker-test-delivery-secret' };
+  const env = { DB: db, ADMIN_EMAIL: 'admin@code.test', ADMIN_PASSWORD: 'admin-password-123', CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1', CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'worker-test-delivery-secret' };
   const req = async (pathname, { method = 'GET', token, body } = {}) => {
     const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
       method, headers: { 'Content-Type': 'application/json', Origin: 'https://ingobia.pages.dev', ...(token ? { Authorization: `Bearer ${token}` } : {}) },

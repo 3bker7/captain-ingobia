@@ -21,7 +21,7 @@ const WASLNY_SAFETY_REASON = 'الموتسيكل في وصلني لنفس الن
 const LEGAL_DOCUMENTS = {
   privacy: { version: '2026-12-31.1', updatedAt: '2026-12-31' },
   customerTerms: { version: '2027-01-02.1', updatedAt: '2027-01-02' },
-  captainGuide: { version: '2027-01-02.1', updatedAt: '2027-01-02' },
+  captainGuide: { version: '2027-01-02.2', updatedAt: '2027-01-02' },
 };
 const COMPLAINT_SLA_HOURS = 72;
 
@@ -865,14 +865,14 @@ function feeTierUnavailableMessage(fare) {
 // The captain collects the whole amount in cash and owes the platform
 // his own fee + the customer fee as a debt he must settle to keep
 // receiving new orders (Talabat/inDrive/Careem/Uber style). The debt
-// limit below is a documented proposal (100 EGP) pending احمد's
-// confirmation of the limit, settlement timing and method; exceeding
-// it blocks only NEW offers/acceptance, never an ongoing order.
+// limit below is احمد's confirmed cap (50 EGP, 2027-01-02 10:51);
+// exceeding it blocks only NEW offers/acceptance, never an ongoing
+// order, and settling back to/under the cap reopens receiving.
 const CUSTOMER_FEE_FREE_UNDER_EGP = 200;
 const CUSTOMER_FEE_FLAT_EGP = 5;
 const CUSTOMER_FEE_FLAT_UP_TO_EGP = 300;
 const CUSTOMER_FEE_RATE_ABOVE = 0.025;
-const CAPTAIN_DEBT_LIMIT_EGP = 100;
+const CAPTAIN_DEBT_LIMIT_EGP = 50;
 const CAPTAIN_DEBT_BLOCKED_MESSAGE = 'عليك مبلغ لانجوبيا لازم تسدده الأول عشان تستقبل طلبات جديدة. طلبك اللي شغال هيكمل عادي.';
 function customerFeeForBase(base) {
   const amount = money(base);
@@ -899,7 +899,7 @@ function customerFeeEstimate(fare, purchaseAmount = 0) {
 // is consumed only by an actual completion, in completion order, never
 // by creating/cancelling an order and never twice for one order. From
 // the 4th completed order the 0 / 5 / 2.5% law applies again. The
-// captain's own fee is unaffected and stays in his debt.
+// captain's own fee has its own daily-free rule below.
 const CUSTOMER_FREE_FEE_ORDERS = 3;
 function customerFeeForOrder(base, priorCompletedOrders = 0) {
   const lawFee = customerFeeForBase(base);
@@ -910,6 +910,16 @@ function customerFeeForOrder(base, priorCompletedOrders = 0) {
   return { base: money(base), lawFee, fee: freeApplied ? 0 : lawFee,
     freeApplied, freeOrdersTotal: CUSTOMER_FREE_FEE_ORDERS,
     freeOrdersRemainingAfter: Math.max(0, CUSTOMER_FREE_FEE_ORDERS - prior - 1) };
+}
+const CAPTAIN_DAILY_FREE_FEE_ORDERS = 3;
+function captainDailyFreeFeeState(priorCompletedToday = 0, total = CAPTAIN_DAILY_FREE_FEE_ORDERS) {
+  const prior = Number.isInteger(Number(priorCompletedToday))
+    ? Math.max(0, Number(priorCompletedToday)) : 0;
+  const limit = Number.isInteger(Number(total)) && Number(total) >= 0
+    && Number(total) <= CAPTAIN_DAILY_FREE_FEE_ORDERS ? Number(total) : CAPTAIN_DAILY_FREE_FEE_ORDERS;
+  return { total: limit, usedToday: Math.min(prior, limit),
+    remainingToday: Math.max(0, limit - prior),
+    freeApplied: prior < limit, timezone: 'Africa/Cairo' };
 }
 function captainDebtState(debt) {
   const amount = money(debt ?? 0);
@@ -1793,6 +1803,7 @@ module.exports = {
   CUSTOMER_FEE_RATE_ABOVE, CAPTAIN_DEBT_LIMIT_EGP, CAPTAIN_DEBT_BLOCKED_MESSAGE,
   customerFeeForBase, customerFeeBase, customerFeeEstimate, captainDebtState,
   CUSTOMER_FREE_FEE_ORDERS, customerFeeForOrder,
+  CAPTAIN_DAILY_FREE_FEE_ORDERS, captainDailyFreeFeeState,
   haversineKm,
   approximateArea,
   captainScore, compareCaptainRanking, publicCaptainRanking, publicCustomerRanking,

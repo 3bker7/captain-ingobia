@@ -57,7 +57,7 @@ async function setup(kind, t) {
     const server = createApp({
       dbPath: path.join(dir, 'test.sqlite'), allowDevAdminBootstrap: true,
       captainDocumentUploadsEnabled: true,
-      env: { DELIVERY_CODE_SECRET: 'earnings-node-secret' },
+      env: { CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'earnings-node-secret' },
     });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     t.after(async () => {
@@ -83,7 +83,7 @@ async function setup(kind, t) {
     sqlite = db.sqlite;
     const env = {
       DB: db, ADMIN_EMAIL: 'admin@earnings.test', ADMIN_PASSWORD: 'admin-password-123',
-      CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1', DELIVERY_CODE_SECRET: 'earnings-worker-secret',
+      CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1', CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'earnings-worker-secret',
     };
     req = async (pathname, { method = 'GET', token, body } = {}) => {
       const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
@@ -269,8 +269,8 @@ test('earnings UI: expected net with relief, coupon separation, cost/reset befor
   assert.match(app, /مفيش محاولات تفاوض متاحة دلوقتي/);
   assert.match(app, /أجرة 201 ج:.*مش مغطاة بشريحة رسوم حاليًا/);
   assert.match(app, /الصافي غير محدد حاليًا لأن مفيش شريحة رسوم للأجرة دي/);
-  assert.match(app, /بنختار أفضل إعفاء متاح/);
-  assert.match(app, /أجرة رسومها صفر أصلًا مش بتستهلك إعفاء/);
+  assert.match(app, /المجاني اليومي الأول/);
+  assert.match(app, /المجاني اليومي الأول/);
   // No expected earnings presented as executed, no coupon as captain deduction.
   assert.doesNotMatch(app, /خصم كوبون من أرباح|أرباح متوقعة مضمونة/);
 });

@@ -20,7 +20,7 @@ export const RANKING_MIN_COMPLETED = 50;
 export const OFFER_TTL_MINUTES = 10;
 export const RIDE_VEHICLE_CAPACITY = { taxi: 4, private_car: 4, microbus: 14, motorcycle: 1 };
 export const WASLNY_SAFETY_REASON = 'الموتسيكل في وصلني لنفس النوع فقط: الراكب مع كابتن راجل والراكبة مع كابتن ست';
-export const LEGAL_DOCUMENTS={privacy:{version:'2026-12-31.1',updatedAt:'2026-12-31'},customerTerms:{version:'2027-01-02.1',updatedAt:'2027-01-02'},captainGuide:{version:'2027-01-02.1',updatedAt:'2027-01-02'}};
+export const LEGAL_DOCUMENTS={privacy:{version:'2026-12-31.1',updatedAt:'2026-12-31'},customerTerms:{version:'2027-01-02.1',updatedAt:'2027-01-02'},captainGuide:{version:'2027-01-02.2',updatedAt:'2027-01-02'}};
 export const COMPLAINT_SLA_HOURS=72;
 // Required captain verification set (Node parity): national ID front AND
 // back, three selfies (front/left/right), driving + vehicle licences,
@@ -931,7 +931,7 @@ const READINESS_COLUMNS = {
   users: ["id","role","name","phone","email","password_hash","status","verification_status","vehicle_type","vehicle_plate","gender","order_suspended_until","suspension_reason","trust_order_suspended_until","trust_order_suspension_reason","verification_document_reference","verification_note","verification_reviewed_at","verification_reviewed_by","referral_code","referred_by","fee_exempt_orders","fare_credit_balance","phone_verified_at","phone_verification_status","deleted_at","trust_probation_until","trust_restriction","trust_restriction_reason","multi_role_enabled","granted_roles","granted_role_expiries","active_role","ban_until","ban_reason","closed_at","force_profile_completion","notification_preferences","profile_photo_visibility","avatar3d_id","captain_debt_balance","captain_debt_updated_at","created_at"],
   auth_identities: ["provider","subject","user_id","email","created_at","updated_at"],
   sessions: ["token_hash","user_id","expires_at","created_at","active_role","last_seen_at","refresh_hash","prev_refresh_hash","refresh_expires_at","device_label","revoked_at","session_id"],
-  orders: ["id","customer_id","captain_id","type","place_name","pickup_address","dropoff_address","pickup_lat","pickup_lng","dropoff_lat","dropoff_lng","pickup_pin_confirmed","dropoff_pin_confirmed","pickup_accuracy","dropoff_accuracy","details","quantity","notes","purchase_estimate","proposed_fare","final_fare","passenger_count","vehicle_preference","ride_vehicle_type","stops","preferred_captain_gender","passenger_gender","passenger_relationship","passenger_name","passenger_phone","recipient_name","recipient_phone","actual_purchase_amount","invoice_data","substitute_text","approved_purchase_limit","approved_substitute_text","price_approval_status","status","promised_minutes","platform_fee","standard_platform_fee","fee_exempt_applied","fare_credit_applied","customer_fee","customer_fee_base","customer_fee_free_applied","debt_applied_at","cancelled_by","pre_dispute_status","idempotency_key","creation_fingerprint","assignment_token","cancellation_token","completion_token","cancellation_reason","cancellation_category","cancelled_at","created_at","updated_at","completed_at"],
+  orders: ["id","customer_id","captain_id","type","place_name","pickup_address","dropoff_address","pickup_lat","pickup_lng","dropoff_lat","dropoff_lng","pickup_pin_confirmed","dropoff_pin_confirmed","pickup_accuracy","dropoff_accuracy","details","quantity","notes","purchase_estimate","proposed_fare","final_fare","passenger_count","vehicle_preference","ride_vehicle_type","stops","preferred_captain_gender","passenger_gender","passenger_relationship","passenger_name","passenger_phone","recipient_name","recipient_phone","actual_purchase_amount","invoice_data","substitute_text","approved_purchase_limit","approved_substitute_text","price_approval_status","status","promised_minutes","platform_fee","standard_platform_fee","fee_exempt_applied","fare_credit_applied","customer_fee","customer_fee_base","customer_fee_free_applied","captain_daily_free_applied","debt_applied_at","cancelled_by","pre_dispute_status","idempotency_key","creation_fingerprint","assignment_token","cancellation_token","completion_token","cancellation_reason","cancellation_category","cancelled_at","created_at","updated_at","completed_at"],
   saved_passengers: ["id","owner_id","name","relationship","gender","phone","created_at","updated_at"],
   saved_addresses: ["id","owner_id","label","kind","address","lat","lng","pin_confirmed","notes","is_default","created_at","updated_at"],
   offers: ["id","order_id","captain_id","kind","fare","status","idempotency_key","expires_at","created_at","updated_at"],
@@ -2064,14 +2064,14 @@ export function feeTierUnavailableMessage(fare) {
 // The captain collects the whole amount in cash and owes the platform
 // his own fee + the customer fee as a debt he must settle to keep
 // receiving new orders (Talabat/inDrive/Careem/Uber style). The debt
-// limit below is a documented proposal (100 EGP) pending احمد's
-// confirmation of the limit, settlement timing and method; exceeding
-// it blocks only NEW offers/acceptance, never an ongoing order.
+// limit below is احمد's confirmed cap (50 EGP, 2027-01-02 10:51);
+// exceeding it blocks only NEW offers/acceptance, never an ongoing
+// order, and settling back to/under the cap reopens receiving.
 export const CUSTOMER_FEE_FREE_UNDER_EGP = 200;
 export const CUSTOMER_FEE_FLAT_EGP = 5;
 export const CUSTOMER_FEE_FLAT_UP_TO_EGP = 300;
 export const CUSTOMER_FEE_RATE_ABOVE = 0.025;
-export const CAPTAIN_DEBT_LIMIT_EGP = 100;
+export const CAPTAIN_DEBT_LIMIT_EGP = 50;
 export const CAPTAIN_DEBT_BLOCKED_MESSAGE = 'عليك مبلغ لانجوبيا لازم تسدده الأول عشان تستقبل طلبات جديدة. طلبك اللي شغال هيكمل عادي.';
 export function customerFeeForBase(base) {
   const amount = money(base);
@@ -2098,7 +2098,7 @@ export function customerFeeEstimate(fare, purchaseAmount = 0) {
 // is consumed only by an actual completion, in completion order, never
 // by creating/cancelling an order and never twice for one order. From
 // the 4th completed order the 0 / 5 / 2.5% law applies again. The
-// captain's own fee is unaffected and stays in his debt.
+// captain's own fee has its own daily-free rule below.
 export const CUSTOMER_FREE_FEE_ORDERS = 3;
 export function customerFeeForOrder(base, priorCompletedOrders = 0) {
   const lawFee = customerFeeForBase(base);
@@ -2109,6 +2109,16 @@ export function customerFeeForOrder(base, priorCompletedOrders = 0) {
   return { base: money(base), lawFee, fee: freeApplied ? 0 : lawFee,
     freeApplied, freeOrdersTotal: CUSTOMER_FREE_FEE_ORDERS,
     freeOrdersRemainingAfter: Math.max(0, CUSTOMER_FREE_FEE_ORDERS - prior - 1) };
+}
+export const CAPTAIN_DAILY_FREE_FEE_ORDERS = 3;
+export function captainDailyFreeFeeState(priorCompletedToday = 0, total = CAPTAIN_DAILY_FREE_FEE_ORDERS) {
+  const prior = Number.isInteger(Number(priorCompletedToday))
+    ? Math.max(0, Number(priorCompletedToday)) : 0;
+  const limit = Number.isInteger(Number(total)) && Number(total) >= 0
+    && Number(total) <= CAPTAIN_DAILY_FREE_FEE_ORDERS ? Number(total) : CAPTAIN_DAILY_FREE_FEE_ORDERS;
+  return { total: limit, usedToday: Math.min(prior, limit),
+    remainingToday: Math.max(0, limit - prior),
+    freeApplied: prior < limit, timezone: 'Africa/Cairo' };
 }
 export function captainDebtState(debt) {
   const amount = money(debt ?? 0);
@@ -3577,6 +3587,7 @@ async function ensureSeedDataOnce(db, env) {
     ['orders','approved_substitute_text','TEXT'],
     ['orders','customer_fee','REAL'], ['orders','customer_fee_base','REAL'],
     ['orders','customer_fee_free_applied',"INTEGER NOT NULL DEFAULT 0"],
+    ['orders','captain_daily_free_applied',"INTEGER NOT NULL DEFAULT 0"],
     ['orders','debt_applied_at','TEXT'],
     ['users','captain_debt_balance',"REAL NOT NULL DEFAULT 0"],
     ['users','captain_debt_updated_at','TEXT'],
@@ -5149,9 +5160,17 @@ class ApiContext {
       lastSettlementAt: settled?.last_at || null,
       debt: money(Math.max(0, accruedTotal - settledTotal)) };
   }
+  async captainDailyFreeView(captainId, at = new Date()) {
+    const periods = cairoEarningsPeriods(at);
+    const prior = Number((await this.db.one(`SELECT COUNT(*) c FROM orders
+      WHERE captain_id=? AND status='completed' AND completed_at>=?`,
+      captainId, periods.todayFrom))?.c || 0);
+    return { ...captainDailyFreeFeeState(prior, this.env.CAPTAIN_DAILY_FREE_FEE_ORDERS), dateKey: cairoDateKey(at) };
+  }
   async captainDebtView(captainId) {
-    const totals = await this.captainDebtTotals(captainId);
-    return { ...captainDebtState(totals.debt), accrued: totals.accrued,
+    const [totals, dailyFree] = await Promise.all([
+      this.captainDebtTotals(captainId), this.captainDailyFreeView(captainId)]);
+    return { ...captainDebtState(totals.debt), dailyFree, accrued: totals.accrued,
       captainFees: totals.captainFees, customerFees: totals.customerFees,
       settled: totals.settled, settlementsCount: totals.settlementsCount,
       lastSettlementAt: totals.lastSettlementAt };
@@ -5822,6 +5841,7 @@ class ApiContext {
   // time is full but not consumable; percent/fixed reduce without
   // consuming an exempt order.
   async feeReliefOptions(captainId, stamp = nowIso()) {
+    const dailyFree = await this.captainDailyFreeView(captainId, new Date(stamp));
     const [captain, grants] = await Promise.all([
       this.db.one('SELECT fee_exempt_orders FROM users WHERE id=?', captainId),
       this.db.all(`SELECT * FROM fee_exemptions WHERE user_id=? AND status='active'
@@ -5830,6 +5850,10 @@ class ApiContext {
         captainId, stamp, stamp),
     ]);
     const options = [];
+    if (dailyFree.remainingToday > 0) {
+      options.push({ source: 'daily_free', kind: 'daily_free', amount: null,
+        ordersRemaining: dailyFree.remainingToday, expiresAt: null, consumable: false });
+    }
     if (Number(captain?.fee_exempt_orders || 0) > 0) {
       options.push({ source: 'counter', kind: 'counter', amount: null,
         ordersRemaining: Number(captain.fee_exempt_orders), expiresAt: null, consumable: true });
@@ -6293,6 +6317,7 @@ class ApiContext {
           platformFee: feeViewer ? order.platform_fee : null,
           standardPlatformFee: feeViewer ? order.standard_platform_fee : null,
           feeExemptApplied: feeViewer ? Boolean(order.fee_exempt_applied) : false,
+          captainDailyFreeApplied: feeViewer ? Boolean(order.captain_daily_free_applied) : false,
           fareCreditApplied: moneyViewer ? (order.fare_credit_applied || 0) : 0,
           customerFee: customerFeeVisible ? customerFee : null,
           customerFeeBase: customerFeeVisible
@@ -6782,6 +6807,7 @@ class ApiContext {
       platformFee: currentFee, standardPlatformFee: originalFee,
       customerFee: order.customer_fee ?? null,
       customerFeeFreeApplied: Boolean(order.customer_fee_free_applied),
+      captainDailyFreeApplied: Boolean(order.captain_daily_free_applied),
       debtDue: order.debt_applied_at
         ? money(currentFee + Number(order.customer_fee || 0)) : null,
       createdAt: order.created_at, completedAt: order.completed_at,
@@ -8260,8 +8286,8 @@ class ApiContext {
       // Counter relief backfill from the trusted reservation row only.
       [`INSERT OR IGNORE INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
         SELECT ?,o.captain_id,o.id,'fee_exemption_applied',u.standard_fee-u.charged_fee,
-          'order:' || o.id || ':fee_exemption:' || COALESCE(u.exemption_id,'counter'),
-          json_object('exemptionId',u.exemption_id,'source',u.source,'kind',u.kind,'standardFee',u.standard_fee,'chargedFee',u.charged_fee,'repaired',json('true')),?
+          'order:' || o.id || ':fee_exemption:' || COALESCE(u.exemption_id, CASE WHEN u.kind='daily_free' THEN 'daily_free' ELSE 'counter' END),
+          json_object('exemptionId',u.exemption_id,'source',CASE WHEN u.kind='daily_free' THEN 'daily_free' ELSE u.source END,'kind',u.kind,'standardFee',u.standard_fee,'chargedFee',u.charged_fee,'repaired',json('true')),?
         FROM orders o JOIN fee_exemption_uses u ON u.order_id=o.id
         WHERE o.id=? AND o.status='completed' AND u.charged_fee < u.standard_fee`,
         [exemptionLedgerId, stamp, order.id]],
@@ -8304,6 +8330,8 @@ class ApiContext {
       : feeForFare(fresh.final_fare, await this.feeTiers());
     if (standardFee === null) throw httpError(422, 'شريحة رسوم هذه الأجرة غير مهيأة إداريًا');
     const stamp = nowIso();
+    const todayFrom = cairoEarningsPeriods(new Date(stamp)).todayFrom;
+    const dailyFreeTotal = captainDailyFreeFeeState(0, this.env.CAPTAIN_DAILY_FREE_FEE_ORDERS).total;
     // DB-04: per-attempt completion token; every dependent statement is
     // gated on it, never on completed_at (same-millisecond verifies).
     const completionToken = newId('completion');
@@ -8335,10 +8363,18 @@ class ApiContext {
           (id,source,exemption_id,order_id,user_id,kind,standard_fee,charged_fee,debited_at,created_at)
         SELECT ?,candidate.source,candidate.exemption_id,candidate.order_id,candidate.user_id,
           candidate.kind,?,candidate.charged_fee,
-          CASE WHEN candidate.source='grant' AND candidate.kind<>'orders' THEN ? ELSE NULL END,?
+          CASE WHEN candidate.kind='daily_free' OR (candidate.source='grant' AND candidate.kind<>'orders') THEN ? ELSE NULL END,?
         FROM (
           SELECT 'counter' AS source,NULL AS exemption_id,o.id AS order_id,o.captain_id AS user_id,
-            'counter' AS kind,0 AS charged_fee,1 AS consumable,NULL AS expires_at,'' AS created_at
+            'daily_free' AS kind,0 AS charged_fee,0 AS consumable,NULL AS expires_at,'' AS created_at,0 AS priority
+          FROM orders o
+          WHERE o.id=? AND o.status='delivered' AND ? > 0
+            AND (SELECT COUNT(*) FROM orders prior WHERE prior.captain_id=o.captain_id
+              AND prior.status='completed' AND prior.completed_at>=?) < ${dailyFreeTotal}
+            AND ${codeGate}
+          UNION ALL
+          SELECT 'counter',NULL,o.id,o.captain_id,
+            'counter',0,1,NULL,'',1
           FROM orders o JOIN users u ON u.id=o.captain_id
           WHERE o.id=? AND o.status='delivered' AND ? > 0 AND u.fee_exempt_orders>0
             AND ${codeGate}
@@ -8350,7 +8386,7 @@ class ApiContext {
               WHEN 'percent' THEN ROUND(? * MAX(0, 100 - MIN(100, g.amount)) / 100 * 100) / 100
               WHEN 'fixed' THEN MAX(0, ? - g.amount)
               ELSE ? END)),
-            CASE WHEN g.kind='orders' THEN 1 ELSE 0 END,g.expires_at,g.created_at
+            CASE WHEN g.kind='orders' THEN 1 ELSE 0 END,g.expires_at,g.created_at,1
           FROM orders o JOIN fee_exemptions g ON g.user_id=o.captain_id
           WHERE o.id=? AND o.status='delivered' AND ? > 0
             AND g.status='active'
@@ -8360,11 +8396,12 @@ class ApiContext {
             AND ${codeGate}
         ) candidate
         WHERE NOT EXISTS (SELECT 1 FROM fee_exemption_uses WHERE order_id=candidate.order_id)
-        ORDER BY candidate.charged_fee ASC,candidate.consumable ASC,
+        ORDER BY candidate.charged_fee ASC,candidate.priority ASC,candidate.consumable ASC,
           candidate.expires_at IS NULL ASC,candidate.expires_at ASC,
           candidate.created_at ASC,candidate.exemption_id ASC
         LIMIT 1`,
         [newId('feeuse'), standardFee, stamp, stamp,
+          fresh.id, standardFee, todayFrom, deliveryCodeId, deliveryCodeId, stamp,
           fresh.id, standardFee, deliveryCodeId, deliveryCodeId, stamp,
           standardFee, standardFee, standardFee, standardFee,
           fresh.id, standardFee, stamp, stamp,
@@ -8374,12 +8411,12 @@ class ApiContext {
       [`UPDATE users SET fee_exempt_orders=fee_exempt_orders-1
         WHERE id=? AND fee_exempt_orders>0
           AND EXISTS (SELECT 1 FROM fee_exemption_uses
-            WHERE order_id=? AND source='counter' AND debited_at IS NULL)
+            WHERE order_id=? AND source='counter' AND kind='counter' AND debited_at IS NULL)
           AND EXISTS (SELECT 1 FROM orders o WHERE o.id=? AND o.status='delivered'
             AND ${codeGate})`,
         [fresh.captain_id, fresh.id, fresh.id, deliveryCodeId, deliveryCodeId, stamp]],
       [`UPDATE fee_exemption_uses SET debited_at=?
-        WHERE order_id=? AND source='counter' AND debited_at IS NULL
+        WHERE order_id=? AND source='counter' AND kind='counter' AND debited_at IS NULL
           AND EXISTS (SELECT 1 FROM orders o WHERE o.id=fee_exemption_uses.order_id
             AND o.status='delivered' AND ${codeGate})`,
         [stamp, fresh.id, deliveryCodeId, deliveryCodeId, stamp]],
@@ -8419,6 +8456,12 @@ class ApiContext {
          customer_fee=CASE WHEN ${freeSql} THEN 0 ELSE ${lawFeeSql} END,
          customer_fee_base=${feeBaseSql},
          customer_fee_free_applied=CASE WHEN ${freeSql} THEN 1 ELSE 0 END,
+         captain_daily_free_applied=CASE WHEN
+           (SELECT COUNT(*) FROM orders prior WHERE prior.captain_id=orders.captain_id
+             AND prior.status='completed' AND prior.completed_at>=?) < ${dailyFreeTotal}
+           AND NOT EXISTS (SELECT 1 FROM fee_exemption_uses
+             WHERE order_id=orders.id AND kind<>'daily_free')
+           THEN 1 ELSE 0 END,
          debt_applied_at=?,
          fee_exempt_applied=CASE WHEN EXISTS (SELECT 1 FROM fee_exemption_uses
            WHERE order_id=orders.id
@@ -8433,7 +8476,7 @@ class ApiContext {
        WHERE id=? AND status='delivered'
          AND (? IS NULL OR EXISTS (SELECT 1 FROM delivery_confirmation_codes
            WHERE id=? AND order_id=orders.id AND status='consumed' AND consumed_at=?))`,
-      [completionToken, standardFee, stamp, standardFee, stamp, stamp, fresh.id,
+      [completionToken, standardFee, todayFrom, stamp, standardFee, stamp, stamp, fresh.id,
         deliveryCodeId, deliveryCodeId, stamp],
     ]);
     const completedByThisBatch = `EXISTS (SELECT 1 FROM orders
@@ -8441,8 +8484,8 @@ class ApiContext {
     statements.push(
       [`INSERT OR IGNORE INTO ledger(id,user_id,order_id,type,amount,reference,metadata,created_at)
         SELECT ?,o.captain_id,o.id,'fee_exemption_applied',?-o.platform_fee,
-          'order:' || o.id || ':fee_exemption:' || COALESCE(u.exemption_id,'counter'),
-          json_object('exemptionId',u.exemption_id,'source',u.source,'kind',u.kind,'standardFee',?,'chargedFee',o.platform_fee),?
+          'order:' || o.id || ':fee_exemption:' || COALESCE(u.exemption_id, CASE WHEN u.kind='daily_free' THEN 'daily_free' ELSE 'counter' END),
+          json_object('exemptionId',u.exemption_id,'source',CASE WHEN u.kind='daily_free' THEN 'daily_free' ELSE u.source END,'kind',u.kind,'standardFee',?,'chargedFee',o.platform_fee),?
         FROM orders o JOIN fee_exemption_uses u ON u.order_id=o.id
         WHERE o.id=? AND o.status='completed' AND o.completion_token=?
           AND o.platform_fee < ?`,
@@ -8497,7 +8540,7 @@ class ApiContext {
           json_object('finalFare',final_fare,'standardFee',standard_platform_fee,'standardFeeSource',?,
             'chargedFee',platform_fee,'customerFee',customer_fee,
             'customerFeeBase',customer_fee_base,
-            'customerFeeFreeApplied',customer_fee_free_applied,
+            'customerFeeFreeApplied',customer_fee_free_applied,'captainDailyFreeApplied',captain_daily_free_applied,
             'exemptApplied',fee_exempt_applied,'fareCreditApplied',fare_credit_applied,
             'deliveryCodeVerified',json('true')),?
         FROM orders WHERE id=? AND status='completed' AND completion_token=?`,
@@ -8506,7 +8549,9 @@ class ApiContext {
           stamp, fresh.id, completionToken]],
       [`INSERT INTO notifications(id,user_id,title,body,order_id,category,is_read,created_at)
         SELECT ?,captain_id,'اكتمل الطلب',
-          'صافي أجرتك ' || printf('%g', final_fare-platform_fee) || ' جنيهًا بعد رسومك. عليك لانجوبيا '
+          'صافي أجرتك ' || printf('%g', final_fare-platform_fee) || ' جنيهًا بعد رسومك.'
+          || CASE WHEN captain_daily_free_applied=1 THEN ' الطلب ده من أول 3 طلبات مجانية النهارده من غير رسوم كابتن.' ELSE '' END
+          || ' عليك لانجوبيا '
           || printf('%g', MAX(0,
             (SELECT COALESCE(SUM(COALESCE(platform_fee,0)+COALESCE(customer_fee,0)),0) FROM orders
               WHERE captain_id=orders.captain_id AND status='completed' AND debt_applied_at IS NOT NULL)

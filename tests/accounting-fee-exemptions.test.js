@@ -38,7 +38,7 @@ async function setup(kind, t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ingobia-accounting-'));
     const dbPath = path.join(dir, 'test.sqlite');
     const server = createApp({ dbPath, allowDevAdminBootstrap: true, captainDocumentUploadsEnabled: true,
-      env: { DELIVERY_CODE_SECRET: 'accounting-node-secret' } });
+      env: { CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'accounting-node-secret' } });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     t.after(async () => { await new Promise((r) => server.close(r)); fs.rmSync(dir, { recursive: true, force: true }); });
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -54,7 +54,7 @@ async function setup(kind, t) {
     const worker = await import('../worker/src/index.js');
     const db = fakeD1(); sqlite = db.sqlite;
     const env = { DB: db, ADMIN_EMAIL: 'admin@accounting.test', ADMIN_PASSWORD: 'admin-password-123',
-      CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1', DELIVERY_CODE_SECRET: 'accounting-worker-secret' };
+      CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1', CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'accounting-worker-secret' };
     req = async (pathname, { method = 'GET', token, body } = {}) => {
       const response = await worker.default.fetch(new Request(`https://api.example.test${pathname}`, {
         method, headers: { 'Content-Type': 'application/json', Origin: 'https://ingobia.pages.dev',

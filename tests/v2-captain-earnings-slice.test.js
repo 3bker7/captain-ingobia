@@ -28,7 +28,7 @@ test('v2 earnings UI: help, three server numbers per period, honest states', () 
     app.indexOf('function buyPrice()'));
   // Help «؟» two lines: fee is the captain's only, numbers come
   // from completed orders per server Cairo periods.
-  assert.match(copy['work.moneyHelpA'], /رسومك \+ رسوم تطبيق العميل مديونية عليك/);
+  assert.match(copy['work.moneyHelpA'], /أول 3 طلبات مكتملة يوميًا بلا رسوم كابتن/);
   assert.match(copy['work.moneyHelpB'], /طلبات خلصت/);
   assert.ok(block.includes('work.moneyHelpQ'));
   // Every period shows fare, fee deducted and net from the
@@ -121,7 +121,7 @@ async function nodeWorld(t) {
   const server = createApp({
     dbPath: path.join(dir, 'test.sqlite'), allowDevAdminBootstrap: true,
     captainDocumentUploadsEnabled: true,
-    env: { DELIVERY_CODE_SECRET: 'v2-earn-node-secret' },
+    env: { CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'v2-earn-node-secret' },
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
@@ -180,7 +180,7 @@ async function workerWorld() {
   const env = { DB: db, ADMIN_EMAIL: 'admin@v2earn.test',
     ADMIN_PASSWORD: 'admin-password-123',
     CAPTAIN_DOCUMENT_UPLOADS_ENABLED: '1',
-    DELIVERY_CODE_SECRET: 'v2-earn-worker-secret' };
+    CAPTAIN_DAILY_FREE_FEE_ORDERS: '0', DELIVERY_CODE_SECRET: 'v2-earn-worker-secret' };
   const req = async (route, { method = 'GET', token, body } = {}) => {
     const response = await worker.fetch(new Request('https://api.example.com' + route, {
       method,
