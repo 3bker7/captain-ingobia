@@ -180,7 +180,9 @@ test('fare above 200 needs explicit admin fee tier before activation', async () 
   assert.equal(offer.data.offer.feeNeedsAdminConfig, false);
   const accepted = await req(`/api/orders/${order.id}/accept-offer`, { method: 'POST', token: customer.token, body: { offerId: offer.data.offer.id } });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
-  assert.equal(accepted.data.order.standardPlatformFee, 25);
+  assert.equal(accepted.data.order.standardPlatformFee, null, 'customer never receives the captain fee');
+  const captainView = await req(`/api/orders/${order.id}`, { token: captain.token });
+  assert.equal(captainView.data.order.standardPlatformFee, 25);
 });
 
 test('captain referral grants 15 fee-exempt orders to both after verification and first completed order', async () => {

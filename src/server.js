@@ -3608,6 +3608,10 @@ function createApp(options = {}) {
     const canSeeCaptainContact = Boolean(viewer && (ordersViewCap
       || viewerIsCaptainParty || (viewerIsCustomer && !terminalOrder)));
     const moneyViewer = privilegedViewer || viewerIsCaptainParty;
+    // The platform fee is the captain's only: the customer owner is
+    // privileged for his own amounts, but fee fields stay with the
+    // captain party and orders.view staff, never the customer.
+    const feeViewer = ordersViewCap || viewerIsCaptainParty;
     const genderDecisionWindow = privilegedViewer
       || ['published', 'offers_available', 'negotiating', ...activeCaptainStages].includes(order.status);
     const pickupArea = domain.approximateArea(order.pickup_address, 'منطقة الاستلام تقريبًا');
@@ -3672,9 +3676,9 @@ function createApp(options = {}) {
           invoiceData: includeInvoiceData && isPurchase && privilegedViewer && invoiceStage ? order.invoice_data : null,
           substituteText: isPurchase && privilegedViewer ? order.substitute_text : null,
           priceApprovalStatus: isPurchase ? order.price_approval_status : null,
-          platformFee: moneyViewer ? order.platform_fee : null,
-          standardPlatformFee: moneyViewer ? order.standard_platform_fee : null,
-          feeExemptApplied: moneyViewer ? Boolean(order.fee_exempt_applied) : false,
+          platformFee: feeViewer ? order.platform_fee : null,
+          standardPlatformFee: feeViewer ? order.standard_platform_fee : null,
+          feeExemptApplied: feeViewer ? Boolean(order.fee_exempt_applied) : false,
           fareCreditApplied: moneyViewer ? (order.fare_credit_applied || 0) : 0,
           estimatedCustomerTotal: domain.money(publicAuthorizedLimit + fare),
           customerDueTotal: domain.money((finalPurchaseAmount ?? publicAuthorizedLimit) + fare - (moneyViewer ? (order.fare_credit_applied || 0) : 0)),

@@ -10809,6 +10809,7 @@
     feeTiers: null, suspension: null, busy: '', notice: '', panel: '',
     fares: {}, reasons: {}, codes: {}, purchase: {},
     purchases: null, pointsError: false, buyOwnerId: '',
+    summaryError: false, summaryOwnerId: '',
     buyCount: '1', buyReference: '', buyConfirm: false, buyBusy: false,
     buyAttempt: null, buyUncertain: false, buyError: '',
   };
@@ -10908,7 +10909,15 @@
       }
       if (results[1].d) {
         workState.mine = results[1].d.orders || [];
-        workState.summary = results[1].d.summary || workState.summary;
+        if (results[1].d.summary) {
+          workState.summary = results[1].d.summary;
+          workState.summaryOwnerId = ownerAtLoad;
+          workState.summaryError = false;
+        }
+      } else if (currentUser && currentUser.id === ownerAtLoad) {
+        /* Keep the last server summary only as clearly-stale
+           numbers; never present it as current. */
+        workState.summaryError = true;
       }
       if (results[2].d && results[2].d.points) workState.points = results[2].d.points;
       if (currentUser && currentUser.id === ownerAtLoad) {
@@ -11073,13 +11082,34 @@
       esc(t(labelKey)) + '</small></div>';
   }
   function renderWorkMoney() {
-    var s = workState.summary;
+    /* Server summary only, bound to this account: fare, platform
+       fee deducted and net per Cairo period (today / last 7 days /
+       this month / total) exactly as the server aggregates them.
+       Nothing is summed here from the loaded order page, the fee
+       is the captain's only and never reaches the customer, and
+       loading/failure never read as zero earnings. */
+    var s = workState.summaryOwnerId === currentUser.id
+      ? workState.summary : null;
     var p = workState.points || {};
-    var html = '';
-    if (!s || !s.completedOrders) {
+    var html = '<details class="faq"><summary>' + esc(t('work.moneyHelpQ')) +
+      '</summary><p>' + esc(t('work.moneyHelpA')) + '</p><p>' +
+      esc(t('work.moneyHelpB')) + '</p></details>';
+    if (!s) {
+      html += workState.loading
+        ? loadingCard('state.loading', false)
+        : errorCard('work.moneyError', 'workMoneyRetry');
+    } else if (!s.completedOrders) {
+      if (workState.summaryError) {
+        html += '<p class="preview-note" role="alert">' +
+          esc(t('work.moneyStale')) + '</p>';
+      }
       html += '<div class="state-card"><p><strong>' + esc(t('work.moneyNone')) +
         '</strong></p></div>';
     } else {
+      if (workState.summaryError) {
+        html += '<p class="preview-note" role="alert">' +
+          esc(t('work.moneyStale')) + '</p>';
+      }
       html += '<div class="work-stats">' +
         workStat(money(s.netEarnings), 'work.moneyNet') +
         workStat(money(s.grossFare), 'work.moneyGross') +
@@ -11090,11 +11120,36 @@
       [['today', 'work.moneyToday'], ['last7Days', 'work.moneyWeek'],
        ['month', 'work.moneyMonth'], ['total', 'work.moneyTotal']].forEach(function (pair) {
         var period = periods[pair[0]];
-        if (period) {
-          html += '<div class="work-card"><p><strong>' + esc(t(pair[1])) + '</strong>: ' +
-            money(period.netEarnings) + ' · ' + esc(period.completedOrders || 0) + ' ' +
-            esc(t('work.moneyOrders')) + '</p></div>';
+        if (!period) return;
+        var valid = [period.grossFare, period.platformFees,
+          period.netEarnings, period.completedOrders]
+          .every(function (v) { return typeof v === 'number' && isFinite(v); });
+        html += '<div class="work-card"><p><strong>' + esc(t(pair[1])) +
+          '</strong></p>';
+        if (!valid) {
+          html += '<p class="sub" role="alert">' +
+            esc(t('work.moneyError')) + '</p>';
+        } else if (!period.completedOrders &&
+            !period.priorOrderFeeAdjustments) {
+          html += '<p class="sub">' + esc(t('work.moneyPeriodNone')) + '</p>';
+        } else {
+          html += '<p>' + esc(t('order.step2')) + ' ' +
+            money(period.grossFare) + ' · ' + esc(t('admin.tierFeeIs')) + ' ' +
+            money(period.platformFees) + ' · ' +
+            esc(t('work.moneyNetShort')) + ' <strong>' +
+            money(period.netEarnings) + '</strong> · ' +
+            esc(period.completedOrders) + ' ' +
+            esc(t('work.moneyOrders')) + '</p>';
+          if (period.feeRelief) {
+            html += '<p class="sub">' + esc(t('work.moneyRelief')) + ': ' +
+              money(period.feeRelief) + '</p>';
+          }
+          if (period.priorOrderFeeAdjustments) {
+            html += '<p class="sub">' + esc(t('work.moneyAdj')) + ': ' +
+              money(period.priorOrderFeeAdjustments) + '</p>';
+          }
         }
+        html += '</div>';
       });
     }
     html += '<div class="work-stats">' +
@@ -11396,6 +11451,8 @@
     if (refresh) refresh.addEventListener('click', loadWork);
     var retry = workRegion.querySelector('#workRetry');
     if (retry) retry.addEventListener('click', loadWork);
+    var moneyRetry = workRegion.querySelector('#workMoneyRetry');
+    if (moneyRetry) moneyRetry.addEventListener('click', loadWork);
     workRegion.querySelectorAll('[data-work-accept]').forEach(function (el) {
       el.addEventListener('click', function () {
         var id = el.getAttribute('data-work-accept');

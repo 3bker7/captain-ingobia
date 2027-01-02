@@ -198,7 +198,9 @@ for (const kind of ['node', 'worker']) {
     // Fare 100 is accepted while the 50-100 tier fee is 10: the snapshot
     // must be stored at acceptance, before any completion.
     const first = await s.acceptedOrder(customer, captain);
-    assert.equal(first.standardPlatformFee, 10, 'acceptance response carries the fee snapshot');
+    assert.equal(first.standardPlatformFee, null, 'customer acceptance response never carries the captain fee');
+    const captainFirst = await s.req(`/api/orders/${first.id}`, { token: captain.token });
+    assert.equal(captainFirst.data.order.standardPlatformFee, 10, 'captain view carries the fee snapshot');
     assert.equal(row(first.id).standard_platform_fee, 10);
 
     // Admin raises the tier to 15 after acceptance; completion must still
@@ -232,7 +234,9 @@ for (const kind of ['node', 'worker']) {
     // Current tiers (15) must not be turned into a guessed historical fee;
     // the order is queued once for financial review instead.
     const second = await s.acceptedOrder(customer, captain);
-    assert.equal(second.standardPlatformFee, 15, 'new acceptance uses the new tier');
+    assert.equal(second.standardPlatformFee, null, 'customer never receives the captain fee');
+    const captainSecond = await s.req(`/api/orders/${second.id}`, { token: captain.token });
+    assert.equal(captainSecond.data.order.standardPlatformFee, 15, 'new acceptance uses the new tier');
     const secondCode = await s.deliver(customer, captain, second);
     assert.equal((await s.verify(captain, second.id, secondCode)).status, 200);
     s.sqlite.prepare('UPDATE orders SET platform_fee=NULL, standard_platform_fee=NULL WHERE id=?').run(second.id);

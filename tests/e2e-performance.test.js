@@ -257,7 +257,9 @@ test('E2E five roles: customer order -> captain completion -> support -> admin f
   ));
   const completed = await req(`/api/orders/${orderId}`, { token: customer.token });
   assert.equal(completed.data.order.status, 'completed');
-  assert.equal(completed.data.order.platformFee, 10);
+  assert.equal(completed.data.order.platformFee, null, 'customer never receives the captain fee');
+  const captainCompleted = await req(`/api/orders/${orderId}`, { token: captain.token });
+  assert.equal(captainCompleted.data.order.platformFee, 10);
   assert.equal(completed.data.order.finalFare, 50);
 
   await captainUi.clickView('points');
